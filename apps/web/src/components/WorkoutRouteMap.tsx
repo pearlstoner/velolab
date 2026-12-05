@@ -63,7 +63,8 @@ export function getTileUrls(styleId: MapStyleId, theme: ThemeMode): {
 
 export function buildRasterStyle(
   theme: ThemeMode,
-  styleId: MapStyleId = 'carto'
+  styleId: MapStyleId = 'carto',
+  dimBasemap = true
 ): maplibregl.StyleSpecification {
   const { tiles, attribution } = getTileUrls(styleId, theme);
   return {
@@ -83,6 +84,10 @@ export function buildRasterStyle(
         source: 'basemap',
         minzoom: 0,
         maxzoom: 19,
+        paint: {
+          'raster-opacity': dimBasemap ? 0.78 : 1,
+          'raster-saturation': dimBasemap ? -0.35 : 0,
+        },
       },
     ],
   };
@@ -235,7 +240,10 @@ export const SlippyTileFallbackMap: React.FC<{
       className={`relative overflow-hidden bg-slate-900 select-none ${className}`}
     >
       {/* Raster Slippy Tiles */}
-      <div className="pointer-events-none absolute inset-0">
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{ opacity: 0.78, filter: 'saturate(0.65)' }}
+      >
         {tiles.map((t) => (
           <img
             key={t.key}
@@ -274,22 +282,31 @@ export const SlippyTileFallbackMap: React.FC<{
               <path
                 d={d}
                 fill="none"
-                stroke={theme === 'dark' ? '#0f172a' : '#ffffff'}
-                strokeWidth={(r.width ?? 3.5) + 2.5}
+                stroke="#0f172a"
+                strokeWidth={(r.width ?? 5) + 5}
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                strokeOpacity={0.75}
+                strokeOpacity={0.55}
+              />
+              <path
+                d={d}
+                fill="none"
+                stroke="#ffffff"
+                strokeWidth={(r.width ?? 5) + 2.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeOpacity={0.95}
               />
               <path
                 d={d}
                 fill="none"
                 stroke={r.color}
-                strokeWidth={r.selected ? 5 : (r.width ?? 3.5)}
+                strokeWidth={r.selected ? 6.5 : (r.width ?? 5)}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
-              <circle cx={start[0]} cy={start[1]} r={5} fill="#10b981" stroke="#fff" strokeWidth={2} />
-              <circle cx={end[0]} cy={end[1]} r={5} fill="#ef4444" stroke="#fff" strokeWidth={2} />
+              <circle cx={start[0]} cy={start[1]} r={7} fill="#10b981" stroke="#fff" strokeWidth={2.5} />
+              <circle cx={end[0]} cy={end[1]} r={7} fill="#ef4444" stroke="#fff" strokeWidth={2.5} />
             </g>
           );
         })}
@@ -440,14 +457,26 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
       });
 
       map.addLayer({
+        id: 'route-outer-shadow',
+        type: 'line',
+        source: 'route',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#0f172a',
+          'line-width': 11,
+          'line-opacity': 0.5,
+        },
+      });
+
+      map.addLayer({
         id: 'route-casing',
         type: 'line',
         source: 'route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
-          'line-color': theme === 'dark' ? '#0f172a' : '#ffffff',
-          'line-width': 6,
-          'line-opacity': 0.75,
+          'line-color': '#ffffff',
+          'line-width': 8,
+          'line-opacity': 0.95,
         },
       });
 
@@ -457,8 +486,8 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
         source: 'route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
-          'line-color': '#f97316',
-          'line-width': 3.5,
+          'line-color': '#e11d48',
+          'line-width': 5,
         },
       });
 
@@ -506,9 +535,9 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
         type: 'circle',
         source: 'endpoints',
         paint: {
-          'circle-radius': 5.5,
+          'circle-radius': 7.5,
           'circle-color': ['match', ['get', 'kind'], 'start', '#10b981', '#ef4444'],
-          'circle-stroke-width': 2,
+          'circle-stroke-width': 2.5,
           'circle-stroke-color': '#ffffff',
         },
       });
@@ -612,7 +641,7 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
 
       {useFallback ? (
         <SlippyTileFallbackMap
-          routes={[{ id: 'main', coords: routeCoords, color: '#f97316' }]}
+          routes={[{ id: 'main', coords: routeCoords, color: '#e11d48', width: 5 }]}
           highlightCoords={highlightCoords}
           cursorCoord={cursorCoord}
           styleId={styleId}

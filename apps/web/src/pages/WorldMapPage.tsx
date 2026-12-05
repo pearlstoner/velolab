@@ -193,14 +193,26 @@ export const WorldMapPage: React.FC = () => {
       });
 
       map.addLayer({
+        id: 'routes-casing',
+        type: 'line',
+        source: 'all-routes',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#ffffff',
+          'line-width': ['case', ['==', ['get', 'selected'], true], 9, 7],
+          'line-opacity': 0.92,
+        },
+      });
+
+      map.addLayer({
         id: 'routes-lines',
         type: 'line',
         source: 'all-routes',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
           'line-color': ['get', 'color'],
-          'line-width': ['case', ['==', ['get', 'selected'], true], 5, 3],
-          'line-opacity': ['case', ['==', ['get', 'selected'], true], 1, 0.78],
+          'line-width': ['case', ['==', ['get', 'selected'], true], 6, 4.5],
+          'line-opacity': 1,
         },
       });
 
@@ -210,13 +222,24 @@ export const WorldMapPage: React.FC = () => {
       });
 
       map.addLayer({
+        id: 'route-starts-halo',
+        type: 'circle',
+        source: 'route-starts',
+        paint: {
+          'circle-radius': ['case', ['==', ['get', 'selected'], true], 16, 12],
+          'circle-color': ['get', 'color'],
+          'circle-opacity': 0.28,
+        },
+      });
+
+      map.addLayer({
         id: 'route-starts-circles',
         type: 'circle',
         source: 'route-starts',
         paint: {
-          'circle-radius': ['case', ['==', ['get', 'selected'], true], 8, 5.5],
+          'circle-radius': ['case', ['==', ['get', 'selected'], true], 9, 7],
           'circle-color': ['get', 'color'],
-          'circle-stroke-width': 2,
+          'circle-stroke-width': 2.5,
           'circle-stroke-color': '#ffffff',
         },
       });
