@@ -1,0 +1,720 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import type { EChartsOption } from 'echarts';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Award,
+  Calendar,
+  Clock,
+  Layers,
+  Loader2,
+  MapPin,
+  Mountain,
+  Trash2,
+  Wind,
+} from 'lucide-react';
+import {
+  convertElevation,
+  elevationUnit,
+  formatBpm,
+  formatClockDuration,
+  formatDistance,
+  formatDuration,
+  formatElevation,
+  formatKj,
+  formatPercent,
+  formatRpm,
+  formatSpeed,
+  formatWatts,
+  type MmpPoint,
+  type PersonalRecord,
+  type WorkoutLap,
+  type WorkoutStreams,
+  type WorkoutSummary,
+} from '@velolab/shared';
+import { api } from '../api';
+import { EChart } from '../components/EChart';
+import { MetricCard } from '../components/MetricCard';
+import { useApp } from '../context/AppContext';
+
+export const WorkoutPreviewPage: React.FC = () => {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const { units, theme, refreshData } = useApp();
+
+  const [workout, setWorkout] = useState<WorkoutSummary | null>(null);
+  const [laps, setLaps] = useState<WorkoutLap[]>([]);
+  const [prs, setPrs] = useState<PersonalRecord[]>([]);
+  const [allTimeMmp, setAllTimeMmp] = useState<MmpPoint[]>([]);
+  const [streams, setStreams] = useState<WorkoutStreams | null>(null);
+  const [pointMeta, setPointMeta] = useState<{ shown: number; total: number } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Stream channel toggles
+  const [showPower, setShowPower] = useState(true);
+  const [showHr, setShowHr] = useState(true);
+  const [showElevation, setShowElevation] = useState(true);
+  const [showDraft, setShowDraft] = useState(true);
+  const [showCadence, setShowCadence] = useState(false);
+
+  useEffect(() => {
+    const workoutId = Number(id);
+    if (!Number.isFinite(workoutId) || workoutId <= 0) {
+      setError('Invalid workout ID');
+      setLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    Promise.all([api.getWorkout(workoutId), api.getWorkoutStreams(workoutId, 2400)])
+      .then(([detail, streamRes]) => {
+        if (cancelled) return;
+        setWorkout(detail.workout);
+        setLaps(detail.laps);
+        setPrs(detail.prs);
+        setAllTimeMmp(detail.allTimeMmp);
+        setStreams(streamRes.streams);
+        setPointMeta({
+          shown: streamRes.pointCount,
+          total: streamRes.originalPointCount,
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Failed to load workout');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  const handleDelete = async () => {
+    if (!workout) return;
+    if (!window.confirm(`Delete "${workout.title}"? This cannot be undone.`)) return;
+    await api.deleteWorkout(workout.id);
+    refreshData();
+    navigate('/');
+  };
+
+  const isDark = theme === 'dark';
+  const textColor = isDark ? '#94a3b8' : '#475569';
+  const splitLineColor = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)';
+  const tooltipBg = isDark ? '#0f172a' : '#ffffff';
+  const tooltipBorder = isDark ? '#334155' : '#e2e8f0';
+  const tooltipText = isDark ? '#f8fafc' : '#0f172a';
+
+  // Main 1Hz Telemetry EChart
+  const telemetryOption = useMemo<EChartsOption>(() => {
+    if (!streams) return {};
+    const times = streams.elapsedSec.map((s) => formatClockDuration(s));
+    const hasDraft = streams.draftPct.some((v) => v != null && v > 0);
+    const elevData = streams.altitudeM.map((m) =>
+      m != null ? Math.round(convertElevation(m, units)) : null
+    );
+
+    const series: EChartsOption['series'] = [];
+
+    if (showElevation) {
+      series.push({
+        name: `Elevation (${elevationUnit(units)})`,
+        type: 'line',
+        yAxisIndex: 2,
+        showSymbol: false,
+        smooth: true,
+        itemStyle: { color: isDark ? '#64748b' : '#94a3b8' },
+        lineStyle: { width: 1.5, color: isDark ? '#64748b' : '#94a3b8' },
+        areaStyle: { color: isDark ? 'rgba(100,116,139,0.22)' : 'rgba(148,163,184,0.25)' },
+        data: elevData,
+      });
+    }
+
+    if (showPower) {
+      series.push({
+        name: 'Power (W)',
+        type: 'line',
+        yAxisIndex: 0,
+        showSymbol: false,
+        itemStyle: { color: '#f97316' },
+        lineStyle: { width: 1.5, color: '#f97316' },
+        data: streams.power,
+      });
+    }
+
+    if (showHr) {
+      series.push({
+        name: 'Heart Rate (bpm)',
+        type: 'line',
+        yAxisIndex: 1,
+        showSymbol: false,
+        smooth: true,
+        itemStyle: { color: '#f43f5e' },
+        lineStyle: { width: 1.8, color: '#f43f5e' },
+        data: streams.hr,
+      });
+    }
+
+    if (showDraft && hasDraft) {
+      series.push({
+        name: 'Draft (%)',
+        type: 'line',
+        yAxisIndex: 3,
+        showSymbol: false,
+        smooth: true,
+        itemStyle: { color: '#22d3ee' },
+        lineStyle: { width: 1.5, color: '#22d3ee' },
+        areaStyle: { color: 'rgba(34,211,238,0.14)' },
+        data: streams.draftPct.map((d) => (d != null ? Number(d.toFixed(1)) : null)),
+      });
+    }
+
+    if (showCadence) {
+      series.push({
+        name: 'Cadence (rpm)',
+        type: 'line',
+        yAxisIndex: 1,
+        showSymbol: false,
+        itemStyle: { color: '#a855f7' },
+        lineStyle: { width: 1.2, type: 'dotted', color: '#a855f7' },
+        data: streams.cadence,
+      });
+    }
+
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: tooltipBg,
+        borderColor: tooltipBorder,
+        textStyle: { color: tooltipText, fontSize: 12 },
+      },
+      legend: {
+        type: 'scroll',
+        top: 0,
+        textStyle: { color: textColor, fontSize: 11 },
+      },
+      grid: { left: 52, right: 56, top: 48, bottom: 56 },
+      dataZoom: [
+        { type: 'inside' },
+        {
+          type: 'slider',
+          height: 22,
+          bottom: 8,
+          borderColor: 'transparent',
+          backgroundColor: isDark ? 'rgba(30,41,59,0.5)' : 'rgba(226,232,240,0.6)',
+          fillerColor: 'rgba(249,115,22,0.2)',
+          handleStyle: { color: '#f97316' },
+          textStyle: { color: textColor, fontSize: 10 },
+        },
+      ],
+      xAxis: {
+        type: 'category',
+        data: times,
+        axisLine: { lineStyle: { color: splitLineColor } },
+        axisLabel: { color: textColor, fontSize: 11 },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: 'Watts',
+          nameTextStyle: { color: '#f97316', fontSize: 10 },
+          splitLine: { lineStyle: { color: splitLineColor } },
+          axisLabel: { color: textColor, fontSize: 11 },
+        },
+        {
+          type: 'value',
+          name: 'HR / RPM',
+          min: 50,
+          nameTextStyle: { color: '#f43f5e', fontSize: 10 },
+          splitLine: { show: false },
+          axisLabel: { color: textColor, fontSize: 11 },
+        },
+        {
+          type: 'value',
+          show: false,
+          scale: true,
+        },
+        {
+          type: 'value',
+          show: false,
+          min: 0,
+          max: 100,
+        },
+      ],
+      series,
+    };
+  }, [
+    streams,
+    units,
+    showPower,
+    showHr,
+    showElevation,
+    showDraft,
+    showCadence,
+    isDark,
+    textColor,
+    splitLineColor,
+    tooltipBg,
+    tooltipBorder,
+    tooltipText,
+  ]);
+
+  // Ride MMP vs All-Time MMP
+  const mmpOption = useMemo<EChartsOption>(() => {
+    if (!workout) return {};
+    const labels = (allTimeMmp.length >= workout.mmp.length ? allTimeMmp : workout.mmp).map(
+      (p) => p.label
+    );
+    const rideMap = new Map(workout.mmp.map((p) => [p.label, p.watts]));
+    const allMap = new Map(allTimeMmp.map((p) => [p.label, p.watts]));
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: tooltipBg,
+        borderColor: tooltipBorder,
+        textStyle: { color: tooltipText, fontSize: 12 },
+      },
+      legend: { top: 0, textStyle: { color: textColor, fontSize: 11 } },
+      grid: { left: 46, right: 16, top: 34, bottom: 26 },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLine: { lineStyle: { color: splitLineColor } },
+        axisLabel: { color: textColor, fontSize: 11 },
+      },
+      yAxis: {
+        type: 'value',
+        name: 'Watts',
+        nameTextStyle: { color: textColor, fontSize: 10 },
+        splitLine: { lineStyle: { color: splitLineColor } },
+        axisLabel: { color: textColor, fontSize: 11 },
+      },
+      series: [
+        {
+          name: 'This Ride',
+          type: 'line',
+          smooth: 0.25,
+          itemStyle: { color: '#f97316' },
+          lineStyle: { width: 2.5, color: '#f97316' },
+          data: labels.map((l) => (rideMap.has(l) ? Math.round(rideMap.get(l)!) : null)),
+        },
+        {
+          name: 'All-Time Best',
+          type: 'line',
+          smooth: 0.25,
+          itemStyle: { color: '#94a3b8' },
+          lineStyle: { width: 1.8, type: 'dashed', color: '#94a3b8' },
+          data: labels.map((l) => (allMap.has(l) ? Math.round(allMap.get(l)!) : null)),
+        },
+      ],
+    };
+  }, [workout, allTimeMmp, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
+
+  if (loading) {
+    return (
+      <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
+        <Loader2 className="h-8 w-8 animate-spin text-orange-500" />
+        <p className="text-sm font-medium">Loading 1Hz workout telemetry…</p>
+      </div>
+    );
+  }
+
+  if (error || !workout) {
+    return (
+      <div className="mx-auto max-w-xl rounded-2xl border border-red-500/30 bg-red-500/10 p-6 text-center">
+        <AlertTriangle className="mx-auto h-8 w-8 text-red-500" />
+        <h2 className="mt-2 text-lg font-bold text-slate-900 dark:text-white">
+          Workout not found
+        </h2>
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+          {error ?? 'This activity may have been deleted.'}
+        </p>
+        <Link
+          to="/"
+          className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-4 py-2 text-xs font-bold text-white hover:bg-orange-600"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back to Dashboard
+        </Link>
+      </div>
+    );
+  }
+
+  const best20m = workout.mmp.find((p) => p.durationSec === 1200)?.watts ?? null;
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 transition hover:text-orange-500 dark:text-slate-400"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to Dashboard
+          </Link>
+          <div className="mt-2 flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+              {workout.title}
+            </h1>
+            {workout.isDemo && (
+              <span className="rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                Demo Ride
+              </span>
+            )}
+            {workout.isCroppedSubset && (
+              <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-600 dark:text-amber-300">
+                Cropped Subset
+              </span>
+            )}
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <Calendar className="h-3.5 w-3.5" />
+              {new Date(workout.startedAt).toLocaleString('en-US', {
+                weekday: 'short',
+                month: 'short',
+                day: 'numeric',
+                year: 'numeric',
+                hour: 'numeric',
+                minute: '2-digit',
+              })}
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Clock className="h-3.5 w-3.5" />
+              {formatDuration(workout.durationSec)}
+            </span>
+            <span>{formatDistance(workout.distanceM, units)}</span>
+            <span className="inline-flex items-center gap-1">
+              <Mountain className="h-3.5 w-3.5" />
+              {formatElevation(workout.elevationGainM, units)}
+            </span>
+            {workout.routeName && (
+              <span className="inline-flex items-center gap-1">
+                <MapPin className="h-3.5 w-3.5 text-orange-500" />
+                {workout.routeName}
+              </span>
+            )}
+          </div>
+
+          {prs.length > 0 && (
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {prs.map((pr) => (
+                <span
+                  key={pr.key}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-bold text-amber-600 dark:text-amber-300"
+                >
+                  <Award className="h-3.5 w-3.5" />
+                  All-Time PR: {pr.label} ({Math.round(pr.value)} {pr.unit})
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <button
+          onClick={handleDelete}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:border-red-500/50 hover:bg-red-500/10 hover:text-red-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-red-400"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          Delete Ride
+        </button>
+      </div>
+
+      {/* Explainable KPI Grid */}
+      <section className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-6">
+        <MetricCard
+          metricKey="normalized_power"
+          label="Normalized Power"
+          value={formatWatts(workout.normalizedPower)}
+          sublabel={
+            workout.avgPower != null
+              ? `Avg ${formatWatts(workout.avgPower)} · VI ${workout.variabilityIndex?.toFixed(2) ?? '—'}`
+              : undefined
+          }
+          accentColor="#f97316"
+          context={{
+            value: workout.normalizedPower,
+            normalizedPower: workout.normalizedPower,
+            avgPower: workout.avgPower,
+            ftpWatts: workout.ftpUsed,
+          }}
+        />
+        <MetricCard
+          metricKey="tss"
+          label="TSS"
+          value={workout.tss != null ? String(Math.round(workout.tss)) : '—'}
+          sublabel={
+            workout.intensityFactor != null
+              ? `IF ${workout.intensityFactor.toFixed(2)} · ${workout.tssSource.toUpperCase()}`
+              : undefined
+          }
+          accentColor="#f59e0b"
+          context={{
+            value: workout.tss,
+            tss: workout.tss,
+            tssSource: workout.tssSource,
+            durationSec: workout.durationSec,
+            normalizedPower: workout.normalizedPower,
+            intensityFactor: workout.intensityFactor,
+            ftpWatts: workout.ftpUsed,
+          }}
+        />
+        <MetricCard
+          metricKey="avg_hr"
+          label="Heart Rate"
+          value={formatBpm(workout.avgHr)}
+          sublabel={workout.maxHr != null ? `Max ${formatBpm(workout.maxHr)}` : undefined}
+          accentColor="#f43f5e"
+          context={{
+            value: workout.avgHr,
+            avgHr: workout.avgHr,
+            maxHr: workout.maxHr,
+            lthr: workout.lthrUsed,
+          }}
+        />
+        <MetricCard
+          metricKey="efficiency_factor"
+          label="Efficiency Factor"
+          value={workout.efficiencyFactor != null ? workout.efficiencyFactor.toFixed(2) : '—'}
+          sublabel={
+            workout.aerobicDecouplingPct != null
+              ? `Drift ${formatPercent(workout.aerobicDecouplingPct)}`
+              : 'NP ÷ Avg HR'
+          }
+          accentColor="#22d3ee"
+          context={{
+            value: workout.efficiencyFactor,
+            normalizedPower: workout.normalizedPower,
+            avgHr: workout.avgHr,
+          }}
+        />
+        <MetricCard
+          metricKey="eftp"
+          label="Ride eFTP"
+          value={formatWatts(workout.eftpWatts)}
+          sublabel={
+            workout.wPerKg != null
+              ? `${workout.wPerKg.toFixed(2)} W/kg · ${formatKj(workout.workKj)}`
+              : formatKj(workout.workKj)
+          }
+          accentColor="#10b981"
+          context={{
+            value: workout.eftpWatts,
+            ftpWatts: workout.ftpUsed,
+            weightKg: workout.weightUsedKg,
+            best20mPower: best20m,
+          }}
+        />
+        {workout.draftStats.hasDraft ? (
+          <MetricCard
+            metricKey="avg_draft_pct"
+            label="Biketerra Draft"
+            value={formatPercent(workout.draftStats.avgDraftPct)}
+            sublabel={
+              workout.draftStats.draftingPctOfRide != null
+                ? `In draft ${workout.draftStats.draftingPctOfRide.toFixed(0)}% of ride`
+                : undefined
+            }
+            accentColor="#06b6d4"
+            context={{
+              value: workout.draftStats.avgDraftPct,
+              draftingPctOfRide: workout.draftStats.draftingPctOfRide,
+              avgPowerDrafting: workout.draftStats.avgPowerDrafting,
+              avgPowerSolo: workout.draftStats.avgPowerSolo,
+            }}
+          />
+        ) : (
+          <MetricCard
+            metricKey="avg_speed"
+            label="Avg Speed"
+            value={formatSpeed(workout.avgSpeedMps, units)}
+            sublabel={
+              workout.avgCadence != null ? `Cadence ${formatRpm(workout.avgCadence)}` : undefined
+            }
+            context={{
+              value: workout.avgSpeedMps,
+              avgSpeedMps: workout.avgSpeedMps,
+              distanceM: workout.distanceM,
+              durationSec: workout.durationSec,
+            }}
+          />
+        )}
+      </section>
+
+      {/* 1Hz Interactive Telemetry Chart */}
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              1Hz Telemetry Explorer
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Zoom &amp; pan with mouse wheel or slider below
+              {pointMeta
+                ? ` · Displaying ${pointMeta.shown.toLocaleString()} of ${pointMeta.total.toLocaleString()} 1Hz points`
+                : ''}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            {[
+              { label: 'Power', active: showPower, set: setShowPower, color: '#f97316' },
+              { label: 'HR', active: showHr, set: setShowHr, color: '#f43f5e' },
+              { label: 'Elevation', active: showElevation, set: setShowElevation, color: '#64748b' },
+              ...(workout.draftStats.hasDraft
+                ? [{ label: 'Draft %', active: showDraft, set: setShowDraft, color: '#22d3ee' }]
+                : []),
+              { label: 'Cadence', active: showCadence, set: setShowCadence, color: '#a855f7' },
+            ].map((ch) => (
+              <button
+                key={ch.label}
+                onClick={() => ch.set(!ch.active)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-semibold transition ${
+                  ch.active
+                    ? 'border-slate-300 bg-slate-100 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white'
+                    : 'border-transparent text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300'
+                }`}
+              >
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: ch.active ? ch.color : '#64748b' }}
+                />
+                {ch.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <EChart option={telemetryOption} className="h-[380px] w-full" />
+      </section>
+
+      {/* Power Zones + Ride MMP */}
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Power Zone Distribution */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 lg:col-span-5">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            Power Zone Distribution
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Coggan 7-Zone breakdown (FTP {workout.ftpUsed} W)
+          </p>
+          <div className="mt-4 space-y-2.5">
+            {workout.powerZones.map((z) => (
+              <div key={z.zone} className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    {z.shortName} · {z.name}
+                  </span>
+                  <span className="tabular-nums text-slate-500 dark:text-slate-400">
+                    {formatDuration(z.seconds)} ({z.pct.toFixed(1)}%)
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{ width: `${Math.min(100, z.pct)}%`, backgroundColor: z.color }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Ride MMP */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 lg:col-span-7">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            Ride Power Curve vs. All-Time Best
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Peak mean maximal watts across standard durations
+          </p>
+          <EChart option={mmpOption} className="mt-2 h-[260px] w-full" />
+        </div>
+      </section>
+
+      {/* Laps Table (if laps present) */}
+      {laps.length > 0 && (
+        <section className="rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+          <div className="flex items-center gap-2 border-b border-slate-200/80 px-5 py-4 dark:border-slate-800">
+            <Layers className="h-4 w-4 text-orange-500" />
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Laps &amp; Intervals ({laps.length})
+            </h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <th className="px-5 py-2.5">Lap</th>
+                  <th className="px-3 py-2.5 text-right">Duration</th>
+                  <th className="px-3 py-2.5 text-right">Distance</th>
+                  <th className="px-3 py-2.5 text-right">Avg Power</th>
+                  <th className="px-3 py-2.5 text-right">NP</th>
+                  <th className="px-3 py-2.5 text-right">Avg HR</th>
+                  <th className="px-3 py-2.5 text-right">Cadence</th>
+                  <th className="px-3 py-2.5 text-right">Speed</th>
+                  {workout.draftStats.hasDraft && (
+                    <th className="px-4 py-2.5 text-right">Draft</th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-slate-800/70">
+                {laps.map((lap) => (
+                  <tr key={lap.lapIndex} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="px-5 py-2.5 font-semibold text-slate-900 dark:text-white">
+                      Lap {lap.lapIndex + 1}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-slate-700 dark:text-slate-200">
+                      {formatClockDuration(lap.durationSec)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-slate-700 dark:text-slate-200">
+                      {formatDistance(lap.distanceM, units)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-semibold text-orange-600 dark:text-orange-400">
+                      {formatWatts(lap.avgPower)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-slate-700 dark:text-slate-200">
+                      {formatWatts(lap.normalizedPower)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-rose-500">
+                      {formatBpm(lap.avgHr)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-slate-600 dark:text-slate-300">
+                      {formatRpm(lap.avgCadence)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-slate-600 dark:text-slate-300">
+                      {formatSpeed(lap.avgSpeedMps, units)}
+                    </td>
+                    {workout.draftStats.hasDraft && (
+                      <td className="px-4 py-2.5 text-right text-cyan-500">
+                        {lap.avgDraftPct != null ? (
+                          <span className="inline-flex items-center gap-0.5">
+                            <Wind className="h-3 w-3" />
+                            {lap.avgDraftPct.toFixed(0)}%
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,967 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import type { EChartsOption } from 'echarts';
+import {
+  AlertTriangle,
+  Award,
+  ChevronRight,
+  Database,
+  FileUp,
+  Flame,
+  Loader2,
+  Mountain,
+  Search,
+  Sparkles,
+  Timer,
+  Trash2,
+  TrendingUp,
+  Wind,
+  Zap,
+} from 'lucide-react';
+import {
+  DEFAULT_POWER_ZONES,
+  WORKOUT_TYPES,
+  formatDistance,
+  formatDuration,
+  formatElevation,
+  formatKj,
+  formatPercent,
+  formatWatts,
+  type PersonalRecord,
+  type WorkoutSummary,
+  type WorkoutType,
+} from '@velolab/shared';
+import { api, type HealthResponse, type OverviewResponse } from '../api';
+import { EChart } from '../components/EChart';
+import { MetricCard } from '../components/MetricCard';
+import { useApp } from '../context/AppContext';
+
+const WORKOUT_TYPE_LABELS: Record<WorkoutType, string> = {
+  endurance: 'Endurance',
+  tempo: 'Tempo',
+  sweet_spot: 'Sweet Spot',
+  threshold: 'Threshold',
+  vo2max: 'VO2 Max',
+  race: 'Race',
+  recovery: 'Recovery',
+  climbing: 'Climbing',
+  other: 'Other',
+};
+
+const WORKOUT_TYPE_COLORS: Record<WorkoutType, string> = {
+  endurance: '#3b82f6',
+  tempo: '#10b981',
+  sweet_spot: '#eab308',
+  threshold: '#f59e0b',
+  vo2max: '#f97316',
+  race: '#ef4444',
+  recovery: '#64748b',
+  climbing: '#a855f7',
+  other: '#94a3b8',
+};
+
+function getFormBadge(tsb: number | null): { text: string; color: string } | undefined {
+  if (tsb == null) return undefined;
+  if (tsb < -30) return { text: 'High Risk', color: '#ef4444' };
+  if (tsb < -10) return { text: 'Optimal Build', color: '#10b981' };
+  if (tsb < 5) return { text: 'Grey Zone', color: '#94a3b8' };
+  if (tsb <= 25) return { text: 'Fresh / Race', color: '#3b82f6' };
+  return { text: 'Transition', color: '#f59e0b' };
+}
+
+function formatShortDate(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export const DashboardPage: React.FC = () => {
+  const { dateRange, units, theme, dataVersion, refreshData, setImportModalOpen } = useApp();
+
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [overview, setOverview] = useState<OverviewResponse | null>(null);
+  const [workouts, setWorkouts] = useState<WorkoutSummary[]>([]);
+  const [prsByWorkoutId, setPrsByWorkoutId] = useState<Record<number, PersonalRecord[]>>({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Demo actions
+  const [demoBusy, setDemoBusy] = useState(false);
+
+  // Feed filters
+  const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [workoutType, setWorkoutType] = useState<WorkoutType | ''>('');
+
+  // MMP unit mode
+  const [mmpMode, setMmpMode] = useState<'watts' | 'wkg'>('watts');
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 200);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  // Load health + overview
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    Promise.all([
+      api.health(),
+      api.getOverview({
+        startDate: dateRange.startDate || undefined,
+        endDate: dateRange.endDate || undefined,
+      }),
+    ])
+      .then(([h, ov]) => {
+        if (cancelled) return;
+        setHealth(h);
+        setOverview(ov);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Failed to load dashboard data');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [dateRange.startDate, dateRange.endDate, dataVersion]);
+
+  // Load filtered workout feed
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listWorkouts({
+        startDate: dateRange.startDate || undefined,
+        endDate: dateRange.endDate || undefined,
+        workoutType,
+        search: debouncedSearch || undefined,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        setWorkouts(res.workouts);
+        setPrsByWorkoutId(res.prsByWorkoutId);
+      })
+      .catch(() => {
+        // Handled by main error state if server is down
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [dateRange.startDate, dateRange.endDate, workoutType, debouncedSearch, dataVersion]);
+
+  const handleSeedDemo = async () => {
+    setDemoBusy(true);
+    try {
+      await api.seedDemo();
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to seed demo season');
+    } finally {
+      setDemoBusy(false);
+    }
+  };
+
+  const handleClearDemo = async () => {
+    setDemoBusy(true);
+    try {
+      await api.clearDemo();
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to clear demo data');
+    } finally {
+      setDemoBusy(false);
+    }
+  };
+
+  const handleDeleteWorkout = async (e: React.MouseEvent, id: number, title: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!window.confirm(`Delete "${title}"? This cannot be undone.`)) return;
+    try {
+      await api.deleteWorkout(id);
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete workout');
+    }
+  };
+
+  const isDark = theme === 'dark';
+  const textColor = isDark ? '#94a3b8' : '#475569';
+  const splitLineColor = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)';
+  const tooltipBg = isDark ? '#0f172a' : '#ffffff';
+  const tooltipBorder = isDark ? '#334155' : '#e2e8f0';
+  const tooltipText = isDark ? '#f8fafc' : '#0f172a';
+
+  // PMC ECharts Option
+  const pmcOption = useMemo<EChartsOption>(() => {
+    const pts = overview?.pmc ?? [];
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: tooltipBg,
+        borderColor: tooltipBorder,
+        textStyle: { color: tooltipText, fontSize: 12 },
+      },
+      legend: {
+        type: 'scroll',
+        top: 0,
+        textStyle: { color: textColor, fontSize: 11 },
+      },
+      grid: { left: 46, right: 46, top: 44, bottom: 48 },
+      dataZoom: [
+        { type: 'inside' },
+        {
+          type: 'slider',
+          height: 18,
+          bottom: 6,
+          borderColor: 'transparent',
+          backgroundColor: isDark ? 'rgba(30,41,59,0.5)' : 'rgba(226,232,240,0.6)',
+          fillerColor: 'rgba(249,115,22,0.2)',
+          handleStyle: { color: '#f97316' },
+          textStyle: { color: textColor, fontSize: 10 },
+        },
+      ],
+      xAxis: {
+        type: 'category',
+        data: pts.map((p) => p.date),
+        axisLine: { lineStyle: { color: splitLineColor } },
+        axisLabel: { color: textColor, fontSize: 11 },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: 'CTL / ATL / TSB',
+          nameTextStyle: { color: textColor, fontSize: 10 },
+          splitLine: { lineStyle: { color: splitLineColor } },
+          axisLabel: { color: textColor, fontSize: 11 },
+        },
+        {
+          type: 'value',
+          name: 'Daily TSS',
+          nameTextStyle: { color: textColor, fontSize: 10 },
+          splitLine: { show: false },
+          axisLabel: { color: textColor, fontSize: 11 },
+        },
+      ],
+      series: [
+        {
+          name: 'Daily TSS',
+          type: 'bar',
+          yAxisIndex: 1,
+          barMaxWidth: 10,
+          itemStyle: { color: isDark ? 'rgba(148,163,184,0.22)' : 'rgba(100,116,139,0.2)', borderRadius: [3, 3, 0, 0] },
+          data: pts.map((p) => Math.round(p.tss)),
+        },
+        {
+          name: 'Fitness (CTL)',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          itemStyle: { color: '#38bdf8' },
+          lineStyle: { width: 2.5, color: '#38bdf8' },
+          areaStyle: {
+            color: {
+              type: 'linear',
+              x: 0,
+              y: 0,
+              x2: 0,
+              y2: 1,
+              colorStops: [
+                { offset: 0, color: 'rgba(56,189,248,0.25)' },
+                { offset: 1, color: 'rgba(56,189,248,0.01)' },
+              ],
+            },
+          },
+          data: pts.map((p) => Number(p.ctl.toFixed(1))),
+        },
+        {
+          name: 'Fatigue (ATL)',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          itemStyle: { color: '#f43f5e' },
+          lineStyle: { width: 2, color: '#f43f5e' },
+          data: pts.map((p) => Number(p.atl.toFixed(1))),
+        },
+        {
+          name: 'Form (TSB)',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          itemStyle: { color: '#10b981' },
+          lineStyle: { width: 2, type: 'dashed', color: '#10b981' },
+          data: pts.map((p) => Number(p.tsb.toFixed(1))),
+        },
+      ],
+    };
+  }, [overview?.pmc, isDark, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
+
+  // MMP Power Curve ECharts Option
+  const mmpOption = useMemo<EChartsOption>(() => {
+    const periodMmp = overview?.period.mmp ?? [];
+    const allTimeMmp = overview?.allTimeMmp ?? [];
+    const labels = (allTimeMmp.length >= periodMmp.length ? allTimeMmp : periodMmp).map((p) => p.label);
+    const periodMap = new Map(periodMmp.map((p) => [p.label, p]));
+    const allTimeMap = new Map(allTimeMmp.map((p) => [p.label, p]));
+
+    const val = (pt?: { watts: number; wPerKg: number | null }) => {
+      if (!pt) return null;
+      return mmpMode === 'wkg' ? (pt.wPerKg != null ? Number(pt.wPerKg.toFixed(2)) : null) : Math.round(pt.watts);
+    };
+
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: tooltipBg,
+        borderColor: tooltipBorder,
+        textStyle: { color: tooltipText, fontSize: 12 },
+      },
+      legend: {
+        top: 0,
+        textStyle: { color: textColor, fontSize: 11 },
+      },
+      grid: { left: 48, right: 20, top: 36, bottom: 28 },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLine: { lineStyle: { color: splitLineColor } },
+        axisLabel: { color: textColor, fontSize: 11 },
+      },
+      yAxis: {
+        type: 'value',
+        name: mmpMode === 'wkg' ? 'W/kg' : 'Watts',
+        nameTextStyle: { color: textColor, fontSize: 10 },
+        splitLine: { lineStyle: { color: splitLineColor } },
+        axisLabel: { color: textColor, fontSize: 11 },
+      },
+      series: [
+        {
+          name: 'Selected Period',
+          type: 'line',
+          smooth: 0.25,
+          symbolSize: 7,
+          itemStyle: { color: '#f97316' },
+          lineStyle: { width: 3, color: '#f97316' },
+          areaStyle: {
+            color: {
+              type: 'linear',
+              x: 0,
+              y: 0,
+              x2: 0,
+              y2: 1,
+              colorStops: [
+                { offset: 0, color: 'rgba(249,115,22,0.28)' },
+                { offset: 1, color: 'rgba(249,115,22,0.02)' },
+              ],
+            },
+          },
+          data: labels.map((l) => val(periodMap.get(l))),
+        },
+        {
+          name: 'All-Time Best',
+          type: 'line',
+          smooth: 0.25,
+          symbolSize: 5,
+          itemStyle: { color: '#94a3b8' },
+          lineStyle: { width: 2, type: 'dashed', color: '#94a3b8' },
+          data: labels.map((l) => val(allTimeMap.get(l))),
+        },
+      ],
+    };
+  }, [overview?.period.mmp, overview?.allTimeMmp, mmpMode, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
+
+  // Weekly Zones & EF Trend Option
+  const weeklyOption = useMemo<EChartsOption>(() => {
+    const weeks = overview?.weeklyTrend ?? [];
+    const zoneSeries = DEFAULT_POWER_ZONES.map((z, idx) => ({
+      name: z.shortName,
+      type: 'bar' as const,
+      stack: 'zones',
+      barMaxWidth: 28,
+      itemStyle: { color: z.color },
+      data: weeks.map((w) => Number(((w.zoneSeconds[idx] ?? 0) / 3600).toFixed(2))),
+    }));
+
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: tooltipBg,
+        borderColor: tooltipBorder,
+        textStyle: { color: tooltipText, fontSize: 12 },
+      },
+      legend: {
+        top: 0,
+        textStyle: { color: textColor, fontSize: 11 },
+      },
+      grid: { left: 46, right: 48, top: 38, bottom: 28 },
+      xAxis: {
+        type: 'category',
+        data: weeks.map((w) => w.weekStart.slice(5)),
+        axisLine: { lineStyle: { color: splitLineColor } },
+        axisLabel: { color: textColor, fontSize: 11 },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: 'Hours',
+          nameTextStyle: { color: textColor, fontSize: 10 },
+          splitLine: { lineStyle: { color: splitLineColor } },
+          axisLabel: { color: textColor, fontSize: 11 },
+        },
+        {
+          type: 'value',
+          name: 'Avg EF',
+          min: (v) => Math.max(0.5, Number((v.min - 0.15).toFixed(2))),
+          nameTextStyle: { color: textColor, fontSize: 10 },
+          splitLine: { show: false },
+          axisLabel: { color: '#22d3ee', fontSize: 11 },
+        },
+      ],
+      series: [
+        ...zoneSeries,
+        {
+          name: 'Efficiency Factor',
+          type: 'line',
+          yAxisIndex: 1,
+          smooth: true,
+          symbolSize: 7,
+          itemStyle: { color: '#22d3ee' },
+          lineStyle: { width: 2.5, color: '#22d3ee' },
+          data: weeks.map((w) => (w.avgEf != null ? Number(w.avgEf.toFixed(2)) : null)),
+        },
+      ],
+    };
+  }, [overview?.weeklyTrend, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
+
+  if (loading && !overview) {
+    return (
+      <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
+        <Loader2 className="h-8 w-8 animate-spin text-orange-500" />
+        <p className="text-sm font-medium">Loading VeloLab telemetry…</p>
+      </div>
+    );
+  }
+
+  if (error && !overview) {
+    return (
+      <div className="mx-auto max-w-xl rounded-2xl border border-red-500/30 bg-red-500/10 p-6 text-center">
+        <AlertTriangle className="mx-auto h-8 w-8 text-red-500" />
+        <h2 className="mt-2 text-lg font-bold text-slate-900 dark:text-white">
+          Unable to connect to VeloLab API
+        </h2>
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{error}</p>
+        <button
+          onClick={refreshData}
+          className="mt-4 rounded-xl bg-orange-500 px-4 py-2 text-xs font-bold text-white hover:bg-orange-600"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  const totalCount = health?.counts.total ?? 0;
+
+  // Empty-state onboarding when database has zero workouts
+  if (totalCount === 0) {
+    return (
+      <div className="mx-auto max-w-3xl py-12">
+        <div className="rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900/80 sm:p-12">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-orange-500 to-amber-500 text-white shadow-lg shadow-orange-500/25">
+            <Zap className="h-8 w-8" />
+          </div>
+          <h1 className="mt-5 text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+            Welcome to VeloLab
+          </h1>
+          <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+            Your local-first cycling analytics workbench for Biketerra, Garmin, Wahoo &amp; Zwift{' '}
+            <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs dark:bg-slate-800">.fit</code>{' '}
+            files. Every metric is clickable for its live formula, benchmark scale, and coaching takeaway.
+          </p>
+
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <button
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-orange-500/25 transition hover:bg-orange-600"
+            >
+              <FileUp className="h-4 w-4" />
+              Import .FIT Files
+            </button>
+            <button
+              onClick={handleSeedDemo}
+              disabled={demoBusy}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-slate-800 transition hover:border-orange-500/50 hover:text-orange-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-orange-500/50 dark:hover:text-orange-400"
+            >
+              {demoBusy ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Sparkles className="h-4 w-4 text-orange-500" />
+              )}
+              Load 60-Day Demo Season
+            </button>
+          </div>
+          <p className="mt-4 text-xs text-slate-400">
+            Tip: You can also drag and drop one or more .fit files anywhere onto this window.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const period = overview!.period;
+  const profile = overview!.currentProfile;
+  const topEftpSuggestion = overview!.eftpSuggestions[0] ?? null;
+
+  return (
+    <div className="space-y-6">
+      {/* Demo Season Banner */}
+      {health?.hasDemo && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-500/25 bg-cyan-500/8 px-4 py-3 text-xs">
+          <div className="flex items-center gap-2.5 text-cyan-900 dark:text-cyan-200">
+            <Database className="h-4 w-4 shrink-0 text-cyan-500" />
+            <span>
+              <strong>Demo Season Active</strong> — {health.counts.demo} simulated rides
+              {health.counts.real > 0 ? ` + ${health.counts.real} real imported rides` : ''}. Drop your own{' '}
+              <code className="rounded bg-cyan-500/15 px-1 py-0.5">.fit</code> files anytime or clear demo data when ready.
+            </span>
+          </div>
+          <button
+            onClick={handleClearDemo}
+            disabled={demoBusy}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-white/80 px-3 py-1 font-semibold text-cyan-800 transition hover:bg-red-500 hover:text-white disabled:opacity-50 dark:bg-slate-900/80 dark:text-cyan-300 dark:hover:border-red-500 dark:hover:bg-red-500 dark:hover:text-white"
+          >
+            {demoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+            Clear Demo Data
+          </button>
+        </div>
+      )}
+
+      {/* eFTP Breakthrough Alert */}
+      {topEftpSuggestion && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-emerald-500/35 bg-gradient-to-r from-emerald-500/12 via-emerald-500/5 to-orange-500/10 px-5 py-4">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-500">
+              <TrendingUp className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-bold text-slate-900 dark:text-white">
+                  eFTP Breakthrough Detected: {Math.round(topEftpSuggestion.eftpWatts)} W
+                </span>
+                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                  +{Math.round(topEftpSuggestion.deltaWatts)} W vs {topEftpSuggestion.currentFtpWatts} W FTP
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                Achieved during <strong>{topEftpSuggestion.workoutTitle}</strong> on{' '}
+                {formatShortDate(topEftpSuggestion.achievedAt)}. Consider updating your profile FTP in Settings.
+              </p>
+            </div>
+          </div>
+          <Link
+            to={`/workouts/${topEftpSuggestion.workoutId}`}
+            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-500"
+          >
+            Inspect Breakthrough Ride
+            <ChevronRight className="h-4 w-4" />
+          </Link>
+        </div>
+      )}
+
+      {/* 6 Explainable KPI Cards */}
+      <section>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Performance Overview · Click any metric for live formula &amp; coaching
+          </h1>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <Flame className="h-3.5 w-3.5 text-orange-500" />
+              <strong className="text-slate-800 dark:text-slate-200">{period.rideCount}</strong> rides
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Timer className="h-3.5 w-3.5 text-cyan-500" />
+              <strong className="text-slate-800 dark:text-slate-200">
+                {formatDuration(period.totalDurationSec)}
+              </strong>
+            </span>
+            <span>
+              <strong className="text-slate-800 dark:text-slate-200">
+                {formatDistance(period.totalDistanceM, units)}
+              </strong>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Mountain className="h-3.5 w-3.5 text-purple-400" />
+              <strong className="text-slate-800 dark:text-slate-200">
+                {formatElevation(period.totalElevationGainM, units)}
+              </strong>
+            </span>
+            <span>
+              <strong className="text-slate-800 dark:text-slate-200">
+                {formatKj(period.totalWorkKj)}
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          <MetricCard
+            metricKey="ctl"
+            label="Fitness (CTL)"
+            value={period.endCtl != null ? period.endCtl.toFixed(1) : '—'}
+            sublabel="42-day chronic load"
+            accentColor="#38bdf8"
+            context={{
+              value: period.endCtl,
+              ctl: period.endCtl,
+              atl: period.endAtl,
+              tsb: period.endTsb,
+            }}
+          />
+          <MetricCard
+            metricKey="atl"
+            label="Fatigue (ATL)"
+            value={period.endAtl != null ? period.endAtl.toFixed(1) : '—'}
+            sublabel="7-day acute load"
+            accentColor="#f43f5e"
+            context={{
+              value: period.endAtl,
+              ctl: period.endCtl,
+              atl: period.endAtl,
+              tsb: period.endTsb,
+            }}
+          />
+          <MetricCard
+            metricKey="tsb"
+            label="Form (TSB)"
+            value={
+              period.endTsb != null
+                ? `${period.endTsb > 0 ? '+' : ''}${period.endTsb.toFixed(1)}`
+                : '—'
+            }
+            badge={getFormBadge(period.endTsb)}
+            sublabel="CTL − ATL readiness"
+            context={{
+              value: period.endTsb,
+              ctl: period.endCtl,
+              atl: period.endAtl,
+              tsb: period.endTsb,
+            }}
+          />
+          <MetricCard
+            metricKey="tss"
+            label="Period TSS"
+            value={Math.round(period.totalTss).toLocaleString('en-US')}
+            sublabel={
+              period.rideCount > 0
+                ? `${Math.round(period.totalTss / period.rideCount)} avg / ride`
+                : 'No rides in range'
+            }
+            accentColor="#f97316"
+            context={{
+              value: period.totalTss,
+              tss: period.totalTss,
+              durationSec: period.totalDurationSec,
+              normalizedPower: period.avgNormalizedPower,
+              intensityFactor: period.avgIntensityFactor,
+              ftpWatts: profile.ftpWatts,
+            }}
+          />
+          <MetricCard
+            metricKey="eftp"
+            label="Peak eFTP"
+            value={period.peakEftp != null ? formatWatts(period.peakEftp) : '—'}
+            sublabel={
+              period.peakEftp != null
+                ? `${(period.peakEftp / profile.weightKg).toFixed(2)} W/kg · FTP ${profile.ftpWatts} W`
+                : `Current FTP ${profile.ftpWatts} W`
+            }
+            accentColor="#10b981"
+            context={{
+              value: period.peakEftp,
+              ftpWatts: profile.ftpWatts,
+              weightKg: profile.weightKg,
+              best20mPower: period.peakEftp != null ? period.peakEftp / 0.95 : null,
+            }}
+          />
+          <MetricCard
+            metricKey="efficiency_factor"
+            label="Avg EF"
+            value={
+              period.avgEfficiencyFactor != null
+                ? period.avgEfficiencyFactor.toFixed(2)
+                : '—'
+            }
+            sublabel={
+              period.avgDecouplingPct != null
+                ? `Decoupling ${formatPercent(period.avgDecouplingPct)}`
+                : 'NP ÷ Avg HR'
+            }
+            accentColor="#22d3ee"
+            context={{
+              value: period.avgEfficiencyFactor,
+              normalizedPower: period.avgNormalizedPower,
+              avgHr: period.avgHr,
+            }}
+          />
+        </div>
+      </section>
+
+      {/* Main Charts: PMC + MMP */}
+      <section className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        {/* PMC Chart */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 xl:col-span-7">
+          <div className="mb-2 flex items-center justify-between">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Performance Management Chart (PMC)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Fitness (CTL), Fatigue (ATL), Form (TSB) &amp; Daily TSS
+              </p>
+            </div>
+          </div>
+          <EChart option={pmcOption} className="h-[320px] w-full" />
+        </div>
+
+        {/* MMP Power Curve */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 xl:col-span-5">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Mean Maximal Power (MMP)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Period peak power curve vs. All-Time bests
+              </p>
+            </div>
+            <div className="flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs dark:border-slate-700 dark:bg-slate-950">
+              <button
+                onClick={() => setMmpMode('watts')}
+                className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                  mmpMode === 'watts'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                Watts
+              </button>
+              <button
+                onClick={() => setMmpMode('wkg')}
+                className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                  mmpMode === 'wkg'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                W/kg
+              </button>
+            </div>
+          </div>
+          <EChart option={mmpOption} className="h-[320px] w-full" />
+        </div>
+      </section>
+
+      {/* Weekly Zones & EF Trend */}
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Weekly Power Zones &amp; Aerobic Efficiency Trend
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Hours per week in Coggan Z1–Z7 overlaid with weekly average Efficiency Factor (EF)
+            </p>
+          </div>
+        </div>
+        <EChart option={weeklyOption} className="h-[280px] w-full" />
+      </section>
+
+      {/* Searchable / Filterable Workout Feed */}
+      <section className="rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-slate-800">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Workout Feed
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {workouts.length} {workouts.length === 1 ? 'activity' : 'activities'} matching current filters · Click any ride to inspect 1Hz telemetry
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search rides or routes…"
+                className="w-52 rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:outline-hidden dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+
+            <select
+              value={workoutType}
+              onChange={(e) => setWorkoutType(e.target.value as WorkoutType | '')}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-orange-500 focus:outline-hidden dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+            >
+              <option value="">All Types</option>
+              {WORKOUT_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {WORKOUT_TYPE_LABELS[t]}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {workouts.length === 0 ? (
+          <div className="px-6 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+            No workouts match your current date range or filters.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <th className="px-5 py-3">Ride</th>
+                  <th className="px-3 py-3">Type</th>
+                  <th className="px-3 py-3 text-right">Duration</th>
+                  <th className="px-3 py-3 text-right">Distance</th>
+                  <th className="px-3 py-3 text-right">Elev</th>
+                  <th className="px-3 py-3 text-right">Avg / NP</th>
+                  <th className="px-3 py-3 text-right">HR</th>
+                  <th className="px-3 py-3 text-right">TSS</th>
+                  <th className="px-3 py-3 text-right">Draft</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {workouts.map((w) => {
+                  const prs = prsByWorkoutId[w.id] ?? [];
+                  const typeColor = WORKOUT_TYPE_COLORS[w.workoutType];
+                  return (
+                    <tr
+                      key={w.id}
+                      className="group transition hover:bg-slate-50/90 dark:hover:bg-slate-800/40"
+                    >
+                      <td className="px-5 py-3.5">
+                        <Link to={`/workouts/${w.id}`} className="block">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900 group-hover:text-orange-500 dark:text-white dark:group-hover:text-orange-400">
+                              {w.title}
+                            </span>
+                            {w.isDemo && (
+                              <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                                Demo
+                              </span>
+                            )}
+                            {w.isCroppedSubset && (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-600 dark:text-amber-400">
+                                Cropped
+                              </span>
+                            )}
+                            {prs.slice(0, 2).map((pr) => (
+                              <span
+                                key={pr.key}
+                                title={`All-Time PR: ${pr.label} (${pr.value} ${pr.unit})`}
+                                className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-300"
+                              >
+                                <Award className="h-3 w-3" />
+                                {pr.label}
+                              </span>
+                            ))}
+                            {prs.length > 2 && (
+                              <span className="text-[10px] font-semibold text-amber-500">
+                                +{prs.length - 2} PRs
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                            {formatShortDate(w.startedAt)}
+                            {w.routeName ? ` · ${w.routeName}` : ''}
+                          </div>
+                        </Link>
+                      </td>
+                      <td className="px-3 py-3.5">
+                        <span
+                          className="inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                          style={{ backgroundColor: `${typeColor}20`, color: typeColor }}
+                        >
+                          {WORKOUT_TYPE_LABELS[w.workoutType]}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3.5 text-right text-xs font-medium tabular-nums text-slate-700 dark:text-slate-200">
+                        {formatDuration(w.durationSec)}
+                      </td>
+                      <td className="px-3 py-3.5 text-right text-xs font-medium tabular-nums text-slate-700 dark:text-slate-200">
+                        {formatDistance(w.distanceM, units)}
+                      </td>
+                      <td className="px-3 py-3.5 text-right text-xs tabular-nums text-slate-600 dark:text-slate-300">
+                        {formatElevation(w.elevationGainM, units)}
+                      </td>
+                      <td className="px-3 py-3.5 text-right text-xs tabular-nums">
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {w.avgPower != null ? `${Math.round(w.avgPower)} W` : '—'}
+                        </span>
+                        {w.normalizedPower != null && (
+                          <span className="ml-1 text-slate-400">
+                            / {Math.round(w.normalizedPower)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3.5 text-right text-xs tabular-nums text-rose-500 dark:text-rose-400">
+                        {w.avgHr != null ? `${Math.round(w.avgHr)} bpm` : '—'}
+                      </td>
+                      <td className="px-3 py-3.5 text-right text-xs font-bold tabular-nums text-orange-600 dark:text-orange-400">
+                        {w.tss != null ? Math.round(w.tss) : '—'}
+                      </td>
+                      <td className="px-3 py-3.5 text-right text-xs tabular-nums text-cyan-600 dark:text-cyan-400">
+                        {w.draftStats.hasDraft && w.draftStats.avgDraftPct != null ? (
+                          <span className="inline-flex items-center gap-0.5">
+                            <Wind className="h-3 w-3" />
+                            {w.draftStats.avgDraftPct.toFixed(0)}%
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <Link
+                            to={`/workouts/${w.id}`}
+                            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-orange-500/15 hover:text-orange-500"
+                            title="Inspect telemetry"
+                          >
+                            <ChevronRight className="h-4 w-4" />
+                          </Link>
+                          <button
+                            onClick={(e) => handleDeleteWorkout(e, w.id, w.title)}
+                            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-red-500/15 hover:text-red-500"
+                            title="Delete ride"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};

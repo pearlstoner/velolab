@@ -8,12 +8,14 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "npm run build --workspace=@velolab/shared && npm run build --workspace=@velolab/server",
+    "dev": "concurrently -n API,WEB -c cyan,magenta \"npm run dev --workspace=@velolab/server\" \"npm run dev --workspace=@velolab/web\"",
+    "build": "npm run build --workspace=@velolab/shared && npm run build --workspace=@velolab/server && npm run build --workspace=@velolab/web",
     "test": "npm run test --workspace=@velolab/shared && npm run test --workspace=@velolab/server",
-    "typecheck": "npm run typecheck --workspace=@velolab/shared && npm run typecheck --workspace=@velolab/server"
+    "typecheck": "npm run typecheck --workspace=@velolab/shared && npm run typecheck --workspace=@velolab/server && npm run typecheck --workspace=@velolab/web"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "concurrently": "^9.1.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^3.0.5"
