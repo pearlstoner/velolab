@@ -1,0 +1,104 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_HR_ZONES,
+  DEFAULT_POWER_ZONES,
+  METRIC_EXPLAINERS,
+  computeZoneRanges,
+  convertDistance,
+  convertElevation,
+  convertSpeed,
+  convertTemperature,
+  convertWeight,
+  findBenchmarkBand,
+  formatDistance,
+  formatDuration,
+  formatElevation,
+  formatSpeed,
+  formatWeight,
+  getHrZone,
+  getPowerZone,
+  lbToKg,
+} from './index.js';
+
+describe('Unit conversions', () => {
+  it('converts distance between metric and imperial accurately', () => {
+    expect(convertDistance(10000, 'metric')).toBeCloseTo(10, 4);
+    expect(convertDistance(16093.44, 'imperial')).toBeCloseTo(10, 4);
+    expect(formatDistance(42195, 'metric')).toBe('42.2 km');
+    expect(formatDistance(16093.44, 'imperial')).toBe('10.0 mi');
+  });
+
+  it('converts speed, elevation, weight, and temperature', () => {
+    expect(convertSpeed(10, 'metric')).toBeCloseTo(36, 2);
+    expect(convertSpeed(10, 'imperial')).toBeCloseTo(22.369, 2);
+    expect(formatSpeed(10, 'metric')).toBe('36.0 km/h');
+    expect(formatSpeed(10, 'imperial')).toBe('22.4 mph');
+
+    expect(convertElevation(1000, 'imperial')).toBeCloseTo(3280.84, 1);
+    expect(formatElevation(1000, 'metric')).toBe('1,000 m');
+    expect(formatElevation(1000, 'imperial')).toBe('3,281 ft');
+
+    expect(convertWeight(75, 'imperial')).toBeCloseTo(165.347, 2);
+    expect(lbToKg(165.3467)).toBeCloseTo(75, 2);
+    expect(formatWeight(75, 'metric')).toBe('75.0 kg');
+
+    expect(convertTemperature(37, 'imperial')).toBeCloseTo(98.6, 1);
+    expect(formatDuration(3665)).toBe('1h 01m');
+    expect(formatDuration(125)).toBe('2m 05s');
+  });
+});
+
+describe('Power & HR zones', () => {
+  it('resolves Coggan 7-zone power buckets correctly', () => {
+    expect(getPowerZone(100, 250).zone).toBe(1);
+    expect(getPowerZone(160, 250).zone).toBe(2);
+    expect(getPowerZone(200, 250).zone).toBe(3);
+    expect(getPowerZone(250, 250).zone).toBe(4);
+    expect(getPowerZone(280, 250).zone).toBe(5);
+    expect(getPowerZone(340, 250).zone).toBe(6);
+    expect(getPowerZone(450, 250).zone).toBe(7);
+  });
+
+  it('resolves Friel 5-zone HR buckets and ranges', () => {
+    expect(getHrZone(120, 170).zone).toBe(1);
+    expect(getHrZone(145, 170).zone).toBe(2);
+    expect(getHrZone(155, 170).zone).toBe(3);
+    expect(getHrZone(165, 170).zone).toBe(4);
+    expect(getHrZone(175, 170).zone).toBe(5);
+
+    const powerRanges = computeZoneRanges(300, DEFAULT_POWER_ZONES);
+    expect(powerRanges[3].minVal).toBe(270);
+    expect(powerRanges[3].maxVal).toBe(315);
+    expect(computeZoneRanges(170, DEFAULT_HR_ZONES)).toHaveLength(5);
+  });
+});
+
+describe('Metric explainers', () => {
+  it('generates live formulas populated with ride values and respects units', () => {
+    const tssFormula = METRIC_EXPLAINERS.tss.buildLiveFormula(
+      {
+        value: 81,
+        durationSec: 3600,
+        normalizedPower: 225,
+        intensityFactor: 0.9,
+        ftpWatts: 250,
+        tss: 81,
+        tssSource: 'power',
+      },
+      'metric'
+    );
+    expect(tssFormula).toContain('3600s');
+    expect(tssFormula).toContain('225W');
+    expect(tssFormula).toContain('81.0 TSS');
+
+    const wkgImperial = METRIC_EXPLAINERS.w_per_kg.buildLiveFormula(
+      { value: 3.33, normalizedPower: 250, weightKg: 75 },
+      'imperial'
+    );
+    expect(wkgImperial).toContain('lb');
+    expect(wkgImperial).toContain('3.33 W/kg');
+
+    const band = findBenchmarkBand('aerobic_decoupling', 3.2);
+    expect(band?.label).toContain('Coupled');
+  });
+});

@@ -1,0 +1,342 @@
+export type UnitSystem = 'metric' | 'imperial';
+
+export type WorkoutType =
+  | 'endurance'
+  | 'tempo'
+  | 'sweet_spot'
+  | 'threshold'
+  | 'vo2max'
+  | 'race'
+  | 'recovery'
+  | 'climbing'
+  | 'other';
+
+export const WORKOUT_TYPES: readonly WorkoutType[] = [
+  'endurance',
+  'tempo',
+  'sweet_spot',
+  'threshold',
+  'vo2max',
+  'race',
+  'recovery',
+  'climbing',
+  'other',
+] as const;
+
+export interface ZoneDefinition {
+  zone: number;
+  name: string;
+  shortName: string;
+  /** Lower bound as a fraction of FTP or LTHR (e.g. 0.55 = 55%) */
+  minPct: number;
+  /** Upper bound as a fraction of FTP or LTHR; null for top unbounded zone */
+  maxPct: number | null;
+  color: string;
+}
+
+export interface ProfileSnapshot {
+  id: number;
+  /** ISO date YYYY-MM-DD when these settings take effect */
+  effectiveDate: string;
+  ftpWatts: number;
+  weightKg: number;
+  maxHr: number;
+  restingHr: number;
+  lthr: number;
+  powerZones: ZoneDefinition[];
+  hrZones: ZoneDefinition[];
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface MmpPoint {
+  durationSec: number;
+  label: string;
+  watts: number;
+  wPerKg: number | null;
+  startSec: number;
+}
+
+export interface ZoneDistributionEntry {
+  zone: number;
+  name: string;
+  shortName: string;
+  color: string;
+  seconds: number;
+  pct: number;
+}
+
+export interface HalfSplitStats {
+  durationSec: number;
+  avgPower: number | null;
+  normalizedPower: number | null;
+  avgHr: number | null;
+  efficiencyFactor: number | null;
+  avgDraftPct: number | null;
+  avgCadence: number | null;
+  avgSpeedMps: number | null;
+}
+
+export interface DraftStats {
+  hasDraft: boolean;
+  avgDraftPct: number | null;
+  maxDraftPct: number | null;
+  draftingTimeSec: number;
+  draftingPctOfRide: number | null;
+  avgPowerDrafting: number | null;
+  avgPowerSolo: number | null;
+}
+
+export interface GeoBounds {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+}
+
+export interface WorkoutLap {
+  id?: number;
+  workoutId?: number;
+  lapIndex: number;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  distanceM: number;
+  avgPower: number | null;
+  normalizedPower: number | null;
+  maxPower: number | null;
+  avgHr: number | null;
+  maxHr: number | null;
+  avgCadence: number | null;
+  avgSpeedMps: number | null;
+  elevationGainM: number | null;
+  avgDraftPct: number | null;
+}
+
+export interface WorkoutSummary {
+  id: number;
+  fileHash: string;
+  sourceFilename: string | null;
+  startedAt: string; // ISO-8601 UTC timestamp
+  endedAt: string;
+  title: string;
+  workoutType: WorkoutType;
+  rpe: number | null; // 1-10
+  notes: string | null;
+  isDemo: boolean;
+  routeName: string | null;
+
+  // Core duration & distance (canonical SI)
+  durationSec: number;
+  movingSec: number;
+  distanceM: number;
+  elevationGainM: number;
+  elevationLossM: number;
+
+  // Power metrics
+  avgPower: number | null;
+  maxPower: number | null;
+  normalizedPower: number | null;
+  intensityFactor: number | null;
+  tss: number | null;
+  tssSource: 'power' | 'hr' | 'none';
+  variabilityIndex: number | null;
+  workKj: number | null;
+  wPerKg: number | null;
+  eftpWatts: number | null;
+
+  // Heart rate & efficiency
+  avgHr: number | null;
+  maxHr: number | null;
+  efficiencyFactor: number | null;
+  aerobicDecouplingPct: number | null;
+
+  // Cadence & speed
+  avgCadence: number | null;
+  maxCadence: number | null;
+  avgSpeedMps: number | null;
+  maxSpeedMps: number | null;
+
+  // Biketerra & pacing extras
+  draftStats: DraftStats;
+  firstHalf: HalfSplitStats | null;
+  secondHalf: HalfSplitStats | null;
+  calories: number | null;
+  hasPower2: boolean;
+  hasLrBalance: boolean;
+  hasCoreTemp: boolean;
+
+  // GPS
+  hasGps: boolean;
+  startLat: number | null;
+  startLng: number | null;
+  bounds: GeoBounds | null;
+
+  // Profile snapshot used for calculations
+  ftpUsed: number;
+  weightUsedKg: number;
+  lthrUsed: number;
+
+  // Curves & distributions
+  mmp: MmpPoint[];
+  powerZones: ZoneDistributionEntry[];
+  hrZones: ZoneDistributionEntry[];
+
+  // Cropped-export tracking
+  isCroppedSubset: boolean;
+  parentWorkoutId: number | null;
+
+  createdAt: string;
+}
+
+export interface WorkoutStreams {
+  /** Elapsed seconds from ride start (1Hz ideal, handles gaps) */
+  elapsedSec: number[];
+  power: (number | null)[];
+  power2: (number | null)[];
+  hr: (number | null)[];
+  cadence: (number | null)[];
+  speedMps: (number | null)[];
+  altitudeM: (number | null)[];
+  gradePct: (number | null)[];
+  distanceM: (number | null)[];
+  lat: (number | null)[];
+  lng: (number | null)[];
+  draftPct: (number | null)[];
+  lrBalance: (number | null)[];
+  coreTempC: (number | null)[];
+}
+
+export type FormZone = 'high_risk' | 'optimal' | 'gray' | 'fresh' | 'transition';
+
+export interface PmcPoint {
+  date: string; // YYYY-MM-DD
+  tss: number;
+  ctl: number; // 42-day fitness
+  atl: number; // 7-day fatigue
+  tsb: number; // Form = CTL_prev - ATL_prev
+  formZone: FormZone;
+}
+
+export interface PersonalRecord {
+  key: string;
+  label: string;
+  category: 'power' | 'volume';
+  durationSec?: number;
+  value: number;
+  unit: string;
+  workoutId: number;
+  workoutTitle: string;
+  achievedAt: string;
+}
+
+export interface PeriodSummary {
+  startDate: string;
+  endDate: string;
+  rideCount: number;
+  totalDurationSec: number;
+  totalDistanceM: number;
+  totalElevationGainM: number;
+  totalTss: number;
+  totalWorkKj: number;
+  avgPower: number | null;
+  avgNormalizedPower: number | null;
+  avgHr: number | null;
+  avgEfficiencyFactor: number | null;
+  avgDecouplingPct: number | null;
+  avgDraftPct: number | null;
+  avgIntensityFactor: number | null;
+  peakEftp: number | null;
+  endCtl: number | null;
+  endAtl: number | null;
+  endTsb: number | null;
+  mmp: MmpPoint[];
+  powerZones: ZoneDistributionEntry[];
+  hrZones: ZoneDistributionEntry[];
+}
+
+export interface PeriodComparison {
+  periodA: PeriodSummary;
+  periodB: PeriodSummary;
+  deltas: {
+    rideCount: number;
+    durationSec: number;
+    distanceM: number;
+    elevationGainM: number;
+    tss: number;
+    avgEfficiencyFactor: number | null;
+    avgDecouplingPct: number | null;
+    avgDraftPct: number | null;
+    peakEftp: number | null;
+  };
+}
+
+export type MetricKey =
+  | 'avg_power'
+  | 'normalized_power'
+  | 'intensity_factor'
+  | 'tss'
+  | 'variability_index'
+  | 'work_kj'
+  | 'w_per_kg'
+  | 'eftp'
+  | 'avg_hr'
+  | 'efficiency_factor'
+  | 'aerobic_decoupling'
+  | 'avg_draft_pct'
+  | 'ctl'
+  | 'atl'
+  | 'tsb'
+  | 'avg_cadence'
+  | 'avg_speed'
+  | 'elevation_gain';
+
+export interface MetricBenchmarkBand {
+  label: string;
+  min: number | null;
+  max: number | null;
+  color: string;
+  summary: string;
+}
+
+export interface MetricExplainerContext {
+  value: number | null;
+  avgPower?: number | null;
+  normalizedPower?: number | null;
+  intensityFactor?: number | null;
+  tss?: number | null;
+  tssSource?: 'power' | 'hr' | 'none';
+  ftpWatts?: number | null;
+  weightKg?: number | null;
+  durationSec?: number | null;
+  avgHr?: number | null;
+  maxHr?: number | null;
+  lthr?: number | null;
+  efFirstHalf?: number | null;
+  efSecondHalf?: number | null;
+  ctl?: number | null;
+  atl?: number | null;
+  tsb?: number | null;
+  best20mPower?: number | null;
+  draftingPctOfRide?: number | null;
+  avgPowerDrafting?: number | null;
+  avgPowerSolo?: number | null;
+  distanceM?: number | null;
+  elevationGainM?: number | null;
+  avgSpeedMps?: number | null;
+  workKj?: number | null;
+}
+
+export interface MetricExplainerDefinition {
+  key: MetricKey;
+  title: string;
+  shortLabel: string;
+  category: 'power' | 'cardio' | 'load' | 'pacing' | 'ride';
+  shortTooltip: string;
+  whatItMeasures: string;
+  whyItMatters: string;
+  formulaText: string;
+  benchmarks: MetricBenchmarkBand[];
+  buildLiveFormula: (ctx: MetricExplainerContext, units: UnitSystem) => string | null;
+  getCoachingTakeaway: (value: number | null, ctx: MetricExplainerContext) => string;
+}

@@ -1,0 +1,761 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  DEFAULT_HR_ZONES,
+  DEFAULT_POWER_ZONES,
+  type DraftStats,
+  type GeoBounds,
+  type HalfSplitStats,
+  type MmpPoint,
+  type ProfileSnapshot,
+  type WorkoutLap,
+  type WorkoutStreams,
+  type WorkoutSummary,
+  type WorkoutType,
+  type ZoneDefinition,
+  type ZoneDistributionEntry,
+} from '@velolab/shared';
+import { decodeStreams, encodeStreams } from './streams.js';
+
+export interface CreateProfileInput {
+  effectiveDate: string;
+  ftpWatts: number;
+  weightKg: number;
+  maxHr: number;
+  restingHr: number;
+  lthr: number;
+  powerZones?: ZoneDefinition[];
+  hrZones?: ZoneDefinition[];
+  notes?: string | null;
+}
+
+export interface WorkoutFilter {
+  startDate?: string; // YYYY-MM-DD
+  endDate?: string; // YYYY-MM-DD
+  workoutType?: WorkoutType;
+  search?: string;
+  includeCropped?: boolean;
+  hasGpsOnly?: boolean;
+}
+
+export interface UpdateJournalInput {
+  title?: string;
+  workoutType?: WorkoutType;
+  rpe?: number | null;
+  notes?: string | null;
+  routeName?: string | null;
+}
+
+export type NewWorkoutInput = Omit<WorkoutSummary, 'id' | 'createdAt'>;
+
+interface RawProfileRow {
+  id: number;
+  effective_date: string;
+  ftp_watts: number;
+  weight_kg: number;
+  max_hr: number;
+  resting_hr: number;
+  lthr: number;
+  power_zones_json: string;
+  hr_zones_json: string;
+  notes: string | null;
+  created_at: string;
+}
+
+interface RawWorkoutRow {
+  id: number;
+  file_hash: string;
+  source_filename: string | null;
+  started_at: string;
+  ended_at: string;
+  title: string;
+  workout_type: string;
+  rpe: number | null;
+  notes: string | null;
+  is_demo: number;
+  route_name: string | null;
+  duration_sec: number;
+  moving_sec: number;
+  distance_m: number;
+  elevation_gain_m: number;
+  elevation_loss_m: number;
+  avg_power: number | null;
+  max_power: number | null;
+  normalized_power: number | null;
+  intensity_factor: number | null;
+  tss: number | null;
+  tss_source: string;
+  variability_index: number | null;
+  work_kj: number | null;
+  w_per_kg: number | null;
+  eftp_watts: number | null;
+  avg_hr: number | null;
+  max_hr: number | null;
+  efficiency_factor: number | null;
+  aerobic_decoupling_pct: number | null;
+  avg_cadence: number | null;
+  max_cadence: number | null;
+  avg_speed_mps: number | null;
+  max_speed_mps: number | null;
+  draft_stats_json: string;
+  first_half_json: string | null;
+  second_half_json: string | null;
+  calories: number | null;
+  has_power2: number;
+  has_lr_balance: number;
+  has_core_temp: number;
+  has_gps: number;
+  start_lat: number | null;
+  start_lng: number | null;
+  bounds_json: string | null;
+  ftp_used: number;
+  weight_used_kg: number;
+  lthr_used: number;
+  mmp_json: string;
+  power_zones_json: string;
+  hr_zones_json: string;
+  is_cropped_subset: number;
+  parent_workout_id: number | null;
+  created_at: string;
+}
+
+interface RawLapRow {
+  id: number;
+  workout_id: number;
+  lap_index: number;
+  start_sec: number;
+  end_sec: number;
+  duration_sec: number;
+  distance_m: number;
+  avg_power: number | null;
+  normalized_power: number | null;
+  max_power: number | null;
+  avg_hr: number | null;
+  max_hr: number | null;
+  avg_cadence: number | null;
+  avg_speed_mps: number | null;
+  elevation_gain_m: number | null;
+  avg_draft_pct: number | null;
+}
+
+function mapProfileRow(row: RawProfileRow): ProfileSnapshot {
+  return {
+    id: row.id,
+    effectiveDate: row.effective_date,
+    ftpWatts: row.ftp_watts,
+    weightKg: row.weight_kg,
+    maxHr: row.max_hr,
+    restingHr: row.resting_hr,
+    lthr: row.lthr,
+    powerZones: JSON.parse(row.power_zones_json) as ZoneDefinition[],
+    hrZones: JSON.parse(row.hr_zones_json) as ZoneDefinition[],
+    notes: row.notes,
+    createdAt: row.created_at,
+  };
+}
+
+function mapWorkoutRow(row: RawWorkoutRow): WorkoutSummary {
+  return {
+    id: row.id,
+    fileHash: row.file_hash,
+    sourceFilename: row.source_filename,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+    title: row.title,
+    workoutType: row.workout_type as WorkoutType,
+    rpe: row.rpe,
+    notes: row.notes,
+    isDemo: row.is_demo === 1,
+    routeName: row.route_name,
+    durationSec: row.duration_sec,
+    movingSec: row.moving_sec,
+    distanceM: row.distance_m,
+    elevationGainM: row.elevation_gain_m,
+    elevationLossM: row.elevation_loss_m,
+    avgPower: row.avg_power,
+    maxPower: row.max_power,
+    normalizedPower: row.normalized_power,
+    intensityFactor: row.intensity_factor,
+    tss: row.tss,
+    tssSource: row.tss_source as 'power' | 'hr' | 'none',
+    variabilityIndex: row.variability_index,
+    workKj: row.work_kj,
+    wPerKg: row.w_per_kg,
+    eftpWatts: row.eftp_watts,
+    avgHr: row.avg_hr,
+    maxHr: row.max_hr,
+    efficiencyFactor: row.efficiency_factor,
+    aerobicDecouplingPct: row.aerobic_decoupling_pct,
+    avgCadence: row.avg_cadence,
+    maxCadence: row.max_cadence,
+    avgSpeedMps: row.avg_speed_mps,
+    maxSpeedMps: row.max_speed_mps,
+    draftStats: JSON.parse(row.draft_stats_json) as DraftStats,
+    firstHalf: row.first_half_json ? (JSON.parse(row.first_half_json) as HalfSplitStats) : null,
+    secondHalf: row.second_half_json ? (JSON.parse(row.second_half_json) as HalfSplitStats) : null,
+    calories: row.calories,
+    hasPower2: row.has_power2 === 1,
+    hasLrBalance: row.has_lr_balance === 1,
+    hasCoreTemp: row.has_core_temp === 1,
+    hasGps: row.has_gps === 1,
+    startLat: row.start_lat,
+    startLng: row.start_lng,
+    bounds: row.bounds_json ? (JSON.parse(row.bounds_json) as GeoBounds) : null,
+    ftpUsed: row.ftp_used,
+    weightUsedKg: row.weight_used_kg,
+    lthrUsed: row.lthr_used,
+    mmp: JSON.parse(row.mmp_json) as MmpPoint[],
+    powerZones: JSON.parse(row.power_zones_json) as ZoneDistributionEntry[],
+    hrZones: JSON.parse(row.hr_zones_json) as ZoneDistributionEntry[],
+    isCroppedSubset: row.is_cropped_subset === 1,
+    parentWorkoutId: row.parent_workout_id,
+    createdAt: row.created_at,
+  };
+}
+
+function mapLapRow(row: RawLapRow): WorkoutLap {
+  return {
+    id: row.id,
+    workoutId: row.workout_id,
+    lapIndex: row.lap_index,
+    startSec: row.start_sec,
+    endSec: row.end_sec,
+    durationSec: row.duration_sec,
+    distanceM: row.distance_m,
+    avgPower: row.avg_power,
+    normalizedPower: row.normalized_power,
+    maxPower: row.max_power,
+    avgHr: row.avg_hr,
+    maxHr: row.max_hr,
+    avgCadence: row.avg_cadence,
+    avgSpeedMps: row.avg_speed_mps,
+    elevationGainM: row.elevation_gain_m,
+    avgDraftPct: row.avg_draft_pct,
+  };
+}
+
+export class VeloDatabase {
+  public readonly db: DatabaseSync;
+
+  constructor(dbPath: string) {
+    if (dbPath !== ':memory:') {
+      mkdirSync(dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.migrate();
+    this.ensureDefaultProfile();
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS profile_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        effective_date TEXT NOT NULL UNIQUE,
+        ftp_watts REAL NOT NULL,
+        weight_kg REAL NOT NULL,
+        max_hr INTEGER NOT NULL,
+        resting_hr INTEGER NOT NULL,
+        lthr INTEGER NOT NULL,
+        power_zones_json TEXT NOT NULL,
+        hr_zones_json TEXT NOT NULL,
+        notes TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS workouts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        file_hash TEXT NOT NULL UNIQUE,
+        source_filename TEXT,
+        started_at TEXT NOT NULL,
+        ended_at TEXT NOT NULL,
+        title TEXT NOT NULL,
+        workout_type TEXT NOT NULL DEFAULT 'endurance',
+        rpe INTEGER,
+        notes TEXT,
+        is_demo INTEGER NOT NULL DEFAULT 0,
+        route_name TEXT,
+        duration_sec REAL NOT NULL,
+        moving_sec REAL NOT NULL,
+        distance_m REAL NOT NULL,
+        elevation_gain_m REAL NOT NULL,
+        elevation_loss_m REAL NOT NULL,
+        avg_power REAL,
+        max_power REAL,
+        normalized_power REAL,
+        intensity_factor REAL,
+        tss REAL,
+        tss_source TEXT NOT NULL DEFAULT 'none',
+        variability_index REAL,
+        work_kj REAL,
+        w_per_kg REAL,
+        eftp_watts REAL,
+        avg_hr REAL,
+        max_hr REAL,
+        efficiency_factor REAL,
+        aerobic_decoupling_pct REAL,
+        avg_cadence REAL,
+        max_cadence REAL,
+        avg_speed_mps REAL,
+        max_speed_mps REAL,
+        draft_stats_json TEXT NOT NULL,
+        first_half_json TEXT,
+        second_half_json TEXT,
+        calories REAL,
+        has_power2 INTEGER NOT NULL DEFAULT 0,
+        has_lr_balance INTEGER NOT NULL DEFAULT 0,
+        has_core_temp INTEGER NOT NULL DEFAULT 0,
+        has_gps INTEGER NOT NULL DEFAULT 0,
+        start_lat REAL,
+        start_lng REAL,
+        bounds_json TEXT,
+        ftp_used REAL NOT NULL,
+        weight_used_kg REAL NOT NULL,
+        lthr_used INTEGER NOT NULL,
+        mmp_json TEXT NOT NULL,
+        power_zones_json TEXT NOT NULL,
+        hr_zones_json TEXT NOT NULL,
+        is_cropped_subset INTEGER NOT NULL DEFAULT 0,
+        parent_workout_id INTEGER REFERENCES workouts(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_workouts_started_at ON workouts(started_at);
+      CREATE INDEX IF NOT EXISTS idx_workouts_is_demo ON workouts(is_demo);
+
+      CREATE TABLE IF NOT EXISTS workout_streams (
+        workout_id INTEGER PRIMARY KEY REFERENCES workouts(id) ON DELETE CASCADE,
+        point_count INTEGER NOT NULL,
+        stream_blob BLOB NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS workout_laps (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workout_id INTEGER NOT NULL REFERENCES workouts(id) ON DELETE CASCADE,
+        lap_index INTEGER NOT NULL,
+        start_sec REAL NOT NULL,
+        end_sec REAL NOT NULL,
+        duration_sec REAL NOT NULL,
+        distance_m REAL NOT NULL,
+        avg_power REAL,
+        normalized_power REAL,
+        max_power REAL,
+        avg_hr REAL,
+        max_hr REAL,
+        avg_cadence REAL,
+        avg_speed_mps REAL,
+        elevation_gain_m REAL,
+        avg_draft_pct REAL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_workout_laps_workout ON workout_laps(workout_id, lap_index);
+    `);
+  }
+
+  private ensureDefaultProfile(): void {
+    const row = this.db.prepare('SELECT COUNT(*) as cnt FROM profile_snapshots').get() as {
+      cnt: number;
+    };
+    if (row.cnt === 0) {
+      this.createProfileSnapshot({
+        effectiveDate: '2020-01-01',
+        ftpWatts: 250,
+        weightKg: 75,
+        maxHr: 188,
+        restingHr: 54,
+        lthr: 170,
+        notes: 'Initial default profile — update with your current FTP, weight, and HR thresholds.',
+      });
+    }
+  }
+
+  listProfileSnapshots(): ProfileSnapshot[] {
+    const rows = this.db
+      .prepare('SELECT * FROM profile_snapshots ORDER BY effective_date DESC')
+      .all() as unknown as RawProfileRow[];
+    return rows.map(mapProfileRow);
+  }
+
+  getProfileForDate(isoTimestampOrDate: string): ProfileSnapshot {
+    const dateOnly = isoTimestampOrDate.slice(0, 10);
+    const match = this.db
+      .prepare(
+        'SELECT * FROM profile_snapshots WHERE effective_date <= ? ORDER BY effective_date DESC LIMIT 1'
+      )
+      .get(dateOnly) as unknown as RawProfileRow | undefined;
+
+    if (match) return mapProfileRow(match);
+
+    const earliest = this.db
+      .prepare('SELECT * FROM profile_snapshots ORDER BY effective_date ASC LIMIT 1')
+      .get() as unknown as RawProfileRow;
+    return mapProfileRow(earliest);
+  }
+
+  createProfileSnapshot(input: CreateProfileInput): ProfileSnapshot {
+    const powerZones = input.powerZones ?? DEFAULT_POWER_ZONES;
+    const hrZones = input.hrZones ?? DEFAULT_HR_ZONES;
+
+    const stmt = this.db.prepare(`
+      INSERT INTO profile_snapshots (
+        effective_date, ftp_watts, weight_kg, max_hr, resting_hr, lthr,
+        power_zones_json, hr_zones_json, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(effective_date) DO UPDATE SET
+        ftp_watts = excluded.ftp_watts,
+        weight_kg = excluded.weight_kg,
+        max_hr = excluded.max_hr,
+        resting_hr = excluded.resting_hr,
+        lthr = excluded.lthr,
+        power_zones_json = excluded.power_zones_json,
+        hr_zones_json = excluded.hr_zones_json,
+        notes = excluded.notes
+    `);
+
+    stmt.run(
+      input.effectiveDate,
+      input.ftpWatts,
+      input.weightKg,
+      input.maxHr,
+      input.restingHr,
+      input.lthr,
+      JSON.stringify(powerZones),
+      JSON.stringify(hrZones),
+      input.notes ?? null
+    );
+
+    const row = this.db
+      .prepare('SELECT * FROM profile_snapshots WHERE effective_date = ?')
+      .get(input.effectiveDate) as unknown as RawProfileRow;
+    return mapProfileRow(row);
+  }
+
+  deleteProfileSnapshot(id: number): boolean {
+    const countRow = this.db.prepare('SELECT COUNT(*) as cnt FROM profile_snapshots').get() as {
+      cnt: number;
+    };
+    if (countRow.cnt <= 1) {
+      throw new Error('Cannot delete the last remaining profile snapshot.');
+    }
+    const result = this.db.prepare('DELETE FROM profile_snapshots WHERE id = ?').run(id);
+    return Number(result.changes) > 0;
+  }
+
+  findWorkoutByHash(fileHash: string): WorkoutSummary | null {
+    const row = this.db
+      .prepare('SELECT * FROM workouts WHERE file_hash = ?')
+      .get(fileHash) as unknown as RawWorkoutRow | undefined;
+    return row ? mapWorkoutRow(row) : null;
+  }
+
+  /**
+   * Finds existing workouts whose time span overlaps with [startedAt, endedAt].
+   * Used to identify Biketerra zoomed/cropped exports of an already-imported full ride.
+   */
+  findOverlappingWorkouts(startedAt: string, endedAt: string): WorkoutSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM workouts
+         WHERE started_at <= ? AND ended_at >= ?
+         ORDER BY duration_sec DESC`
+      )
+      .all(endedAt, startedAt) as unknown as RawWorkoutRow[];
+    return rows.map(mapWorkoutRow);
+  }
+
+  insertWorkout(
+    summary: NewWorkoutInput,
+    streams: WorkoutStreams,
+    laps: WorkoutLap[]
+  ): WorkoutSummary {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const insertStmt = this.db.prepare(`
+        INSERT INTO workouts (
+          file_hash, source_filename, started_at, ended_at, title, workout_type,
+          rpe, notes, is_demo, route_name,
+          duration_sec, moving_sec, distance_m, elevation_gain_m, elevation_loss_m,
+          avg_power, max_power, normalized_power, intensity_factor, tss, tss_source,
+          variability_index, work_kj, w_per_kg, eftp_watts,
+          avg_hr, max_hr, efficiency_factor, aerobic_decoupling_pct,
+          avg_cadence, max_cadence, avg_speed_mps, max_speed_mps,
+          draft_stats_json, first_half_json, second_half_json, calories,
+          has_power2, has_lr_balance, has_core_temp,
+          has_gps, start_lat, start_lng, bounds_json,
+          ftp_used, weight_used_kg, lthr_used,
+          mmp_json, power_zones_json, hr_zones_json,
+          is_cropped_subset, parent_workout_id
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?,
+          ?, ?, ?,
+          ?, ?
+        )
+      `);
+
+      const res = insertStmt.run(
+        summary.fileHash,
+        summary.sourceFilename,
+        summary.startedAt,
+        summary.endedAt,
+        summary.title,
+        summary.workoutType,
+        summary.rpe,
+        summary.notes,
+        summary.isDemo ? 1 : 0,
+        summary.routeName,
+        summary.durationSec,
+        summary.movingSec,
+        summary.distanceM,
+        summary.elevationGainM,
+        summary.elevationLossM,
+        summary.avgPower,
+        summary.maxPower,
+        summary.normalizedPower,
+        summary.intensityFactor,
+        summary.tss,
+        summary.tssSource,
+        summary.variabilityIndex,
+        summary.workKj,
+        summary.wPerKg,
+        summary.eftpWatts,
+        summary.avgHr,
+        summary.maxHr,
+        summary.efficiencyFactor,
+        summary.aerobicDecouplingPct,
+        summary.avgCadence,
+        summary.maxCadence,
+        summary.avgSpeedMps,
+        summary.maxSpeedMps,
+        JSON.stringify(summary.draftStats),
+        summary.firstHalf ? JSON.stringify(summary.firstHalf) : null,
+        summary.secondHalf ? JSON.stringify(summary.secondHalf) : null,
+        summary.calories,
+        summary.hasPower2 ? 1 : 0,
+        summary.hasLrBalance ? 1 : 0,
+        summary.hasCoreTemp ? 1 : 0,
+        summary.hasGps ? 1 : 0,
+        summary.startLat,
+        summary.startLng,
+        summary.bounds ? JSON.stringify(summary.bounds) : null,
+        summary.ftpUsed,
+        summary.weightUsedKg,
+        summary.lthrUsed,
+        JSON.stringify(summary.mmp),
+        JSON.stringify(summary.powerZones),
+        JSON.stringify(summary.hrZones),
+        summary.isCroppedSubset ? 1 : 0,
+        summary.parentWorkoutId
+      );
+
+      const workoutId = Number(res.lastInsertRowid);
+
+      const blob = encodeStreams(streams);
+      this.db
+        .prepare(
+          'INSERT INTO workout_streams (workout_id, point_count, stream_blob) VALUES (?, ?, ?)'
+        )
+        .run(workoutId, streams.elapsedSec.length, blob);
+
+      if (laps.length > 0) {
+        const lapStmt = this.db.prepare(`
+          INSERT INTO workout_laps (
+            workout_id, lap_index, start_sec, end_sec, duration_sec, distance_m,
+            avg_power, normalized_power, max_power, avg_hr, max_hr,
+            avg_cadence, avg_speed_mps, elevation_gain_m, avg_draft_pct
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const lap of laps) {
+          lapStmt.run(
+            workoutId,
+            lap.lapIndex,
+            lap.startSec,
+            lap.endSec,
+            lap.durationSec,
+            lap.distanceM,
+            lap.avgPower,
+            lap.normalizedPower,
+            lap.maxPower,
+            lap.avgHr,
+            lap.maxHr,
+            lap.avgCadence,
+            lap.avgSpeedMps,
+            lap.elevationGainM,
+            lap.avgDraftPct
+          );
+        }
+      }
+
+      this.db.exec('COMMIT');
+      const inserted = this.getWorkoutById(workoutId);
+      if (!inserted) throw new Error('Failed to retrieve newly inserted workout');
+      return inserted;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  getWorkoutById(id: number): WorkoutSummary | null {
+    const row = this.db
+      .prepare('SELECT * FROM workouts WHERE id = ?')
+      .get(id) as unknown as RawWorkoutRow | undefined;
+    return row ? mapWorkoutRow(row) : null;
+  }
+
+  getWorkoutStreams(workoutId: number): WorkoutStreams | null {
+    const row = this.db
+      .prepare('SELECT stream_blob FROM workout_streams WHERE workout_id = ?')
+      .get(workoutId) as unknown as { stream_blob: Uint8Array } | undefined;
+    if (!row) return null;
+    return decodeStreams(row.stream_blob);
+  }
+
+  getWorkoutLaps(workoutId: number): WorkoutLap[] {
+    const rows = this.db
+      .prepare('SELECT * FROM workout_laps WHERE workout_id = ? ORDER BY lap_index ASC')
+      .all(workoutId) as unknown as RawLapRow[];
+    return rows.map(mapLapRow);
+  }
+
+  listWorkouts(filter: WorkoutFilter = {}): WorkoutSummary[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+
+    if (!filter.includeCropped) {
+      clauses.push('is_cropped_subset = 0');
+    }
+    if (filter.startDate) {
+      clauses.push('substr(started_at, 1, 10) >= ?');
+      params.push(filter.startDate);
+    }
+    if (filter.endDate) {
+      clauses.push('substr(started_at, 1, 10) <= ?');
+      params.push(filter.endDate);
+    }
+    if (filter.workoutType) {
+      clauses.push('workout_type = ?');
+      params.push(filter.workoutType);
+    }
+    if (filter.hasGpsOnly) {
+      clauses.push('has_gps = 1');
+    }
+    if (filter.search && filter.search.trim().length > 0) {
+      const q = `%${filter.search.trim().toLowerCase()}%`;
+      clauses.push(
+        '(LOWER(title) LIKE ? OR LOWER(COALESCE(route_name, \'\')) LIKE ? OR LOWER(COALESCE(notes, \'\')) LIKE ?)'
+      );
+      params.push(q, q, q);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const sql = `SELECT * FROM workouts ${where} ORDER BY started_at DESC`;
+    const rows = this.db.prepare(sql).all(...params) as unknown as RawWorkoutRow[];
+    return rows.map(mapWorkoutRow);
+  }
+
+  updateWorkoutJournal(id: number, input: UpdateJournalInput): WorkoutSummary | null {
+    const existing = this.getWorkoutById(id);
+    if (!existing) return null;
+
+    this.db
+      .prepare(
+        `UPDATE workouts
+         SET title = ?, workout_type = ?, rpe = ?, notes = ?, route_name = ?
+         WHERE id = ?`
+      )
+      .run(
+        input.title !== undefined ? input.title : existing.title,
+        input.workoutType !== undefined ? input.workoutType : existing.workoutType,
+        input.rpe !== undefined ? input.rpe : existing.rpe,
+        input.notes !== undefined ? input.notes : existing.notes,
+        input.routeName !== undefined ? input.routeName : existing.routeName,
+        id
+      );
+
+    return this.getWorkoutById(id);
+  }
+
+  updateWorkoutAnalytics(id: number, updated: NewWorkoutInput): WorkoutSummary | null {
+    this.db
+      .prepare(
+        `UPDATE workouts SET
+          avg_power = ?, max_power = ?, normalized_power = ?, intensity_factor = ?,
+          tss = ?, tss_source = ?, variability_index = ?, work_kj = ?, w_per_kg = ?,
+          eftp_watts = ?, avg_hr = ?, max_hr = ?, efficiency_factor = ?,
+          aerobic_decoupling_pct = ?, draft_stats_json = ?, first_half_json = ?,
+          second_half_json = ?, ftp_used = ?, weight_used_kg = ?, lthr_used = ?,
+          mmp_json = ?, power_zones_json = ?, hr_zones_json = ?
+        WHERE id = ?`
+      )
+      .run(
+        updated.avgPower,
+        updated.maxPower,
+        updated.normalizedPower,
+        updated.intensityFactor,
+        updated.tss,
+        updated.tssSource,
+        updated.variabilityIndex,
+        updated.workKj,
+        updated.wPerKg,
+        updated.eftpWatts,
+        updated.avgHr,
+        updated.maxHr,
+        updated.efficiencyFactor,
+        updated.aerobicDecouplingPct,
+        JSON.stringify(updated.draftStats),
+        updated.firstHalf ? JSON.stringify(updated.firstHalf) : null,
+        updated.secondHalf ? JSON.stringify(updated.secondHalf) : null,
+        updated.ftpUsed,
+        updated.weightUsedKg,
+        updated.lthrUsed,
+        JSON.stringify(updated.mmp),
+        JSON.stringify(updated.powerZones),
+        JSON.stringify(updated.hrZones),
+        id
+      );
+    return this.getWorkoutById(id);
+  }
+
+  deleteWorkout(id: number): boolean {
+    const res = this.db.prepare('DELETE FROM workouts WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  deleteDemoWorkouts(): number {
+    const res = this.db.prepare('DELETE FROM workouts WHERE is_demo = 1').run();
+    return Number(res.changes);
+  }
+
+  countWorkouts(): { total: number; demo: number; real: number } {
+    const row = this.db
+      .prepare(
+        `SELECT
+          COUNT(*) as total,
+          SUM(CASE WHEN is_demo = 1 THEN 1 ELSE 0 END) as demo,
+          SUM(CASE WHEN is_demo = 0 THEN 1 ELSE 0 END) as real
+         FROM workouts`
+      )
+      .get() as unknown as { total: number; demo: number | null; real: number | null };
+    return {
+      total: row.total,
+      demo: row.demo ?? 0,
+      real: row.real ?? 0,
+    };
+  }
+}

@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+# Personal workout data & local SQLite DB (never commit personal rides!)
+data/
+*.db
+*.db-shm
+*.db-wal
+*.fit
+*.FIT
+
+# Environment & editor
+.env
+.env.local
+.DS_Store
+*.log
+coverage/

@@ -1,0 +1,21 @@
+{
+  "name": "velolab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@velolab/shared && npm run build --workspace=@velolab/server",
+    "test": "npm run test --workspace=@velolab/shared && npm run test --workspace=@velolab/server",
+    "typecheck": "npm run typecheck --workspace=@velolab/shared && npm run typecheck --workspace=@velolab/server"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.5"
+  }
+}

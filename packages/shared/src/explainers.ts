@@ -1,0 +1,592 @@
+import type {
+  MetricBenchmarkBand,
+  MetricExplainerContext,
+  MetricExplainerDefinition,
+  MetricKey,
+  UnitSystem,
+} from './types.js';
+import {
+  formatDistance,
+  formatDuration,
+  formatElevation,
+  formatSpeed,
+  formatWeight,
+} from './units.js';
+
+function r(val: number | null | undefined, digits = 0): string {
+  if (val == null || !Number.isFinite(val)) return '?';
+  return val.toFixed(digits);
+}
+
+export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
+  normalized_power: {
+    key: 'normalized_power',
+    title: 'Normalized Power (NP)',
+    shortLabel: 'NP',
+    category: 'power',
+    shortTooltip:
+      'Physiologically weighted average power that accounts for hard surges and coasting.',
+    whatItMeasures:
+      'Estimates the steady-state wattage you could have held for the same physiological cost as a variable ride. Surges above threshold tax glycogen and muscles nonlinearly (4th-power weighting).',
+    whyItMatters:
+      'Two rides with the same 200 W average can feel wildly different: steady Zone 2 vs. punchy climbs and sprints. NP captures the true metabolic toll and anchors IF and TSS.',
+    formulaText: 'NP = ( mean( rolling30sAvg(Power)⁴ ) )^(1/4)',
+    benchmarks: [
+      { label: 'Recovery (<55% FTP)', min: 0, max: 0.55, color: '#64748b', summary: 'Easy spin for blood flow' },
+      { label: 'Endurance (55–75%)', min: 0.55, max: 0.75, color: '#3b82f6', summary: 'Aerobic base building' },
+      { label: 'Tempo / SS (75–90%)', min: 0.75, max: 0.9, color: '#10b981', summary: 'Sustained muscular endurance' },
+      { label: 'Threshold+ (>90%)', min: 0.9, max: null, color: '#f59e0b', summary: 'High physiological strain' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.normalizedPower == null) return null;
+      const avgPart =
+        ctx.avgPower != null
+          ? ` vs. ${r(ctx.avgPower)} W raw avg (surges added +${r(ctx.normalizedPower - ctx.avgPower)} W)`
+          : '';
+      const ftpPart =
+        ctx.ftpWatts != null && ctx.ftpWatts > 0
+          ? ` = ${r((ctx.normalizedPower / ctx.ftpWatts) * 100, 1)}% of ${r(ctx.ftpWatts)} W FTP`
+          : '';
+      return `NP = ${r(ctx.normalizedPower)} W${ftpPart}${avgPart}`;
+    },
+    getCoachingTakeaway: (value, ctx) => {
+      if (value == null) return 'Requires a power stream to compute.';
+      if (ctx.avgPower != null && value - ctx.avgPower > 20) {
+        return 'Big gap between NP and Average Power — this was a punchy, surged ride. Expect more leg fatigue than average watts alone suggest.';
+      }
+      return 'Steady power delivery — your NP closely tracks your average watts, signaling smooth pacing.';
+    },
+  },
+
+  avg_power: {
+    key: 'avg_power',
+    title: 'Average Power',
+    shortLabel: 'Avg Power',
+    category: 'power',
+    shortTooltip: 'Arithmetic mean of power output (in watts) across the ride.',
+    whatItMeasures:
+      'Pure mechanical output averaged across every second of the workout (including coasting/zeros). Directly proportional to total mechanical work done (kJ).',
+    whyItMatters:
+      'Essential for understanding true energy burn (1 kJ of mechanical work ≈ 1 kcal burned) and comparing steady-state time trials or climbs.',
+    formulaText: 'Avg Power = Σ(Power_i) / N',
+    benchmarks: [
+      { label: 'Easy (<150 W)', min: 0, max: 150, color: '#64748b', summary: 'Light mechanical output' },
+      { label: 'Moderate (150–220 W)', min: 150, max: 220, color: '#3b82f6', summary: 'Solid aerobic work' },
+      { label: 'Strong (220–280 W)', min: 220, max: 280, color: '#10b981', summary: 'High sustained output' },
+      { label: 'Elite (280+ W)', min: 280, max: null, color: '#f59e0b', summary: 'Very high raw wattage' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.avgPower == null) return null;
+      if (ctx.workKj != null && ctx.durationSec != null && ctx.durationSec > 0) {
+        return `${r(ctx.workKj)} kJ × 1000 / ${Math.round(ctx.durationSec)} s = ${r(ctx.avgPower)} W`;
+      }
+      return `Mean Power = ${r(ctx.avgPower)} W`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'No power meter data present in this workout.';
+      return `You averaged ${Math.round(value)} W. Compare this alongside Normalized Power and W/kg to judge pacing and climbing impact.`;
+    },
+  },
+
+  intensity_factor: {
+    key: 'intensity_factor',
+    title: 'Intensity Factor (IF)',
+    shortLabel: 'IF',
+    category: 'power',
+    shortTooltip: 'Ratio of Normalized Power to your FTP — measures how hard the ride was relative to your threshold.',
+    whatItMeasures:
+      'Expresses ride intensity as a fraction of your Functional Threshold Power (1.00 = all-out 1-hour threshold effort).',
+    whyItMatters:
+      'Lets you instantly classify a ride’s intensity regardless of absolute watts or changes in your FTP over the season.',
+    formulaText: 'IF = Normalized Power / FTP',
+    benchmarks: [
+      { label: 'Recovery (<0.70)', min: 0, max: 0.7, color: '#64748b', summary: 'Active recovery / easy spin' },
+      { label: 'Endurance (0.70–0.80)', min: 0.7, max: 0.8, color: '#3b82f6', summary: 'Long aerobic / Z2 ride' },
+      { label: 'Tempo / Race (0.80–0.92)', min: 0.8, max: 0.92, color: '#10b981', summary: 'Hard group ride or Sweet Spot' },
+      { label: 'Threshold / TT (0.92+)', min: 0.92, max: null, color: '#ef4444', summary: 'All-out race or 40–60 min TT' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.normalizedPower == null || ctx.ftpWatts == null || ctx.ftpWatts <= 0) return null;
+      return `${r(ctx.normalizedPower)} W / ${r(ctx.ftpWatts)} W FTP = ${r(ctx.normalizedPower / ctx.ftpWatts, 2)}`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'Requires power and FTP to compute.';
+      if (value < 0.72) return 'Controlled aerobic intensity — great for recovery or low-stress base volume.';
+      if (value < 0.85) return 'Solid endurance-to-tempo effort; sustainable for multi-hour rides with proper fueling.';
+      if (value <= 1.0) return 'High-intensity session near threshold — schedule easy recovery within the next 24–48 hours.';
+      return 'IF above 1.00 for a sustained effort can indicate your FTP may actually be higher than currently set!';
+    },
+  },
+
+  tss: {
+    key: 'tss',
+    title: 'Training Stress Score (TSS)',
+    shortLabel: 'TSS',
+    category: 'load',
+    shortTooltip: 'Total training load combining both duration and intensity (100 TSS = 1 hour all-out at FTP).',
+    whatItMeasures:
+      'Quantifies the total physiological dose of a ride. A 1-hour ride at 100% FTP equals exactly 100 TSS; a 2-hour easy Zone 2 ride is typically ~90–110 TSS.',
+    whyItMatters:
+      'TSS is the direct input to your Performance Management Chart (CTL Fitness, ATL Fatigue, and TSB Form), helping you build load steadily without burning out.',
+    formulaText: 'TSS = (Duration_s × NP × IF) / (FTP × 3600) × 100',
+    benchmarks: [
+      { label: 'Low (<100)', min: 0, max: 100, color: '#3b82f6', summary: 'Recovery usually complete by next day' },
+      { label: 'Medium (100–200)', min: 100, max: 200, color: '#10b981', summary: 'Some residual fatigue next day' },
+      { label: 'High (200–300)', min: 200, max: 300, color: '#f59e0b', summary: 'Residual fatigue for 2+ days' },
+      { label: 'Epic (300+)', min: 300, max: null, color: '#ef4444', summary: 'Deep fatigue; multi-day recovery needed' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.tss == null) return null;
+      if (ctx.tssSource === 'hr') {
+        return `Estimated via hrTSS from Heart Rate & LTHR (${r(ctx.lthr)} bpm) = ${r(ctx.tss)} TSS`;
+      }
+      if (
+        ctx.durationSec != null &&
+        ctx.normalizedPower != null &&
+        ctx.intensityFactor != null &&
+        ctx.ftpWatts != null
+      ) {
+        return `(${Math.round(ctx.durationSec)}s × ${r(ctx.normalizedPower)}W × ${r(ctx.intensityFactor, 2)}) / (${r(ctx.ftpWatts)}W × 3600) × 100 = ${r(ctx.tss, 1)} TSS`;
+      }
+      return `TSS = ${r(ctx.tss, 1)}`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'Add power or heart-rate data to compute training stress.';
+      if (value < 80) return 'Light training dose — easily repeatable day-to-day.';
+      if (value < 150) return 'Productive stimulus that builds fitness without excessive recovery debt.';
+      if (value < 250) return 'Big training day — prioritize carbs, protein, and sleep tonight.';
+      return 'Monster load! Pair this with an easy spin or rest day so your body actually absorbs the fitness gain.';
+    },
+  },
+
+  variability_index: {
+    key: 'variability_index',
+    title: 'Variability Index (VI)',
+    shortLabel: 'VI',
+    category: 'pacing',
+    shortTooltip: 'Measures how smooth vs. spiky your power output was (1.00 = perfectly steady).',
+    whatItMeasures:
+      'Divides Normalized Power by Average Power. Steady time trials and ergonomic trainer rides score 1.00–1.05; criteriums, sprints, and virtual pack races score 1.15–1.30+.',
+    whyItMatters:
+      'High VI burns glycogen faster and increases fatigue for the same average speed. Lowering VI on climbs and endurance rides saves huge energy.',
+    formulaText: 'VI = Normalized Power / Average Power',
+    benchmarks: [
+      { label: 'Metronomic (1.00–1.05)', min: 1.0, max: 1.05, color: '#10b981', summary: 'TT / steady climb / ERG-like pacing' },
+      { label: 'Rolling (1.05–1.12)', min: 1.05, max: 1.12, color: '#3b82f6', summary: 'Normal rolling terrain or structured intervals' },
+      { label: 'Variable (1.12–1.20)', min: 1.12, max: 1.2, color: '#f59e0b', summary: 'Surgy group ride or punchy hills' },
+      { label: 'Stochastic (1.20+)', min: 1.2, max: null, color: '#ef4444', summary: 'Hard race / repeated sprints & coasting' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.normalizedPower == null || ctx.avgPower == null || ctx.avgPower <= 0) return null;
+      return `${r(ctx.normalizedPower)} W NP / ${r(ctx.avgPower)} W Avg = ${r(ctx.normalizedPower / ctx.avgPower, 2)}`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'Requires power data.';
+      if (value <= 1.06) return 'Super smooth pacing — ideal for maximizing speed per watt on steady climbs and endurance rides.';
+      if (value <= 1.14) return 'Moderate variability, typical of rolling Biketerra routes or interval sessions.';
+      return 'Very punchy effort! If this was meant to be an endurance ride, try softening surges on short hills.';
+    },
+  },
+
+  work_kj: {
+    key: 'work_kj',
+    title: 'Mechanical Work (kJ)',
+    shortLabel: 'Work',
+    category: 'power',
+    shortTooltip: 'Total mechanical energy produced at the pedals — roughly 1:1 with total kcal burned.',
+    whatItMeasures:
+      'Exact kilojoules of mechanical work measured by your power meter. Because human cycling efficiency is ~22–25% and 1 kcal = 4.184 kJ, kJ nearly equals total calories burned!',
+    whyItMatters:
+      'Far more accurate than heart-rate calorie estimates. Great for dialing in on-bike carb fueling (e.g., aiming to replace 40–60% of kJ/hr on rides over 90 min).',
+    formulaText: 'Work (kJ) = Σ(Power_i × Δt_i) / 1000',
+    benchmarks: [
+      { label: 'Light (<500 kJ)', min: 0, max: 500, color: '#64748b', summary: 'Short or easy ride' },
+      { label: 'Moderate (500–1200 kJ)', min: 500, max: 1200, color: '#3b82f6', summary: 'Standard 1–2h workout' },
+      { label: 'High (1200–2500 kJ)', min: 1200, max: 2500, color: '#10b981', summary: 'Big endurance or hard race' },
+      { label: 'Huge (2500+ kJ)', min: 2500, max: null, color: '#f59e0b', summary: 'Major fueling & recovery day' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.avgPower == null || ctx.durationSec == null) return null;
+      const kj = (ctx.avgPower * ctx.durationSec) / 1000;
+      return `${r(ctx.avgPower)} W × ${Math.round(ctx.durationSec)} s / 1000 = ${r(kj)} kJ (≈ ${r(kj)} kcal)`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'Requires power data.';
+      if (value >= 1200) return `At ~${Math.round(value)} kcal burned, make sure you refuel glycogen promptly after this ride.`;
+      return `~${Math.round(value)} kcal of energy expenditure directly measured from your power stream.`;
+    },
+  },
+
+  w_per_kg: {
+    key: 'w_per_kg',
+    title: 'Power-to-Weight (W/kg)',
+    shortLabel: 'W/kg',
+    category: 'power',
+    shortTooltip: 'Watts produced per kilogram of rider weight — the #1 predictor of climbing speed.',
+    whatItMeasures:
+      'Normalizes power output by body mass. On gradients above 5%, gravity dominates aerodynamic drag, making W/kg the primary driver of speed.',
+    whyItMatters:
+      'Essential for virtual climbs (Alpe d’Huez, Ventoux, Stelvio) and comparing fitness across weight changes over a season.',
+    formulaText: 'W/kg = Power (W) / Weight (kg)',
+    benchmarks: [
+      { label: 'Recreational (<2.5)', min: 0, max: 2.5, color: '#64748b', summary: 'Building foundational fitness' },
+      { label: 'Strong Amateur (2.5–3.5)', min: 2.5, max: 3.5, color: '#3b82f6', summary: 'Solid club / fondos pace' },
+      { label: 'Competitive (3.5–4.5)', min: 3.5, max: 4.5, color: '#10b981', summary: 'Fast racer / Cat 2–3 level' },
+      { label: 'Elite (4.5+)', min: 4.5, max: null, color: '#f59e0b', summary: 'Top amateur / pro territory' },
+    ],
+    buildLiveFormula: (ctx, units) => {
+      const watts = ctx.normalizedPower ?? ctx.avgPower;
+      if (watts == null || ctx.weightKg == null || ctx.weightKg <= 0) return null;
+      const displayWeight =
+        units === 'imperial'
+          ? `${r(ctx.weightKg, 1)} kg (${formatWeight(ctx.weightKg, 'imperial')})`
+          : `${r(ctx.weightKg, 1)} kg`;
+      return `${r(watts)} W / ${displayWeight} = ${r(watts / ctx.weightKg, 2)} W/kg`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'Requires power and rider weight.';
+      return `${value.toFixed(2)} W/kg for this ride. Improving FTP raises both flat speed and climbing W/kg simultaneously.`;
+    },
+  },
+
+  eftp: {
+    key: 'eftp',
+    title: 'Estimated FTP (eFTP)',
+    shortLabel: 'eFTP',
+    category: 'power',
+    shortTooltip: 'Automatic FTP estimate derived from your best sustained 20-minute power effort.',
+    whatItMeasures:
+      'Estimates your Functional Threshold Power from your maximal 20-minute mean power using the standard 95% conversion factor (requires rides ≥ 20 min).',
+    whyItMatters:
+      'Automatically spots breakthroughs during races or hard climbs without needing a formal FTP test, keeping your training zones accurate.',
+    formulaText: 'eFTP = Best_20min_Power × 0.95',
+    benchmarks: [
+      { label: 'Below Current FTP', min: 0, max: 0.95, color: '#64748b', summary: 'Sub-maximal ride (normal for endurance)' },
+      { label: 'Near Current FTP', min: 0.95, max: 1.0, color: '#3b82f6', summary: 'Confirms current threshold' },
+      { label: 'Breakthrough! (>100%)', min: 1.0, max: null, color: '#10b981', summary: 'Consider updating your profile FTP' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.best20mPower == null) return null;
+      return `${r(ctx.best20mPower)} W (20m peak) × 0.95 = ${r(ctx.best20mPower * 0.95)} W eFTP`;
+    },
+    getCoachingTakeaway: (value, ctx) => {
+      if (value == null) return 'Ride must be at least 20 minutes with power data to estimate eFTP.';
+      if (ctx.ftpWatts != null && value > ctx.ftpWatts + 3) {
+        return `Breakthrough detected! Your ride eFTP (${Math.round(value)} W) beats your set FTP (${Math.round(ctx.ftpWatts)} W) — consider logging a new profile snapshot.`;
+      }
+      return `Ride eFTP of ${Math.round(value)} W. Only all-out 20+ minute efforts are expected to match or exceed your true FTP.`;
+    },
+  },
+
+  avg_hr: {
+    key: 'avg_hr',
+    title: 'Average Heart Rate',
+    shortLabel: 'Avg HR',
+    category: 'cardio',
+    shortTooltip: 'Mean cardiovascular response in beats per minute across the workout.',
+    whatItMeasures:
+      'Reflects internal cardiovascular strain. Unlike power (external work), HR responds to heat, hydration, caffeine, fatigue, and aerobic fitness.',
+    whyItMatters:
+      'Comparing HR against Power (via Efficiency Factor and Decoupling) reveals whether your body is adapting well or fighting fatigue/heat.',
+    formulaText: 'Avg HR = Σ(HR_i) / N',
+    benchmarks: [
+      { label: 'Easy (<81% LTHR)', min: 0, max: 0.81, color: '#64748b', summary: 'Low cardiac load' },
+      { label: 'Aerobic (81–89%)', min: 0.81, max: 0.89, color: '#3b82f6', summary: 'Sweet spot for mitochondrial growth' },
+      { label: 'Tempo (89–94%)', min: 0.89, max: 0.94, color: '#10b981', summary: 'Sustained aerobic strain' },
+      { label: 'Threshold+ (94%+)', min: 0.94, max: null, color: '#ef4444', summary: 'High cardiovascular demand' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.avgHr == null) return null;
+      const lthrPart =
+        ctx.lthr != null && ctx.lthr > 0
+          ? ` (${r((ctx.avgHr / ctx.lthr) * 100, 1)}% of ${r(ctx.lthr)} bpm LTHR)`
+          : '';
+      const maxPart = ctx.maxHr != null ? `, Peak ${r(ctx.maxHr)} bpm` : '';
+      return `Avg HR = ${r(ctx.avgHr)} bpm${lthrPart}${maxPart}`;
+    },
+    getCoachingTakeaway: (value, ctx) => {
+      if (value == null) return 'No heart rate monitor data recorded in this FIT file.';
+      if (ctx.lthr != null && value / ctx.lthr > 0.95) {
+        return 'Very high average cardiac load — ensure good indoor fan cooling and hydration.';
+      }
+      return 'Watch how your HR trends relative to power across weeks — lower HR at the same watts is classic aerobic improvement.';
+    },
+  },
+
+  efficiency_factor: {
+    key: 'efficiency_factor',
+    title: 'Efficiency Factor (EF)',
+    shortLabel: 'EF',
+    category: 'cardio',
+    shortTooltip: 'Watts produced per heartbeat (NP ÷ Avg HR) — tracks aerobic engine efficiency over time.',
+    whatItMeasures:
+      'Compares external output (Normalized Power) to internal cost (Average Heart Rate). Rising EF across similar rides proves you are producing more watts per beat.',
+    whyItMatters:
+      'Often improves weeks before FTP rises! It is one of the cleanest long-term indicators of aerobic base fitness.',
+    formulaText: 'EF = Normalized Power / Average HR',
+    benchmarks: [
+      { label: 'Building (<1.2)', min: 0, max: 1.2, color: '#64748b', summary: 'Early base or high-heat indoor session' },
+      { label: 'Solid (1.2–1.6)', min: 1.2, max: 1.6, color: '#3b82f6', summary: 'Healthy club-level aerobic efficiency' },
+      { label: 'Strong (1.6–2.0)', min: 1.6, max: 2.0, color: '#10b981', summary: 'High-output aerobic engine' },
+      { label: 'Elite (2.0+)', min: 2.0, max: null, color: '#f59e0b', summary: 'Exceptional watts per heartbeat' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.normalizedPower == null || ctx.avgHr == null || ctx.avgHr <= 0) return null;
+      return `${r(ctx.normalizedPower)} W NP / ${r(ctx.avgHr)} bpm = ${r(ctx.normalizedPower / ctx.avgHr, 2)} W/bpm`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'Requires both power and heart rate data.';
+      return `EF of ${value.toFixed(2)} W/bpm. Track this across steady Z2/Z3 rides over 30–90 days — an upward slope means your aerobic base is growing.`;
+    },
+  },
+
+  aerobic_decoupling: {
+    key: 'aerobic_decoupling',
+    title: 'Aerobic Decoupling (Pa:Hr)',
+    shortLabel: 'Decoupling',
+    category: 'cardio',
+    shortTooltip: 'Cardiac drift from the 1st half to the 2nd half of the ride (<5% means strong aerobic endurance).',
+    whatItMeasures:
+      'Measures how much your Efficiency Factor (NP/HR) drops in the second half of a ride compared to the first half. Positive values mean HR drifted up or power faded.',
+    whyItMatters:
+      'On steady endurance rides (60+ min), decoupling under 5% signals you have mastered that duration/intensity and are ready to extend duration or step up intensity.',
+    formulaText: 'Pa:Hr (%) = ((EF_1stHalf − EF_2ndHalf) / EF_1stHalf) × 100',
+    benchmarks: [
+      { label: 'Coupled (<5%)', min: -10, max: 5, color: '#10b981', summary: 'Strong aerobic durability' },
+      { label: 'Moderate Drift (5–8%)', min: 5, max: 8, color: '#f59e0b', summary: 'Mild fatigue, heat, or hydration drift' },
+      { label: 'High Drift (>8%)', min: 8, max: null, color: '#ef4444', summary: 'Significant cardiac drift / fading endurance' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.efFirstHalf == null || ctx.efSecondHalf == null || ctx.efFirstHalf <= 0) return null;
+      const pct = ((ctx.efFirstHalf - ctx.efSecondHalf) / ctx.efFirstHalf) * 100;
+      return `((${r(ctx.efFirstHalf, 2)} − ${r(ctx.efSecondHalf, 2)}) / ${r(ctx.efFirstHalf, 2)}) × 100 = ${r(pct, 1)}%`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'Requires power + HR on a ride of at least 20 minutes.';
+      if (value < 5) return 'Rock-solid aerobic coupling (<5%)! Your cardiovascular system stayed stable from start to finish.';
+      if (value < 8) return 'Mild cardiac drift — check indoor cooling, fan airflow, and fluid/carb intake in the second half.';
+      return 'Noticeable decoupling (>8%). Common on hard races, long climbs, or indoor rides when overheating or under-fueled.';
+    },
+  },
+
+  avg_draft_pct: {
+    key: 'avg_draft_pct',
+    title: 'Draft % (Biketerra)',
+    shortLabel: 'Draft',
+    category: 'pacing',
+    shortTooltip: 'Aerodynamic drag reduction saved by riding in a virtual slipstream on Biketerra.',
+    whatItMeasures:
+      'Biketerra logs real-time aerodynamic drafting percentage when riding behind other cyclists or pacer bots. Higher draft % lets you hold pack speed for fewer watts.',
+    whyItMatters:
+      'Explains why a fast group ride felt easier (or why you held a faster speed at the same wattage) and helps sharpen pack positioning skills.',
+    formulaText: 'Avg Draft % = mean(Draft_i) across ride',
+    benchmarks: [
+      { label: 'Solo (<5%)', min: 0, max: 5, color: '#64748b', summary: 'Mostly solo in the wind' },
+      { label: 'Light Pack (5–15%)', min: 5, max: 15, color: '#3b82f6', summary: 'Occasional wheel-sucking' },
+      { label: 'Strong Draft (15–30%)', min: 15, max: 30, color: '#10b981', summary: 'Efficient group/pacer riding' },
+      { label: 'Peloton Pro (30%+)', min: 30, max: null, color: '#a855f7', summary: 'Deep in the slipstream' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.value == null) return null;
+      const timePart =
+        ctx.draftingPctOfRide != null ? ` · Drafting ${r(ctx.draftingPctOfRide, 0)}% of ride` : '';
+      const powerPart =
+        ctx.avgPowerDrafting != null && ctx.avgPowerSolo != null
+          ? ` (${r(ctx.avgPowerDrafting)} W in draft vs. ${r(ctx.avgPowerSolo)} W solo)`
+          : '';
+      return `Avg Draft = ${r(ctx.value, 1)}%${timePart}${powerPart}`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'No Biketerra draft stream detected in this FIT file (solo or non-Biketerra ride).';
+      if (value < 5) return 'Almost entirely solo in the wind — every km/h of speed came straight from your legs.';
+      return `You averaged ${value.toFixed(1)}% draft savings! Great slipstream efficiency — compare drafting vs. solo wattage to see how much energy the pack saved you.`;
+    },
+  },
+
+  ctl: {
+    key: 'ctl',
+    title: 'Fitness (CTL)',
+    shortLabel: 'Fitness (CTL)',
+    category: 'load',
+    shortTooltip: 'Chronic Training Load — 42-day exponentially weighted average of daily TSS.',
+    whatItMeasures:
+      'Models your long-term aerobic fitness base built over the past ~6 weeks. Higher CTL means your body is adapted to handle bigger weekly training loads.',
+    whyItMatters:
+      'Aim for a sustainable ramp rate of +3 to +7 CTL points per week during build blocks to avoid overtraining.',
+    formulaText: 'CTL_today = CTL_yesterday + (TSS_today − CTL_yesterday) / 42',
+    benchmarks: [
+      { label: 'Base (<35)', min: 0, max: 35, color: '#64748b', summary: 'Recreational / returning from break' },
+      { label: 'Fit (35–60)', min: 35, max: 60, color: '#3b82f6', summary: 'Consistent 5–8 hr/wk cyclist' },
+      { label: 'Strong (60–90)', min: 60, max: 90, color: '#10b981', summary: 'Dedicated racer / high volume' },
+      { label: 'Peak (90+)', min: 90, max: null, color: '#f59e0b', summary: 'Elite endurance load' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.ctl == null) return null;
+      return `42-day EWMA Fitness = ${r(ctx.ctl, 1)} TSS/day`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'Import rides to compute your Fitness (CTL) curve.';
+      return `Your chronic training load is ${value.toFixed(1)} TSS/day. Consistency beats hero weeks — aim for smooth, steady progression.`;
+    },
+  },
+
+  atl: {
+    key: 'atl',
+    title: 'Fatigue (ATL)',
+    shortLabel: 'Fatigue (ATL)',
+    category: 'load',
+    shortTooltip: 'Acute Training Load — 7-day exponentially weighted average of daily TSS.',
+    whatItMeasures:
+      'Captures short-term fatigue accumulated over the past week. Responds rapidly to big rides and drops quickly during recovery days.',
+    whyItMatters:
+      'Compare ATL against CTL (via TSB Form) to know whether you are absorbing a productive overload or risking burnout.',
+    formulaText: 'ATL_today = ATL_yesterday + (TSS_today − ATL_yesterday) / 7',
+    benchmarks: [
+      { label: 'Light (<40)', min: 0, max: 40, color: '#3b82f6', summary: 'Low acute fatigue' },
+      { label: 'Moderate (40–75)', min: 40, max: 75, color: '#10b981', summary: 'Normal training fatigue' },
+      { label: 'Heavy (75–110)', min: 75, max: 110, color: '#f59e0b', summary: 'Hard overload block' },
+      { label: 'Very High (110+)', min: 110, max: null, color: '#ef4444', summary: 'Deep acute fatigue; recovery soon' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.atl == null) return null;
+      return `7-day EWMA Fatigue = ${r(ctx.atl, 1)} TSS/day`;
+    },
+    getCoachingTakeaway: (value, ctx) => {
+      if (value == null) return 'Import rides to compute Fatigue (ATL).';
+      if (ctx.ctl != null && value > ctx.ctl * 1.4) {
+        return 'Acute fatigue is running well above your chronic base — plan an easy recovery day soon to lock in adaptations.';
+      }
+      return 'Short-term fatigue is well-matched to your underlying fitness base.';
+    },
+  },
+
+  tsb: {
+    key: 'tsb',
+    title: 'Form (TSB)',
+    shortLabel: 'Form (TSB)',
+    category: 'load',
+    shortTooltip: 'Training Stress Balance (Fitness − Fatigue) — shows readiness to race vs. productive training overload.',
+    whatItMeasures:
+      'The difference between long-term Fitness (CTL) and short-term Fatigue (ATL). Negative values mean you are actively building load; slightly positive values mean you are peaked and fresh.',
+    whyItMatters:
+      'Guides daily training decisions: train hard in the Optimal zone (−10 to −30), taper into Fresh (+5 to +25) for A-races or FTP tests, and avoid lingering below −30.',
+    formulaText: 'TSB_today = CTL_yesterday − ATL_yesterday',
+    benchmarks: [
+      { label: 'High Risk (<-30)', min: null, max: -30, color: '#ef4444', summary: 'Overreaching — schedule recovery' },
+      { label: 'Optimal Build (-30 to -10)', min: -30, max: -10, color: '#10b981', summary: 'Productive fitness-building zone' },
+      { label: 'Gray Zone (-10 to +5)', min: -10, max: 5, color: '#94a3b8', summary: 'Maintenance / transitioning' },
+      { label: 'Fresh / Race Ready (+5 to +25)', min: 5, max: 25, color: '#3b82f6', summary: 'Tapered & primed for peak efforts' },
+      { label: 'Transition (>+25)', min: 25, max: null, color: '#f59e0b', summary: 'Very rested; risk of detraining if prolonged' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.ctl == null || ctx.atl == null || ctx.tsb == null) return null;
+      return `${r(ctx.ctl, 1)} CTL − ${r(ctx.atl, 1)} ATL ≈ ${ctx.tsb >= 0 ? '+' : ''}${r(ctx.tsb, 1)} TSB`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'Import rides to track Training Stress Balance.';
+      if (value < -30) return 'High fatigue alert (< −30)! Take 1–2 recovery days so you don’t dig into overtraining.';
+      if (value <= -10) return 'You’re right in the Optimal Build zone (−10 to −30) — great sweet spot for steady fitness growth.';
+      if (value <= 5) return 'Balanced / Gray Zone — ready for either a solid workout or tapering further toward a peak test.';
+      if (value <= 25) return 'Fresh & race-ready (+5 to +25)! Ideal window for an FTP test, virtual race, or PR climb attempt.';
+      return 'Very fresh (> +25) — great after a recovery week, and time to ramp training back up.';
+    },
+  },
+
+  avg_cadence: {
+    key: 'avg_cadence',
+    title: 'Average Cadence',
+    shortLabel: 'Cadence',
+    category: 'ride',
+    shortTooltip: 'Average pedaling speed in revolutions per minute (non-zero pedaling time).',
+    whatItMeasures:
+      'Tracks how fast you spin the cranks while pedaling. Higher cadence shifts work slightly toward the cardiovascular system; lower cadence loads muscular torque.',
+    whyItMatters:
+      'Most cyclists self-select 80–95 rpm on flats and 70–85 rpm on steep climbs. Watching cadence fade late in a climb is an early sign of muscular fatigue.',
+    formulaText: 'Avg Cadence = mean(Cadence_i where Cadence_i > 0)',
+    benchmarks: [
+      { label: 'Low Torque (<75 rpm)', min: 0, max: 75, color: '#f59e0b', summary: 'High muscular force / steep climbing' },
+      { label: 'Sweet Spot (75–95 rpm)', min: 75, max: 95, color: '#10b981', summary: 'Efficient all-around cadence' },
+      { label: 'High Spin (95+ rpm)', min: 95, max: null, color: '#3b82f6', summary: 'Fast leg speed / aerobic spin' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.value == null) return null;
+      return `Active Pedaling Mean = ${r(ctx.value)} rpm`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'No cadence data recorded in this workout.';
+      if (value < 75) return 'Low average cadence — great for torque work or steep climbs, though spinning a lighter gear can save your legs on long rides.';
+      if (value <= 95) return 'Right in the classic 75–95 rpm efficiency window.';
+      return 'High leg speed — smooth neuromuscular spin.';
+    },
+  },
+
+  avg_speed: {
+    key: 'avg_speed',
+    title: 'Average Speed',
+    shortLabel: 'Avg Speed',
+    category: 'ride',
+    shortTooltip: 'Average virtual speed across the workout, dynamically converted to km/h or mph.',
+    whatItMeasures:
+      'On Biketerra, virtual speed is computed from your wattage, rider weight, road gradient, and aerodynamic drafting.',
+    whyItMatters:
+      'Great for gauging pacing on specific routes and seeing the real speed payoff of drafting or higher W/kg on climbs.',
+    formulaText: 'Avg Speed = Total Distance / Moving Time',
+    benchmarks: [
+      { label: 'Climbing / Easy', min: 0, max: 24, color: '#64748b', summary: 'Hilly route or easy spin' },
+      { label: 'Endurance Pace', min: 24, max: 32, color: '#3b82f6', summary: 'Steady solo rolling pace' },
+      { label: 'Fast Group / Race', min: 32, max: null, color: '#10b981', summary: 'Fast flats or peloton draft' },
+    ],
+    buildLiveFormula: (ctx, units) => {
+      if (ctx.distanceM == null || ctx.durationSec == null || ctx.durationSec <= 0) return null;
+      return `${formatDistance(ctx.distanceM, units)} / ${formatDuration(ctx.durationSec)} = ${formatSpeed(ctx.distanceM / ctx.durationSec, units)}`;
+    },
+    getCoachingTakeaway: () =>
+      'Remember that elevation and drafting dramatically swing speed — always pair speed with Power and Elevation Gain.',
+  },
+
+  elevation_gain: {
+    key: 'elevation_gain',
+    title: 'Elevation Gain',
+    shortLabel: 'Elevation',
+    category: 'ride',
+    shortTooltip: 'Total vertical ascent climbed along the virtual route.',
+    whatItMeasures:
+      'Cumulative positive elevation change across the workout (smoothed slightly to filter barometric/GPS micro-jitter).',
+    whyItMatters:
+      'Tracks climbing volume across weeks and helps contextualize slower average speeds or lower cadences.',
+    formulaText: 'Elevation Gain = Σ max(0, Alt_i − Alt_{i−1})',
+    benchmarks: [
+      { label: 'Flat (<300 m)', min: 0, max: 300, color: '#64748b', summary: 'Flat / gently rolling' },
+      { label: 'Hilly (300–1000 m)', min: 300, max: 1000, color: '#3b82f6', summary: 'Rolling climbs' },
+      { label: 'Mountain (1000+ m)', min: 1000, max: null, color: '#f59e0b', summary: 'Major alpine climbing day' },
+    ],
+    buildLiveFormula: (ctx, units) => {
+      if (ctx.elevationGainM == null) return null;
+      const distPart =
+        ctx.distanceM != null && ctx.distanceM > 0
+          ? ` (${((ctx.elevationGainM / ctx.distanceM) * 100).toFixed(1)}% avg climb-to-distance)`
+          : '';
+      return `Total Ascent = ${formatElevation(ctx.elevationGainM, units)}${distPart}`;
+    },
+    getCoachingTakeaway: () =>
+      'Climbing builds sustained threshold strength — check W/kg and Power Zone distribution on big vertical days.',
+  },
+};
+
+export function getMetricExplainer(key: MetricKey): MetricExplainerDefinition {
+  return METRIC_EXPLAINERS[key];
+}
+
+export function findBenchmarkBand(
+  key: MetricKey,
+  value: number | null
+): MetricBenchmarkBand | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  const def = METRIC_EXPLAINERS[key];
+  for (const band of def.benchmarks) {
+    const aboveMin = band.min === null || value >= band.min;
+    const belowMax = band.max === null || value < band.max;
+    if (aboveMin && belowMax) return band;
+  }
+  return def.benchmarks[def.benchmarks.length - 1] ?? null;
+}
