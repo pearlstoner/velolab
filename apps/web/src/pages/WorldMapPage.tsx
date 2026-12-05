@@ -24,7 +24,13 @@ import {
   type WorkoutType,
 } from '@velolab/shared';
 import { api } from '../api';
-import { buildRasterStyle } from '../components/WorkoutRouteMap';
+import {
+  MAP_STYLE_OPTIONS,
+  SlippyTileFallbackMap,
+  buildRasterStyle,
+  isWebGlAvailable,
+  type MapStyleId,
+} from '../components/WorkoutRouteMap';
 import { useApp } from '../context/AppContext';
 
 const WORKOUT_TYPE_LABELS: Record<WorkoutType, string> = {
@@ -68,6 +74,8 @@ export const WorldMapPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<WorkoutType | ''>('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [styleId, setStyleId] = useState<MapStyleId>('osm');
+  const [useFallback, setUseFallback] = useState(() => !isWebGlAvailable());
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -148,19 +156,33 @@ export const WorldMapPage: React.FC = () => {
 
   // Initialize MapLibre instance
   useEffect(() => {
+    if (useFallback) return;
     const el = containerRef.current;
     if (!el) return;
 
     loadedRef.current = false;
-    const map = new maplibregl.Map({
-      container: el,
-      style: buildRasterStyle(theme),
-      center: [4, 44],
-      zoom: 2,
-      attributionControl: { compact: true },
-    });
+    let map: maplibregl.Map;
+    try {
+      map = new maplibregl.Map({
+        container: el,
+        style: buildRasterStyle(theme, styleId),
+        center: [-90, 32],
+        zoom: 3,
+        attributionControl: { compact: true },
+      });
+    } catch {
+      setUseFallback(true);
+      return;
+    }
     mapRef.current = map;
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+
+    map.on('error', (e) => {
+      const msg = e?.error?.message ?? '';
+      if (/webgl/i.test(msg)) {
+        setUseFallback(true);
+      }
+    });
 
     map.on('load', () => {
       loadedRef.current = true;
@@ -225,7 +247,7 @@ export const WorldMapPage: React.FC = () => {
       map.remove();
       mapRef.current = null;
     };
-  }, [theme]);
+  }, [theme, styleId, useFallback]);
 
   // Sync GeoJSON data whenever filteredRoutes or selectedId changes
   useEffect(() => {
@@ -285,7 +307,7 @@ export const WorldMapPage: React.FC = () => {
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filteredRoutes, selectedId, theme]);
+  }, [filteredRoutes, selectedId, theme, styleId, useFallback]);
 
   // Auto-fit once routes load
   useEffect(() => {
@@ -307,17 +329,35 @@ export const WorldMapPage: React.FC = () => {
             {filteredRoutes.length} GPS ride{filteredRoutes.length === 1 ? '' : 's'} plotted · Click any route or marker to inspect
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedId(null);
-            fitAllBounds(filteredRoutes);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:border-orange-500/50 hover:text-orange-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
-        >
-          <Maximize2 className="h-3.5 w-3.5" />
-          Fit All Rides
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 text-xs dark:border-slate-800 dark:bg-slate-950">
+            {MAP_STYLE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setStyleId(opt.id)}
+                className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                  styleId === opt.id
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedId(null);
+              fitAllBounds(filteredRoutes);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:border-orange-500/50 hover:text-orange-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+            Fit All Rides
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -330,7 +370,24 @@ export const WorldMapPage: React.FC = () => {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Map Canvas */}
         <div className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-slate-900 shadow-xs dark:border-slate-800 lg:col-span-8">
-          <div ref={containerRef} className="h-[560px] w-full" />
+          {useFallback ? (
+            <SlippyTileFallbackMap
+              routes={filteredRoutes
+                .filter((r) => r.coordinates.length >= 2)
+                .map((r) => ({
+                  id: r.workoutId,
+                  coords: r.coordinates,
+                  color: WORKOUT_TYPE_COLORS[r.workoutType] ?? '#f97316',
+                  selected: r.workoutId === selectedId,
+                  onClick: () => setSelectedId(r.workoutId),
+                }))}
+              styleId={styleId}
+              theme={theme}
+              className="h-[560px] w-full"
+            />
+          ) : (
+            <div ref={containerRef} className="h-[560px] w-full" />
+          )}
 
           {loading && (
             <div className="absolute inset-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs">
