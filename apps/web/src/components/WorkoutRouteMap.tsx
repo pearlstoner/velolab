@@ -4,25 +4,21 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import type { WorkoutStreams } from '@velolab/shared';
 import type { ThemeMode } from '../context/AppContext';
 
-export type MapStyleId = 'osm' | 'carto' | 'cyclosm' | 'topo';
+export type MapStyleId = 'osm' | 'positron' | 'liberty' | 'cyclosm' | 'topo';
 
 export const MAP_STYLE_OPTIONS: ReadonlyArray<{ id: MapStyleId; label: string }> = [
   { id: 'osm', label: 'OpenStreetMap' },
-  { id: 'carto', label: 'CARTO Clean' },
+  { id: 'positron', label: 'Clean Minimal' },
+  { id: 'liberty', label: 'Modern Vector' },
   { id: 'cyclosm', label: 'CyclOSM' },
   { id: 'topo', label: 'OpenTopo' },
 ];
 
-export function getTileUrls(styleId: MapStyleId, theme: ThemeMode): {
+export function getTileUrls(styleId: MapStyleId): {
   tiles: string[];
   attribution: string;
 } {
   switch (styleId) {
-    case 'osm':
-      return {
-        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-        attribution: '&copy; OpenStreetMap contributors',
-      };
     case 'cyclosm':
       return {
         tiles: [
@@ -41,32 +37,28 @@ export function getTileUrls(styleId: MapStyleId, theme: ThemeMode): {
         ],
         attribution: '&copy; OpenStreetMap contributors, OpenTopoMap',
       };
-    case 'carto':
+    case 'osm':
+    case 'positron':
+    case 'liberty':
     default:
       return {
-        tiles:
-          theme === 'dark'
-            ? [
-                'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-                'https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-                'https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-              ]
-            : [
-                'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-                'https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-                'https://c.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-              ],
-        attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+        attribution: '&copy; OpenStreetMap contributors',
       };
   }
 }
 
-export function buildRasterStyle(
-  theme: ThemeMode,
-  styleId: MapStyleId = 'carto',
+export function buildMapStyle(
+  styleId: MapStyleId = 'osm',
   dimBasemap = true
-): maplibregl.StyleSpecification {
-  const { tiles, attribution } = getTileUrls(styleId, theme);
+): string | maplibregl.StyleSpecification {
+  if (styleId === 'positron') {
+    return 'https://tiles.openfreemap.org/styles/positron';
+  }
+  if (styleId === 'liberty') {
+    return 'https://tiles.openfreemap.org/styles/liberty';
+  }
+  const { tiles, attribution } = getTileUrls(styleId);
   return {
     version: 8,
     sources: {
@@ -85,7 +77,7 @@ export function buildRasterStyle(
         minzoom: 0,
         maxzoom: 19,
         paint: {
-          'raster-opacity': dimBasemap ? 0.78 : 1,
+          'raster-opacity': dimBasemap ? 0.8 : 1,
           'raster-saturation': dimBasemap ? -0.35 : 0,
         },
       },
@@ -198,7 +190,7 @@ export const SlippyTileFallbackMap: React.FC<{
     latToWorldY(lat, view.zoom) - view.cy + size.h / 2,
   ];
 
-  const tileTemplate = getTileUrls(styleId, theme).tiles[0];
+  const tileTemplate = getTileUrls(styleId).tiles[0];
   const tiles = useMemo(() => {
     const nTiles = 2 ** view.zoom;
     const minX = Math.floor((view.cx - size.w / 2) / 256);
@@ -363,7 +355,7 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const loadedRef = useRef(false);
 
-  const [styleId, setStyleId] = useState<MapStyleId>('osm');
+  const [styleId, setStyleId] = useState<MapStyleId>('positron');
   const [useFallback, setUseFallback] = useState(() => !isWebGlAvailable());
   const [tileWarning, setTileWarning] = useState<string | null>(null);
 
@@ -422,7 +414,7 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
     try {
       map = new maplibregl.Map({
         container,
-        style: buildRasterStyle(theme, styleId),
+        style: buildMapStyle(styleId),
         center: routeCoords[0],
         zoom: 12,
         attributionControl: { compact: true },
@@ -444,7 +436,7 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
       }
     });
 
-    map.on('load', () => {
+    map.once('style.load', () => {
       loadedRef.current = true;
 
       map.addSource('route', {

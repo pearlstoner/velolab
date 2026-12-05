@@ -27,7 +27,7 @@ import { api } from '../api';
 import {
   MAP_STYLE_OPTIONS,
   SlippyTileFallbackMap,
-  buildRasterStyle,
+  buildMapStyle,
   isWebGlAvailable,
   type MapStyleId,
 } from '../components/WorkoutRouteMap';
@@ -74,7 +74,7 @@ export const WorldMapPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<WorkoutType | ''>('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [styleId, setStyleId] = useState<MapStyleId>('osm');
+  const [styleId, setStyleId] = useState<MapStyleId>('positron');
   const [useFallback, setUseFallback] = useState(() => !isWebGlAvailable());
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -165,7 +165,7 @@ export const WorldMapPage: React.FC = () => {
     try {
       map = new maplibregl.Map({
         container: el,
-        style: buildRasterStyle(theme, styleId),
+        style: buildMapStyle(styleId),
         center: [-90, 32],
         zoom: 3,
         attributionControl: { compact: true },
@@ -184,7 +184,7 @@ export const WorldMapPage: React.FC = () => {
       }
     });
 
-    map.on('load', () => {
+    map.once('style.load', () => {
       loadedRef.current = true;
 
       map.addSource('all-routes', {
@@ -324,7 +324,7 @@ export const WorldMapPage: React.FC = () => {
     if (loadedRef.current) {
       applyData();
     } else {
-      map.once('load', () => {
+      map.once('style.load', () => {
         applyData();
         fitAllBounds(filteredRoutes);
       });
@@ -395,12 +395,13 @@ export const WorldMapPage: React.FC = () => {
         <div className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-slate-900 shadow-xs dark:border-slate-800 lg:col-span-8">
           {useFallback ? (
             <SlippyTileFallbackMap
-              routes={filteredRoutes
+              routes={(selectedRoute ? [selectedRoute] : filteredRoutes)
                 .filter((r) => r.coordinates.length >= 2)
                 .map((r) => ({
                   id: r.workoutId,
                   coords: r.coordinates,
-                  color: WORKOUT_TYPE_COLORS[r.workoutType] ?? '#f97316',
+                  color: WORKOUT_TYPE_COLORS[r.workoutType] ?? '#e11d48',
+                  width: selectedRoute ? 5.5 : 4.5,
                   selected: r.workoutId === selectedId,
                   onClick: () => setSelectedId(r.workoutId),
                 }))}
