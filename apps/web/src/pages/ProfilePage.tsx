@@ -130,6 +130,18 @@ export const ProfilePage: React.FC = () => {
     return Number.isFinite(num) && num > 0 ? num : (data?.current.lthr ?? 170);
   }, [lthr, data]);
 
+  const parsedMaxHr = useMemo(() => {
+    const num = Number(maxHr);
+    return Number.isFinite(num) && num > 0 ? num : (data?.current.maxHr ?? 188);
+  }, [maxHr, data]);
+
+  const estimatedLthrFromMax = useMemo(
+    () => Math.round(parsedMaxHr * 0.88),
+    [parsedMaxHr]
+  );
+
+  const lthrTooHigh = parsedLthr >= parsedMaxHr || parsedLthr > Math.round(parsedMaxHr * 0.95);
+
   const parsedAge = useMemo(() => {
     const yr = birthYear.trim() ? Number(birthYear) : null;
     return ageFromBirthYear(yr);
@@ -614,6 +626,9 @@ export const ProfilePage: React.FC = () => {
                 onChange={(e) => setFtpWatts(e.target.value)}
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
+              <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                Functional Threshold Power — sustainable ~1-hr power; anchors power zones &amp; TSS.
+              </span>
             </label>
 
             <label className="block">
@@ -676,12 +691,24 @@ export const ProfilePage: React.FC = () => {
                 onChange={(e) => setMaxHr(e.target.value)}
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
+              <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                Highest heart rate reached during an all-out effort.
+              </span>
             </label>
 
             <label className="block">
-              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                LTHR (bpm)
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  LTHR (bpm)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLthr(String(estimatedLthrFromMax))}
+                  className="text-[11px] font-semibold text-orange-600 hover:underline dark:text-orange-400"
+                >
+                  Est. ~88% Max ({estimatedLthrFromMax})
+                </button>
+              </div>
               <input
                 type="number"
                 min={90}
@@ -689,8 +716,15 @@ export const ProfilePage: React.FC = () => {
                 required
                 value={lthr}
                 onChange={(e) => setLthr(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                className={`mt-1 w-full rounded-xl border px-3 py-2 text-sm tabular-nums text-slate-900 dark:bg-slate-950 dark:text-white ${
+                  lthrTooHigh
+                    ? 'border-amber-500 bg-amber-500/10'
+                    : 'border-slate-300 bg-slate-50 dark:border-slate-700'
+                }`}
               />
+              <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                Lactate Threshold HR — hardest steady HR for ~45–60 min (HR equivalent of FTP; sets HR zones).
+              </span>
             </label>
 
             <label className="block">
@@ -706,8 +740,30 @@ export const ProfilePage: React.FC = () => {
                 onChange={(e) => setRestingHr(e.target.value)}
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
+              <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                Morning wake-up heart rate; used for HR-only ride stress (hrTSS).
+              </span>
             </label>
           </div>
+
+          {lthrTooHigh && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                <span>
+                  <strong>LTHR ({Math.round(parsedLthr)} bpm) is too close to or above your Max HR ({Math.round(parsedMaxHr)} bpm).</strong>{' '}
+                  LTHR is typically 85–90% of Max HR — leaving it this high pushes your Zone 2–5 cutoffs way too high.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLthr(String(estimatedLthrFromMax))}
+                className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-amber-400"
+              >
+                Set LTHR to {estimatedLthrFromMax} bpm
+              </button>
+            </div>
+          )}
 
           <div className="mt-4">
             <label className="block">
