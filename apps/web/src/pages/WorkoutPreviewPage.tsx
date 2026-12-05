@@ -813,7 +813,7 @@ export const WorkoutPreviewPage: React.FC = () => {
       )}
 
       {/* Explainable KPI Grid */}
-      <section className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
+      <section className="grid grid-cols-2 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <MetricCard
           metricKey="normalized_power"
           label="Normalized Power"
@@ -909,6 +909,25 @@ export const WorkoutPreviewPage: React.FC = () => {
             sex: riderSex,
           }}
         />
+        <MetricCard
+          metricKey="avg_cadence"
+          label="Avg Cadence"
+          value={formatRpm(workout.avgCadence)}
+          sublabel={
+            [
+              workout.maxCadence != null ? `Max ${formatRpm(workout.maxCadence)}` : null,
+              workout.avgSpeedMps != null ? formatSpeed(workout.avgSpeedMps, units) : null,
+            ]
+              .filter(Boolean)
+              .join(' · ') || undefined
+          }
+          accentColor="#a855f7"
+          context={{
+            value: workout.avgCadence,
+            age: riderAge,
+            sex: riderSex,
+          }}
+        />
         {workout.draftStats.hasDraft ? (
           <MetricCard
             metricKey="avg_draft_pct"
@@ -933,7 +952,7 @@ export const WorkoutPreviewPage: React.FC = () => {
             label="Avg Speed"
             value={formatSpeed(workout.avgSpeedMps, units)}
             sublabel={
-              workout.avgCadence != null ? `Cadence ${formatRpm(workout.avgCadence)}` : undefined
+              workout.maxSpeedMps != null ? `Max ${formatSpeed(workout.maxSpeedMps, units)}` : undefined
             }
             context={{
               value: workout.avgSpeedMps,
