@@ -14,6 +14,7 @@ import {
   computeSegmentAnalytics,
   computeWorkoutAnalytics,
 } from './analytics/metrics.js';
+import { computeCoachingReport } from './analytics/coaching.js';
 import { computeImpliedProfileMetrics } from './analytics/implied.js';
 import { mergeMmpCurves } from './analytics/mmp.js';
 import {
@@ -610,6 +611,13 @@ export async function buildServer(
     const currentProfile = db.getProfileForDate(today);
     const eftpSuggestions = findEftpSuggestions(allWorkouts, currentProfile);
     const impliedProfile = computeImpliedProfileMetrics(allWorkouts, currentProfile);
+    const coaching = computeCoachingReport({
+      periodWorkouts,
+      allWorkouts,
+      period,
+      pmc,
+      profile: currentProfile,
+    });
 
     return {
       period,
@@ -621,6 +629,7 @@ export async function buildServer(
       weeklyTrend,
       eftpSuggestions,
       impliedProfile,
+      coaching,
       currentProfile,
     };
   });

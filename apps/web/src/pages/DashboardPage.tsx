@@ -35,6 +35,7 @@ import {
   type WorkoutType,
 } from '@velolab/shared';
 import { api, type HealthResponse, type OverviewResponse } from '../api';
+import { CoachingInsightsPanel } from '../components/CoachingInsightsPanel';
 import { EChart } from '../components/EChart';
 import { MetricCard } from '../components/MetricCard';
 import { ZoneTimeBarChart } from '../components/ZoneTimeBarChart';
@@ -959,6 +960,9 @@ export const DashboardPage: React.FC = () => {
           />
         </div>
       </section>
+
+      {/* Personal Trend Coach ("How You're Doing", "Do More Of", "Do Less Of") */}
+      <CoachingInsightsPanel report={overview?.coaching} />
 
       {/* Dedicated Zone vs. Time Bar Charts (Power Z1–Z7 & HR Z1–Z5) */}
       <ZoneTimeBarChart

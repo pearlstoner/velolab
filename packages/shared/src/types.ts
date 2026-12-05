@@ -126,6 +126,27 @@ export interface MapRideSummary {
   coordinates: [number, number][];
 }
 
+export type CoachingInsightCategory = 'how_youre_doing' | 'do_more' | 'do_less';
+export type CoachingInsightTone = 'positive' | 'focus' | 'caution';
+
+export interface CoachingInsight {
+  id: string;
+  category: CoachingInsightCategory;
+  tone: CoachingInsightTone;
+  title: string;
+  metricBadge?: string;
+  summary: string;
+  action: string;
+}
+
+export interface CoachingReport {
+  headline: string;
+  subheadline: string;
+  ageBracketLabel: string;
+  ridesAnalyzed: number;
+  insights: CoachingInsight[];
+}
+
 export interface MmpPoint {
   durationSec: number;
   label: string;

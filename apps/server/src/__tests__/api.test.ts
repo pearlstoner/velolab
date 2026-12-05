@@ -91,6 +91,8 @@ describe('VeloLab HTTP API', () => {
     expect(overview.pmc.length).toBeGreaterThan(30);
     expect(overview.weeklyTrend.length).toBeGreaterThan(5);
     expect(overview.eftpSuggestions.length).toBeGreaterThanOrEqual(1);
+    expect(overview.coaching.ridesAnalyzed).toBeGreaterThanOrEqual(25);
+    expect(overview.coaching.insights.length).toBeGreaterThanOrEqual(1);
 
     const mapRes = await app.inject({ method: 'GET', url: '/api/analytics/map' });
     expect(mapRes.statusCode).toBe(200);

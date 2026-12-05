@@ -1,4 +1,5 @@
 import type {
+  CoachingReport,
   ImpliedProfileMetrics,
   MapRideSummary,
   MmpPoint,
@@ -53,6 +54,7 @@ export interface OverviewResponse {
   weeklyTrend: WeeklyTrendPoint[];
   eftpSuggestions: EftpSuggestion[];
   impliedProfile: ImpliedProfileMetrics;
+  coaching: CoachingReport;
   currentProfile: ProfileSnapshot;
 }
 

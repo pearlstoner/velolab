@@ -1,0 +1,314 @@
+import {
+  ageFromBirthYear,
+  estimateVo2Max,
+  evaluateVo2Max,
+  getAgeBracket,
+  type CoachingInsight,
+  type CoachingReport,
+  type PeriodSummary,
+  type PmcPoint,
+  type ProfileSnapshot,
+  type WorkoutSummary,
+} from '@velolab/shared';
+
+function avg(nums: number[]): number | null {
+  if (nums.length === 0) return null;
+  return nums.reduce((a, b) => a + b, 0) / nums.length;
+}
+
+/**
+ * Generates deterministic, physiology-grounded, Masters-aware coaching advice
+ * ("How you're doing", "Do more of", "Do less of") from the selected timeline's rides.
+ */
+export function computeCoachingReport(params: {
+  periodWorkouts: WorkoutSummary[];
+  allWorkouts: WorkoutSummary[];
+  period: PeriodSummary;
+  pmc: PmcPoint[];
+  profile: ProfileSnapshot;
+}): CoachingReport {
+  const { periodWorkouts, allWorkouts, period, pmc, profile } = params;
+  const age = ageFromBirthYear(profile.birthYear);
+  const isMasters60 = age != null && age >= 60;
+  const isMasters50 = age != null && age >= 50;
+  const bracket = getAgeBracket(age);
+
+  const rides = periodWorkouts
+    .filter((w) => !w.isCroppedSubset)
+    .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+
+  if (rides.length === 0) {
+    return {
+      headline: 'No rides in this date range yet',
+      subheadline: 'Import .fit files or expand your date window to unlock personalized trend coaching.',
+      ageBracketLabel: bracket.label,
+      ridesAnalyzed: 0,
+      insights: [],
+    };
+  }
+
+  const insights: CoachingInsight[] = [];
+
+  // 1) VO2 Max & Age-Graded Aerobic Ceiling
+  const best5mPeriod = period.mmp.find((m) => m.durationSec === 300)?.watts ?? null;
+  const vo2 = estimateVo2Max({
+    best5mWatts: best5mPeriod,
+    ftpWatts: profile.ftpWatts,
+    weightKg: profile.weightKg,
+    maxHr: profile.maxHr,
+    restingHr: profile.restingHr,
+  });
+  const vo2Rating = evaluateVo2Max(vo2?.value ?? null, age, profile.sex);
+  if (vo2 && vo2Rating) {
+    insights.push({
+      id: 'vo2_standing',
+      category: 'how_youre_doing',
+      tone: vo2Rating.tierLabel === 'Superior' || vo2Rating.tierLabel === 'Excellent' || vo2Rating.tierLabel === 'Good' ? 'positive' : 'focus',
+      title: `VO2 Max: ${vo2Rating.tierLabel} for ${vo2Rating.ageGroupLabel}`,
+      metricBadge: `${vo2.value.toFixed(1)} mL/kg/min`,
+      summary: `Your estimated cycling VO2 max sits in the ${vo2Rating.tierLabel} tier (${vo2Rating.percentileHint}) for ${vo2Rating.ageGroupLabel}.`,
+      action:
+        vo2.source === '5m_power'
+          ? 'Keep 1 focused 3–5 minute climb or interval effort every 7–10 days to maintain or raise your aerobic ceiling.'
+          : 'Include a hard 5-minute climb or effort on a future ride to sharpen this estimate from live 5-min power.',
+    });
+  }
+
+  // 2) Aerobic Efficiency (EF) Trend & Cardiac Drift (Decoupling)
+  const efRides = rides.filter((w) => w.efficiencyFactor != null);
+  if (efRides.length >= 4) {
+    const mid = Math.floor(efRides.length / 2);
+    const earlyEf = avg(efRides.slice(0, mid).map((w) => w.efficiencyFactor!));
+    const lateEf = avg(efRides.slice(mid).map((w) => w.efficiencyFactor!));
+    if (earlyEf != null && lateEf != null && earlyEf > 0) {
+      const pctChange = ((lateEf - earlyEf) / earlyEf) * 100;
+      if (pctChange >= 2.5) {
+        insights.push({
+          id: 'ef_rising',
+          category: 'how_youre_doing',
+          tone: 'positive',
+          title: 'Aerobic Efficiency (EF) Is Climbing',
+          metricBadge: `+${pctChange.toFixed(1)}% EF`,
+          summary: `Your watts-per-heartbeat improved from ${earlyEf.toFixed(2)} to ${lateEf.toFixed(2)} across this period — a classic sign of a stronger aerobic engine.`,
+          action: 'Keep stacking steady Zone 2 endurance rides; your cardiovascular system is adapting well.',
+        });
+      } else if (pctChange <= -3.5) {
+        insights.push({
+          id: 'ef_dipping',
+          category: 'do_less',
+          tone: 'caution',
+          title: 'Aerobic Efficiency Slightly Dipping',
+          metricBadge: `${pctChange.toFixed(1)}% EF`,
+          summary: `Recent rides averaged ${lateEf.toFixed(2)} W/bpm vs. ${earlyEf.toFixed(2)} earlier. This often signals accumulated fatigue, indoor heat, or dehydration.`,
+          action: 'Back off intensity for 2–3 days, boost indoor fan cooling, and prioritize sleep before pushing hard again.',
+        });
+      }
+    }
+  }
+
+  const decRides = rides.filter((w) => w.aerobicDecouplingPct != null && w.durationSec >= 2400);
+  const avgDec = avg(decRides.map((w) => w.aerobicDecouplingPct!));
+  if (avgDec != null) {
+    if (avgDec < 5) {
+      insights.push({
+        id: 'decoupling_strong',
+        category: 'how_youre_doing',
+        tone: 'positive',
+        title: 'Strong Aerobic Durability (<5% Drift)',
+        metricBadge: `${avgDec.toFixed(1)}% Pa:Hr`,
+        summary: `Your heart rate stayed tightly coupled to power from start to finish on longer rides (${decRides.length} ride${decRides.length === 1 ? '' : 's'} analyzed).`,
+        action: 'You have mastered this ride duration — you can comfortably extend your weekly long ride by 10–15 minutes.',
+      });
+    } else if (avgDec > 7.5) {
+      insights.push({
+        id: 'decoupling_high',
+        category: 'do_less',
+        tone: 'caution',
+        title: 'Noticeable Late-Ride Cardiac Drift',
+        metricBadge: `${avgDec.toFixed(1)}% Pa:Hr`,
+        summary: `Heart rate drifted noticeably in the second half of your rides (avg ${avgDec.toFixed(1)}% decoupling).`,
+        action: 'Ease back slightly in the first half, add stronger indoor fan airflow, and drink electrolytes/carbs after 45 minutes.',
+      });
+    }
+  }
+
+  // 3) Intensity Distribution (Polarized Z1/Z2 vs. Z3 Grey Zone vs. Z4+ High Intensity)
+  const totalPowerSec = period.powerZones.reduce((s, z) => s + z.seconds, 0);
+  if (totalPowerSec >= 900) {
+    const z12Pct =
+      ((period.powerZones[0]?.seconds ?? 0) + (period.powerZones[1]?.seconds ?? 0)) /
+      totalPowerSec *
+      100;
+    const z3Pct = ((period.powerZones[2]?.seconds ?? 0) / totalPowerSec) * 100;
+    const z4PlusPct =
+      period.powerZones.slice(3).reduce((s, z) => s + z.seconds, 0) / totalPowerSec * 100;
+
+    if (z3Pct >= 28 && z4PlusPct < 10) {
+      insights.push({
+        id: 'grey_zone_creep',
+        category: 'do_less',
+        tone: 'caution',
+        title: 'Less "Grey Zone" Tempo (Z3) Riding',
+        metricBadge: `${z3Pct.toFixed(0)}% in Z3`,
+        summary: `You spent ${z3Pct.toFixed(0)}% of your time in Zone 3 Tempo. Too much middle-gear riding adds fatigue without the full aerobic benefit of easy Z2 or the ceiling boost of Z4/Z5.`,
+        action: 'Polarize your week: keep easy days genuinely conversational in Z2, and save your legs for 1 crisp Z4/Z5 session.',
+      });
+    } else if (z12Pct >= 68 && z4PlusPct >= 5) {
+      insights.push({
+        id: 'polarized_great',
+        category: 'how_youre_doing',
+        tone: 'positive',
+        title: 'Well-Balanced Polarized Intensity',
+        metricBadge: `${z12Pct.toFixed(0)}% Z1–Z2 · ${z4PlusPct.toFixed(0)}% Z4+`,
+        summary: 'Your power distribution closely follows the proven 80/20 endurance model — plenty of aerobic base paired with purposeful hard work.',
+        action: 'Stay the course! This ratio maximizes fitness gains while keeping recovery debt manageable.',
+      });
+    }
+
+    if (z12Pct < 55) {
+      insights.push({
+        id: 'more_z2_base',
+        category: 'do_more',
+        tone: 'focus',
+        title: 'More Pure Zone 2 Aerobic Base',
+        metricBadge: `${z12Pct.toFixed(0)}% in Z1–Z2`,
+        summary: `Only ${z12Pct.toFixed(0)}% of your riding time was in Z1–Z2. Building mitochondria and capillary density happens best at steady, comfortable Zone 2 intensity.`,
+        action: `Aim for 1–2 relaxed rides per week holding ~55–75% FTP (${Math.round(profile.ftpWatts * 0.55)}–${Math.round(profile.ftpWatts * 0.75)} W) with steady cadence.`,
+      });
+    }
+
+    if (z4PlusPct < 4 && rides.length >= 2) {
+      insights.push({
+        id: 'more_vo2_pop',
+        category: 'do_more',
+        tone: 'focus',
+        title: isMasters50 ? 'Add 1 Short High-Intensity Touch / Week' : 'More Threshold / VO2 Stimulus',
+        metricBadge: `${z4PlusPct.toFixed(1)}% in Z4+`,
+        summary: isMasters50
+          ? `Only ${z4PlusPct.toFixed(1)}% of your time was above threshold. For ${bracket.label} cyclists, VO2 max and fast-twitch fibers decline fastest without a brief weekly high-intensity spark.`
+          : `Very little time spent in Z4–Z7 (${z4PlusPct.toFixed(1)}%). Your aerobic base is ready for a small dose of intensity.`,
+        action: 'Once a week when fresh, include 4×3 min hard climbs/intervals or a few 20-second sprints with full recovery between.',
+      });
+    }
+  }
+
+  // 4) Fatigue, Form (TSB) & Masters Recovery Spacing
+  const latestPmc = pmc[pmc.length - 1] ?? null;
+  if (latestPmc) {
+    const tsbLimit = isMasters60 ? -20 : -30;
+    if (latestPmc.tsb < tsbLimit) {
+      insights.push({
+        id: 'fatigue_high',
+        category: 'do_less',
+        tone: 'caution',
+        title: 'Back Off — Fatigue Is Running High',
+        metricBadge: `TSB ${latestPmc.tsb.toFixed(1)}`,
+        summary: isMasters60
+          ? `Your Form (TSB ${latestPmc.tsb.toFixed(1)}) has dipped below the −20 guideline for ${bracket.label} riders. Deep fatigue blunts adaptation.`
+          : `Your Form (TSB ${latestPmc.tsb.toFixed(1)}) is in the high-risk overreaching zone.`,
+        action: 'Take 1–2 rest days or a gentle 30-min Z1 spin so your body absorbs the recent work.',
+      });
+    } else if (latestPmc.tsb >= 5 && latestPmc.tsb <= 25 && allWorkouts.length >= 5) {
+      insights.push({
+        id: 'form_fresh',
+        category: 'how_youre_doing',
+        tone: 'positive',
+        title: 'Fresh & Primed for a Strong Effort',
+        metricBadge: `TSB +${latestPmc.tsb.toFixed(1)}`,
+        summary: 'Your fatigue has cleared while fitness remains intact — an ideal readiness window.',
+        action: 'Great time for a fast Biketerra group ride, a target climb PR, or a hard 12–20 min effort.',
+      });
+    }
+  }
+
+  // Check back-to-back hard days for Masters 55+
+  if (isMasters50 && rides.length >= 2) {
+    let consecutiveHard = 0;
+    for (let i = 1; i < rides.length; i++) {
+      const prev = rides[i - 1];
+      const curr = rides[i];
+      const diffDays =
+        (new Date(curr.startedAt.slice(0, 10)).getTime() -
+          new Date(prev.startedAt.slice(0, 10)).getTime()) /
+        86400000;
+      const prevHard = (prev.intensityFactor ?? 0) >= 0.85 || (prev.tss ?? 0) >= 90;
+      const currHard = (curr.intensityFactor ?? 0) >= 0.85 || (curr.tss ?? 0) >= 90;
+      if (diffDays <= 1 && prevHard && currHard) consecutiveHard++;
+    }
+    if (consecutiveHard > 0) {
+      insights.push({
+        id: 'masters_spacing',
+        category: 'do_less',
+        tone: 'caution',
+        title: 'Avoid Back-to-Back Hard Days',
+        metricBadge: `${consecutiveHard}× stacked`,
+        summary: `You stacked hard sessions (IF ≥ 0.85 or TSS ≥ 90) on consecutive days. For ${bracket.label} athletes, 48 hours between hard days yields bigger gains.`,
+        action: 'Alternate hard rides with an easy Z1/Z2 spin or full rest day.',
+      });
+    }
+  }
+
+  // 5) Cadence & Pacing Smoothness
+  const cadRides = rides.filter((w) => w.avgCadence != null && w.avgCadence > 0);
+  const avgCad = avg(cadRides.map((w) => w.avgCadence!));
+  if (avgCad != null && avgCad < 75) {
+    insights.push({
+      id: 'cadence_low',
+      category: 'do_more',
+      tone: 'focus',
+      title: 'Spin Slightly Lighter Gears',
+      metricBadge: `${Math.round(avgCad)} rpm avg`,
+      summary: `Your average cadence (${Math.round(avgCad)} rpm) is on the low-torque side, which places extra muscular and knee strain over longer climbs.`,
+      action: 'Try shifting 1–2 gears easier to sit around 80–90 rpm on flats and 75–85 rpm on climbs.',
+    });
+  }
+
+  const enduranceRides = rides.filter(
+    (w) => w.workoutType === 'endurance' && w.variabilityIndex != null
+  );
+  const avgEnduranceVi = avg(enduranceRides.map((w) => w.variabilityIndex!));
+  if (avgEnduranceVi != null && avgEnduranceVi > 1.15) {
+    insights.push({
+      id: 'pacing_surgy',
+      category: 'do_less',
+      tone: 'focus',
+      title: 'Less Surging on Endurance Rides',
+      metricBadge: `VI ${avgEnduranceVi.toFixed(2)}`,
+      summary: `Your endurance rides averaged a Variability Index of ${avgEnduranceVi.toFixed(2)}, meaning lots of power spikes and coasting.`,
+      action: 'Feather short rollers instead of sprinting over them — smoother power saves glycogen and improves aerobic adaptation.',
+    });
+  }
+
+  // 6) Consistency / Early History encouragement
+  if (rides.length < 5) {
+    insights.push({
+      id: 'more_consistency',
+      category: 'do_more',
+      tone: 'focus',
+      title: 'Keep Logging Rides to Sharpen Trends',
+      metricBadge: `${rides.length} ride${rides.length === 1 ? '' : 's'} logged`,
+      summary: `You have ${rides.length} ride${rides.length === 1 ? '' : 's'} in this window. Aiming for 3–4 rides/week (even 40–60 min each) unlocks reliable EF, PMC, and VO2 max trend lines.`,
+      action: 'Drop in your `.fit` files after each ride and tag your RPE (1–10) in the Workout Journal.',
+    });
+  }
+
+  // Build concise headline
+  const positives = insights.filter((i) => i.category === 'how_youre_doing').length;
+  const cautions = insights.filter((i) => i.tone === 'caution').length;
+  const headline =
+    cautions > 0
+      ? 'Solid momentum — a couple of smart tweaks will boost recovery & gains'
+      : positives > 0
+        ? 'Trending well — strong aerobic foundation with clear next levers'
+        : 'Building your baseline — keep stacking consistent rides';
+
+  const subheadline = `Tailored for ${bracket.label} across ${rides.length} ride${rides.length === 1 ? '' : 's'} (${period.startDate} → ${period.endDate})`;
+
+  return {
+    headline,
+    subheadline,
+    ageBracketLabel: bracket.label,
+    ridesAnalyzed: rides.length,
+    insights,
+  };
+}
