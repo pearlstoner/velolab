@@ -1,7 +1,15 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
@@ -38,6 +46,7 @@ export interface ServerOptions {
   dbPath?: string;
   rawFitsDir?: string | null;
   backupsDir?: string | null;
+  webDistDir?: string | null;
   logger?: boolean;
 }
 
@@ -1091,6 +1100,49 @@ export async function buildServer(
     reply.header('Content-Disposition', `attachment; filename="velolab-export-${dateStamp}.json"`);
     return reply.send(JSON.stringify(payload, null, 2));
   });
+
+  // ── Built Frontend Static Serving & SPA Fallback (for LAN / Production) ───
+  if (options.webDistDir && existsSync(join(options.webDistDir, 'index.html'))) {
+    const distRoot = resolve(options.webDistDir);
+    const indexHtmlPath = join(distRoot, 'index.html');
+    const MIME_TYPES: Record<string, string> = {
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.ico': 'image/x-icon',
+      '.woff2': 'font/woff2',
+      '.woff': 'font/woff',
+      '.map': 'application/json',
+    };
+
+    app.get('/*', async (request, reply) => {
+      const rawPath = (request.url.split('?')[0] || '/').replace(/^\/+/, '');
+      if (rawPath.startsWith('api/')) {
+        return reply.code(404).send({ error: 'API route not found' });
+      }
+      const candidate = resolve(distRoot, rawPath || 'index.html');
+      const isInsideDist = candidate === distRoot || candidate.startsWith(`${distRoot}/`);
+      if (isInsideDist && existsSync(candidate) && statSync(candidate).isFile()) {
+        const ext = extname(candidate).toLowerCase();
+        reply.header('Content-Type', MIME_TYPES[ext] ?? 'application/octet-stream');
+        if (rawPath.startsWith('assets/')) {
+          reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          reply.header('Cache-Control', 'no-cache');
+        }
+        return reply.send(readFileSync(candidate));
+      }
+
+      reply.header('Content-Type', 'text/html; charset=utf-8');
+      reply.header('Cache-Control', 'no-cache');
+      return reply.send(readFileSync(indexHtmlPath));
+    });
+  }
 
   return { app, db };
 }
