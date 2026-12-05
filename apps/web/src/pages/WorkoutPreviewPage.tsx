@@ -24,6 +24,7 @@ import {
   WORKOUT_TYPES,
   ageFromBirthYear,
   convertElevation,
+  convertWeight,
   elevationUnit,
   estimateVo2Max,
   evaluateVo2Max,
@@ -33,14 +34,17 @@ import {
   formatDuration,
   formatElevation,
   formatKj,
+  formatPace,
   formatPercent,
   formatRpm,
   formatSpeed,
   formatWatts,
+  weightUnit,
   type MmpPoint,
   type PersonalRecord,
   type ProfileSnapshot,
   type SegmentAnalytics,
+  type StrengthExercise,
   type WorkoutLap,
   type WorkoutStreams,
   type WorkoutSummary,
@@ -49,6 +53,12 @@ import {
 import { api } from '../api';
 import { EChart } from '../components/EChart';
 import { MetricCard } from '../components/MetricCard';
+import {
+  MUSCLE_GROUP_COLORS,
+  MUSCLE_GROUP_LABELS,
+  StrengthExerciseEditor,
+  computeTotalVolumeKg,
+} from '../components/StrengthExerciseEditor';
 import { WorkoutRouteMap } from '../components/WorkoutRouteMap';
 import { ZoneTimeBarChart } from '../components/ZoneTimeBarChart';
 import { useApp } from '../context/AppContext';
@@ -62,6 +72,8 @@ const WORKOUT_TYPE_LABELS: Record<WorkoutType, string> = {
   race: 'Race',
   recovery: 'Recovery',
   climbing: 'Climbing',
+  strength: 'Strength',
+  hike: 'Hike',
   other: 'Other',
 };
 
@@ -74,6 +86,8 @@ const WORKOUT_TYPE_COLORS: Record<WorkoutType, string> = {
   race: '#ef4444',
   recovery: '#64748b',
   climbing: '#a855f7',
+  strength: '#ec4899',
+  hike: '#16a34a',
   other: '#94a3b8',
 };
 
@@ -129,6 +143,9 @@ export const WorkoutPreviewPage: React.FC = () => {
   const [draftRouteName, setDraftRouteName] = useState('');
   const [draftRpe, setDraftRpe] = useState<number | null>(null);
   const [draftNotes, setDraftNotes] = useState('');
+  const [editingExercises, setEditingExercises] = useState(false);
+  const [draftExercises, setDraftExercises] = useState<StrengthExercise[]>([]);
+  const [savingExercises, setSavingExercises] = useState(false);
 
   useEffect(() => {
     const workoutId = Number(id);
@@ -163,6 +180,7 @@ export const WorkoutPreviewPage: React.FC = () => {
         setDraftRouteName(detail.workout.routeName ?? '');
         setDraftRpe(detail.workout.rpe);
         setDraftNotes(detail.workout.notes ?? '');
+        setDraftExercises(detail.workout.strengthExercises ?? []);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -238,6 +256,27 @@ export const WorkoutPreviewPage: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Failed to save journal');
     } finally {
       setSavingJournal(false);
+    }
+  };
+
+  const handleSaveExercises = async () => {
+    if (!workout) return;
+    setSavingExercises(true);
+    try {
+      const cleaned = draftExercises.filter((ex) => ex.name.trim().length > 0);
+      const res = await api.updateWorkoutJournal(workout.id, {
+        strengthExercises: cleaned,
+      });
+      setWorkout(res.workout);
+      setDraftExercises(res.workout.strengthExercises);
+      setEditingExercises(false);
+      setJournalSavedToast(true);
+      setTimeout(() => setJournalSavedToast(false), 2500);
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save exercises');
+    } finally {
+      setSavingExercises(false);
     }
   };
 
@@ -812,7 +851,118 @@ export const WorkoutPreviewPage: React.FC = () => {
         </form>
       )}
 
-      {/* Explainable KPI Grid */}
+      {/* Explainable KPI Grid — Sport-Aware (Strength / Hike / Cycling) */}
+      {workout.workoutType === 'strength' ? (
+        <section className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-pink-500">Duration</div>
+            <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white">
+              {formatDuration(workout.durationSec)}
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500">
+              {workout.rpe != null ? `RPE ${workout.rpe}/10` : 'Strength session'}
+            </div>
+          </div>
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-orange-500">Volume Lifted</div>
+            <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white">
+              {computeTotalVolumeKg(workout.strengthExercises) > 0
+                ? `${Math.round(convertWeight(computeTotalVolumeKg(workout.strengthExercises), units)).toLocaleString('en-US')} ${weightUnit(units)}`
+                : '—'}
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500">
+              {workout.strengthExercises.length} exercise{workout.strengthExercises.length === 1 ? '' : 's'} ·{' '}
+              {workout.strengthExercises.reduce((s, e) => s + e.sets, 0)} sets
+            </div>
+          </div>
+          <MetricCard
+            metricKey="avg_hr"
+            label="Heart Rate"
+            value={formatBpm(workout.avgHr)}
+            sublabel={workout.maxHr != null ? `Max ${formatBpm(workout.maxHr)}` : 'Suunto HR'}
+            accentColor="#f43f5e"
+            context={{
+              value: workout.avgHr,
+              avgHr: workout.avgHr,
+              maxHr: workout.maxHr,
+              lthr: workout.lthrUsed,
+              age: riderAge,
+              sex: riderSex,
+            }}
+          />
+          <MetricCard
+            metricKey="tss"
+            label="Training Stress"
+            value={workout.tss != null ? String(Math.round(workout.tss)) : '—'}
+            sublabel={workout.tssSource === 'hr' ? 'hrTSS (Suunto HR)' : 'Session-RPE Est.'}
+            accentColor="#f59e0b"
+            context={{
+              value: workout.tss,
+              tss: workout.tss,
+              tssSource: workout.tssSource,
+              durationSec: workout.durationSec,
+              lthr: workout.lthrUsed,
+              age: riderAge,
+              sex: riderSex,
+            }}
+          />
+        </section>
+      ) : workout.workoutType === 'hike' ? (
+        <section className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-500">Distance &amp; Pace</div>
+            <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white">
+              {formatDistance(workout.distanceM, units)}
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500">
+              {workout.avgSpeedMps != null ? `Pace ${formatPace(workout.avgSpeedMps, units)}` : formatDuration(workout.durationSec)}
+            </div>
+          </div>
+          <MetricCard
+            metricKey="elevation_gain"
+            label="Elevation Gain"
+            value={formatElevation(workout.elevationGainM, units)}
+            sublabel={formatDuration(workout.durationSec)}
+            accentColor="#16a34a"
+            context={{
+              value: workout.elevationGainM,
+              elevationGainM: workout.elevationGainM,
+              distanceM: workout.distanceM,
+            }}
+          />
+          <MetricCard
+            metricKey="avg_hr"
+            label="Heart Rate"
+            value={formatBpm(workout.avgHr)}
+            sublabel={workout.maxHr != null ? `Max ${formatBpm(workout.maxHr)}` : undefined}
+            accentColor="#f43f5e"
+            context={{
+              value: workout.avgHr,
+              avgHr: workout.avgHr,
+              maxHr: workout.maxHr,
+              lthr: workout.lthrUsed,
+              age: riderAge,
+              sex: riderSex,
+            }}
+          />
+          <MetricCard
+            metricKey="tss"
+            label="Training Stress"
+            value={workout.tss != null ? String(Math.round(workout.tss)) : '—'}
+            sublabel={workout.tssSource === 'hr' ? 'hrTSS (Suunto HR)' : 'Session-RPE Est.'}
+            accentColor="#f59e0b"
+            context={{
+              value: workout.tss,
+              tss: workout.tss,
+              tssSource: workout.tssSource,
+              durationSec: workout.durationSec,
+              lthr: workout.lthrUsed,
+              age: riderAge,
+              sex: riderSex,
+            }}
+          />
+        </section>
+      ) : (
       <section className="grid grid-cols-2 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <MetricCard
           metricKey="normalized_power"
@@ -990,6 +1140,121 @@ export const WorkoutPreviewPage: React.FC = () => {
           }}
         />
       </section>
+      )}
+
+      {/* Strength Exercise Log (for Strength workouts) */}
+      {workout.workoutType === 'strength' && (
+        <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Strength Exercise Log
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Record exercises, weights ({weightUnit(units)}), sets &amp; reps alongside your Suunto heart rate data
+              </p>
+            </div>
+            {!editingExercises ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftExercises(workout.strengthExercises ?? []);
+                  setEditingExercises(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-orange-500/50 hover:text-orange-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+                {workout.strengthExercises.length > 0 ? 'Edit Exercises' : 'Add Exercises'}
+              </button>
+            ) : (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingExercises(false)}
+                  className="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingExercises}
+                  onClick={handleSaveExercises}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-orange-600 disabled:opacity-50"
+                >
+                  {savingExercises ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  Save Exercises
+                </button>
+              </div>
+            )}
+          </div>
+
+          {editingExercises ? (
+            <StrengthExerciseEditor
+              exercises={draftExercises}
+              onChange={setDraftExercises}
+              units={units}
+            />
+          ) : workout.strengthExercises.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 px-4 py-6 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
+              No exercises logged yet — click <strong>Add Exercises</strong> to document weights, sets &amp; reps for this session.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    <th className="py-2 pr-4">Exercise</th>
+                    <th className="px-3 py-2">Focus</th>
+                    <th className="px-3 py-2 text-right">Sets × Reps</th>
+                    <th className="px-3 py-2 text-right">Weight</th>
+                    <th className="py-2 pl-3 text-right">Volume</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-slate-800/70">
+                  {workout.strengthExercises.map((ex, idx) => {
+                    const volKg = ex.weightKg != null ? ex.weightKg * ex.sets * ex.reps : 0;
+                    return (
+                      <tr key={idx}>
+                        <td className="py-2.5 pr-4 font-semibold text-slate-900 dark:text-white">
+                          {ex.name}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className="rounded-md px-2 py-0.5 text-[10px] font-bold"
+                            style={{
+                              backgroundColor: `${MUSCLE_GROUP_COLORS[ex.muscleGroup]}22`,
+                              color: MUSCLE_GROUP_COLORS[ex.muscleGroup],
+                            }}
+                          >
+                            {MUSCLE_GROUP_LABELS[ex.muscleGroup]}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-slate-700 dark:text-slate-200">
+                          {ex.sets} × {ex.reps}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-semibold text-slate-800 dark:text-slate-100">
+                          {ex.weightKg != null
+                            ? `${(Math.round(convertWeight(ex.weightKg, units) * 10) / 10)} ${weightUnit(units)}`
+                            : 'Bodyweight'}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right text-slate-500 dark:text-slate-400">
+                          {volKg > 0
+                            ? `${Math.round(convertWeight(volKg, units)).toLocaleString('en-US')} ${weightUnit(units)}`
+                            : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Interactive Route Map (GPS Rides) */}
       {workout.hasGps && streams && (
@@ -1030,7 +1295,8 @@ export const WorkoutPreviewPage: React.FC = () => {
         </section>
       )}
 
-      {/* 1Hz Interactive Telemetry Chart + Brush-to-Inspect */}
+      {/* 1Hz Interactive Telemetry Chart + Brush-to-Inspect (when 1Hz streams exist) */}
+      {streams && streams.elapsedSec.length > 0 && (
       <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -1200,29 +1466,43 @@ export const WorkoutPreviewPage: React.FC = () => {
           </div>
         )}
       </section>
+      )}
 
       {/* Dedicated Zone vs. Time Bar Charts (Power Z1–Z7 & HR Z1–Z5) */}
-      <ZoneTimeBarChart
-        powerZones={workout.powerZones}
-        hrZones={workout.hrZones}
-        ftpWatts={workout.ftpUsed}
-        lthr={workout.lthrUsed}
-        powerZoneDefs={profile?.powerZones}
-        hrZoneDefs={profile?.hrZones}
-        title="Time in Zone — This Ride"
-        subtitle={`Individual Power (FTP ${workout.ftpUsed} W) and Heart Rate (LTHR ${workout.lthrUsed} bpm) zones vs. time`}
-      />
+      {(workout.powerZones.some((z) => z.seconds > 0) ||
+        workout.hrZones.some((z) => z.seconds > 0)) && (
+        <ZoneTimeBarChart
+          powerZones={workout.powerZones}
+          hrZones={workout.hrZones}
+          ftpWatts={workout.ftpUsed}
+          lthr={workout.lthrUsed}
+          powerZoneDefs={profile?.powerZones}
+          hrZoneDefs={profile?.hrZones}
+          title={
+            workout.workoutType === 'strength' || workout.workoutType === 'hike'
+              ? 'Time in Heart Rate Zone'
+              : 'Time in Zone — This Ride'
+          }
+          subtitle={
+            workout.workoutType === 'strength' || workout.workoutType === 'hike'
+              ? `Heart Rate zone distribution (LTHR ${workout.lthrUsed} bpm)`
+              : `Individual Power (FTP ${workout.ftpUsed} W) and Heart Rate (LTHR ${workout.lthrUsed} bpm) zones vs. time`
+          }
+        />
+      )}
 
-      {/* Ride MMP vs All-Time Best */}
-      <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
-        <h2 className="text-base font-bold text-slate-900 dark:text-white">
-          Ride Power Curve vs. All-Time Best
-        </h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Peak mean maximal watts across standard durations
-        </p>
-        <EChart option={mmpOption} className="mt-2 h-[260px] w-full" />
-      </section>
+      {/* Ride MMP vs All-Time Best (cycling / power workouts only) */}
+      {workout.mmp.length > 0 && (
+        <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            Ride Power Curve vs. All-Time Best
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Peak mean maximal watts across standard durations
+          </p>
+          <EChart option={mmpOption} className="mt-2 h-[260px] w-full" />
+        </section>
+      )}
 
       {/* Laps Table (if laps present) */}
       {laps.length > 0 && (

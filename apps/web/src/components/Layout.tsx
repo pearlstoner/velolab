@@ -136,6 +136,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <nav className="flex items-center gap-1">
               {[
                 { to: '/', label: 'Dashboard' },
+                { to: '/cross-training', label: 'Strength & Hikes' },
                 { to: '/map', label: 'World Map' },
                 { to: '/compare', label: 'Compare Lab' },
                 { to: '/profile', label: 'Profile' },

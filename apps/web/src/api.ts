@@ -10,6 +10,7 @@ import type {
   ProfileSnapshot,
   RiderSex,
   SegmentAnalytics,
+  StrengthExercise,
   WorkoutLap,
   WorkoutStreams,
   WorkoutSummary,
@@ -87,6 +88,21 @@ export interface UpdateJournalPayload {
   rpe?: number | null;
   notes?: string | null;
   routeName?: string | null;
+  strengthExercises?: StrengthExercise[];
+}
+
+export interface CreateManualWorkoutPayload {
+  date: string;
+  title: string;
+  workoutType: 'strength' | 'hike';
+  durationMin: number;
+  distanceM?: number;
+  elevationGainM?: number;
+  avgHr?: number | null;
+  rpe?: number | null;
+  notes?: string | null;
+  routeName?: string | null;
+  strengthExercises?: StrengthExercise[];
 }
 
 export interface ImportFileResult {
@@ -206,6 +222,13 @@ export const api = {
   updateWorkoutJournal: (id: number, payload: UpdateJournalPayload) =>
     fetchJson<{ workout: WorkoutSummary }>(`/api/workouts/${id}`, {
       method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  createManualWorkout: (payload: CreateManualWorkoutPayload) =>
+    fetchJson<{ workout: WorkoutSummary }>('/api/workouts/manual', {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),

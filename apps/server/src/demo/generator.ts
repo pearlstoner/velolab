@@ -437,6 +437,7 @@ function synthesizeDemoRide(
     hrZones: analytics.hrZones,
     isCroppedSubset: false,
     parentWorkoutId: null,
+    strengthExercises: [],
   };
 
   return { summary, streams, laps };

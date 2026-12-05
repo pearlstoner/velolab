@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -6,10 +7,12 @@ import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import type {
   ProfileSnapshot,
+  StrengthExercise,
   WorkoutStreams,
   WorkoutSummary,
   WorkoutType,
 } from '@velolab/shared';
+import { createEmptyStreams } from './db/streams.js';
 import {
   computeSegmentAnalytics,
   computeWorkoutAnalytics,
@@ -220,15 +223,16 @@ function recalculateAllWorkouts(db: VeloDatabase): number {
     if (!streams) continue;
     const profile = db.getProfileForDate(w.startedAt);
     const analytics = computeWorkoutAnalytics(streams, profile);
-    const workoutType = w.workoutTypeManual
-      ? w.workoutType
-      : inferWorkoutType(
-          analytics.intensityFactor,
-          analytics.variabilityIndex,
-          analytics.elevationGainM,
-          analytics.distanceM,
-          analytics.draftStats.avgDraftPct
-        );
+    const workoutType =
+      w.workoutTypeManual || w.workoutType === 'strength' || w.workoutType === 'hike'
+        ? w.workoutType
+        : inferWorkoutType(
+            analytics.intensityFactor,
+            analytics.variabilityIndex,
+            analytics.elevationGainM,
+            analytics.distanceM,
+            analytics.draftStats.avgDraftPct
+          );
     db.updateWorkoutAnalytics(w.id, {
       ...w,
       workoutType,
@@ -555,6 +559,116 @@ export async function buildServer(
       return reply.code(404).send({ error: 'Workout not found' });
     }
     return { workout: updated };
+  });
+
+  app.post<{
+    Body: {
+      date: string; // YYYY-MM-DD
+      title: string;
+      workoutType: 'strength' | 'hike';
+      durationMin: number;
+      distanceM?: number;
+      elevationGainM?: number;
+      avgHr?: number | null;
+      rpe?: number | null;
+      notes?: string | null;
+      routeName?: string | null;
+      strengthExercises?: StrengthExercise[];
+    };
+  }>('/api/workouts/manual', async (request, reply) => {
+    const b = request.body;
+    if (!b?.date || !b?.title || !b?.durationMin || b.durationMin <= 0) {
+      return reply.code(400).send({ error: 'date, title, and positive durationMin are required' });
+    }
+    const workoutType = b.workoutType === 'hike' ? 'hike' : 'strength';
+    const durationSec = Math.round(b.durationMin * 60);
+    const startedAt = `${b.date.slice(0, 10)}T12:00:00.000Z`;
+    const endedAt = new Date(new Date(startedAt).getTime() + durationSec * 1000).toISOString();
+    const profile = db.getProfileForDate(startedAt);
+    const rpe = b.rpe != null ? Math.min(10, Math.max(1, Math.round(b.rpe))) : 6;
+
+    // Session-RPE estimated training stress (so strength/hike load reflects cleanly on PMC)
+    const rpeFactor = (rpe / 10) ** 1.35 * 75;
+    const estTss = Math.round((durationSec / 3600) * rpeFactor * 10) / 10;
+
+    const fileHash = createHash('sha256')
+      .update(`manual:${Date.now()}:${Math.random()}:${b.title}`)
+      .digest('hex');
+
+    const distanceM = b.distanceM && b.distanceM > 0 ? b.distanceM : 0;
+    const elevationGainM = b.elevationGainM && b.elevationGainM > 0 ? b.elevationGainM : 0;
+    const avgSpeedMps = distanceM > 0 && durationSec > 0 ? Math.round((distanceM / durationSec) * 100) / 100 : null;
+
+    const saved = db.insertWorkout(
+      {
+        fileHash,
+        sourceFilename: null,
+        startedAt,
+        endedAt,
+        title: b.title.trim(),
+        workoutType,
+        workoutTypeManual: true,
+        rpe,
+        notes: b.notes?.trim() || null,
+        isDemo: false,
+        routeName: b.routeName?.trim() || null,
+        durationSec,
+        movingSec: durationSec,
+        distanceM,
+        elevationGainM,
+        elevationLossM: elevationGainM,
+        avgPower: null,
+        maxPower: null,
+        normalizedPower: null,
+        intensityFactor: null,
+        tss: estTss,
+        tssSource: b.avgHr ? 'hr' : 'none',
+        variabilityIndex: null,
+        workKj: null,
+        wPerKg: null,
+        eftpWatts: null,
+        avgHr: b.avgHr ?? null,
+        maxHr: null,
+        efficiencyFactor: null,
+        aerobicDecouplingPct: null,
+        avgCadence: null,
+        maxCadence: null,
+        avgSpeedMps,
+        maxSpeedMps: null,
+        draftStats: {
+          hasDraft: false,
+          avgDraftPct: null,
+          maxDraftPct: null,
+          draftingTimeSec: 0,
+          draftingPctOfRide: null,
+          avgPowerDrafting: null,
+          avgPowerSolo: null,
+        },
+        firstHalf: null,
+        secondHalf: null,
+        calories: null,
+        hasPower2: false,
+        hasLrBalance: false,
+        hasCoreTemp: false,
+        hasGps: false,
+        startLat: null,
+        startLng: null,
+        bounds: null,
+        ftpUsed: profile.ftpWatts,
+        weightUsedKg: profile.weightKg,
+        lthrUsed: profile.lthr,
+        mmp: [],
+        powerZones: [],
+        hrZones: [],
+        isCroppedSubset: false,
+        parentWorkoutId: null,
+        strengthExercises: b.strengthExercises ?? [],
+      },
+      createEmptyStreams(),
+      []
+    );
+
+    return { workout: saved };
   });
 
   app.delete<{ Params: { id: string } }>('/api/workouts/:id', async (request, reply) => {

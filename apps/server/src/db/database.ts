@@ -10,6 +10,7 @@ import {
   type MmpPoint,
   type ProfileSnapshot,
   type RiderSex,
+  type StrengthExercise,
   type WorkoutLap,
   type WorkoutStreams,
   type WorkoutSummary,
@@ -48,6 +49,7 @@ export interface UpdateJournalInput {
   rpe?: number | null;
   notes?: string | null;
   routeName?: string | null;
+  strengthExercises?: StrengthExercise[];
 }
 
 export type NewWorkoutInput = Omit<WorkoutSummary, 'id' | 'createdAt'>;
@@ -123,6 +125,7 @@ interface RawWorkoutRow {
   hr_zones_json: string;
   is_cropped_subset: number;
   parent_workout_id: number | null;
+  strength_exercises_json: string | null;
   created_at: string;
 }
 
@@ -219,6 +222,9 @@ function mapWorkoutRow(row: RawWorkoutRow): WorkoutSummary {
     hrZones: JSON.parse(row.hr_zones_json) as ZoneDistributionEntry[],
     isCroppedSubset: row.is_cropped_subset === 1,
     parentWorkoutId: row.parent_workout_id,
+    strengthExercises: row.strength_exercises_json
+      ? (JSON.parse(row.strength_exercises_json) as StrengthExercise[])
+      : [],
     createdAt: row.created_at,
   };
 }
@@ -399,6 +405,11 @@ export class VeloDatabase {
         'ALTER TABLE workouts ADD COLUMN workout_type_manual INTEGER NOT NULL DEFAULT 0'
       );
     }
+    if (!workoutCols.has('strength_exercises_json')) {
+      this.db.exec(
+        "ALTER TABLE workouts ADD COLUMN strength_exercises_json TEXT NOT NULL DEFAULT '[]'"
+      );
+    }
   }
 
   private ensureDefaultProfile(): void {
@@ -537,7 +548,7 @@ export class VeloDatabase {
           has_gps, start_lat, start_lng, bounds_json,
           ftp_used, weight_used_kg, lthr_used,
           mmp_json, power_zones_json, hr_zones_json,
-          is_cropped_subset, parent_workout_id
+          is_cropped_subset, parent_workout_id, strength_exercises_json
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?,
@@ -551,7 +562,7 @@ export class VeloDatabase {
           ?, ?, ?, ?,
           ?, ?, ?,
           ?, ?, ?,
-          ?, ?
+          ?, ?, ?
         )
       `);
 
@@ -608,7 +619,8 @@ export class VeloDatabase {
         JSON.stringify(summary.powerZones),
         JSON.stringify(summary.hrZones),
         summary.isCroppedSubset ? 1 : 0,
-        summary.parentWorkoutId
+        summary.parentWorkoutId,
+        JSON.stringify(summary.strengthExercises ?? [])
       );
 
       const workoutId = Number(res.lastInsertRowid);
@@ -727,7 +739,7 @@ export class VeloDatabase {
     this.db
       .prepare(
         `UPDATE workouts
-         SET title = ?, workout_type = ?, workout_type_manual = ?, rpe = ?, notes = ?, route_name = ?
+         SET title = ?, workout_type = ?, workout_type_manual = ?, rpe = ?, notes = ?, route_name = ?, strength_exercises_json = ?
          WHERE id = ?`
       )
       .run(
@@ -737,6 +749,9 @@ export class VeloDatabase {
         input.rpe !== undefined ? input.rpe : existing.rpe,
         input.notes !== undefined ? input.notes : existing.notes,
         input.routeName !== undefined ? input.routeName : existing.routeName,
+        JSON.stringify(
+          input.strengthExercises !== undefined ? input.strengthExercises : existing.strengthExercises
+        ),
         id
       );
 

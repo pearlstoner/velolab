@@ -285,5 +285,30 @@ describe('VeloLab HTTP API', () => {
     expect(jsonRes.statusCode).toBe(200);
     expect(jsonRes.json().workouts.length).toBe(2);
     expect(jsonRes.json().profileSnapshots.length).toBeGreaterThanOrEqual(1);
+
+    // Manual Strength session + exercise log persistence + recalculate preserves 'strength'
+    const manualRes = await app.inject({
+      method: 'POST',
+      url: '/api/workouts/manual',
+      payload: {
+        date: '2026-11-12',
+        title: 'Leg Day',
+        workoutType: 'strength',
+        durationMin: 45,
+        rpe: 7,
+        strengthExercises: [
+          { name: 'Goblet Squat', muscleGroup: 'legs', sets: 3, reps: 10, weightKg: 24 },
+        ],
+      },
+    });
+    expect(manualRes.statusCode).toBe(200);
+    const gymId = manualRes.json().workout.id;
+    expect(manualRes.json().workout.workoutType).toBe('strength');
+    expect(manualRes.json().workout.strengthExercises.length).toBe(1);
+
+    await app.inject({ method: 'POST', url: '/api/profile/recalculate' });
+    const gymAfter = (await app.inject({ method: 'GET', url: `/api/workouts/${gymId}` })).json().workout;
+    expect(gymAfter.workoutType).toBe('strength');
+    expect(gymAfter.strengthExercises[0].name).toBe('Goblet Squat');
   });
 });

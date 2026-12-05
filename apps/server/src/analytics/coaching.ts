@@ -279,6 +279,27 @@ export function computeCoachingReport(params: {
     });
   }
 
+  // 5b) Cross-Training Awareness (Strength & Hiking)
+  const strengthSessions = rides.filter((w) => w.workoutType === 'strength');
+  const hikeSessions = rides.filter((w) => w.workoutType === 'hike');
+  if (strengthSessions.length > 0 || hikeSessions.length > 0) {
+    const legSessions = strengthSessions.filter((w) =>
+      w.strengthExercises.some((ex) => ex.muscleGroup === 'legs' || ex.muscleGroup === 'full_body')
+    );
+    insights.push({
+      id: 'cross_training_balance',
+      category: 'how_youre_doing',
+      tone: 'positive',
+      title: 'Strong Multi-Modal Longevity Mix',
+      metricBadge: `${strengthSessions.length} gym · ${hikeSessions.length} hike`,
+      summary: `You paired your cycling with ${strengthSessions.length} strength session${strengthSessions.length === 1 ? '' : 's'} and ${hikeSessions.length} hike${hikeSessions.length === 1 ? '' : 's'} in this window — ideal for preserving muscle mass, bone density, and joint health.`,
+      action:
+        legSessions.length > 0
+          ? 'Keep sandwiching leg-strength days with gentle hikes or Zone 2 rides so your quads recover cleanly before hard efforts.'
+          : 'Log your exercises in the Cross-Training tab to track strength progression alongside cycling.',
+    });
+  }
+
   // 6) Consistency / Early History encouragement
   if (rides.length < 5) {
     insights.push({

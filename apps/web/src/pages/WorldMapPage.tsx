@@ -42,6 +42,8 @@ const WORKOUT_TYPE_LABELS: Record<WorkoutType, string> = {
   race: 'Race',
   recovery: 'Recovery',
   climbing: 'Climbing',
+  strength: 'Strength',
+  hike: 'Hike',
   other: 'Other',
 };
 
@@ -54,6 +56,8 @@ const WORKOUT_TYPE_COLORS: Record<WorkoutType, string> = {
   race: '#dc2626',
   recovery: '#475569',
   climbing: '#9333ea',
+  strength: '#ec4899',
+  hike: '#16a34a',
   other: '#e11d48',
 };
 

@@ -17,6 +17,7 @@ export interface ParsedFitFile {
   endedAt: string;
   defaultTitle: string;
   routeName: string | null;
+  detectedSport: 'cycling' | 'strength' | 'hike';
   calories: number | null;
   streams: WorkoutStreams;
   laps: WorkoutLap[];
@@ -333,12 +334,25 @@ export function parseFitBuffer(
     (typeof session.sportProfileName === 'string' && session.sportProfileName.trim()) ||
     null;
 
+  const sportRaw = `${String(session.sport ?? '')} ${String(session.subSport ?? '')}`.toLowerCase();
+  const detectedSport: 'cycling' | 'strength' | 'hike' =
+    sportRaw.includes('strength') ||
+    sportRaw.includes('training') ||
+    sportRaw.includes('fitness_equipment') ||
+    sportRaw.includes('weight') ||
+    sportRaw.includes('gym')
+      ? 'strength'
+      : sportRaw.includes('hik') || sportRaw.includes('walk') || sportRaw.includes('trek')
+        ? 'hike'
+        : 'cycling';
+
   return {
     fileHash,
     startedAt,
     endedAt,
     defaultTitle: routeName ?? deriveTitleFromFilename(sourceFilename, startedAt),
     routeName,
+    detectedSport,
     calories: toNumber(session.totalCalories),
     streams: {
       elapsedSec,
@@ -386,13 +400,17 @@ export function buildWorkoutFromParsedFit(
 
   const workoutType =
     options.workoutTypeOverride ??
-    inferWorkoutType(
-      analytics.intensityFactor,
-      analytics.variabilityIndex,
-      analytics.elevationGainM,
-      analytics.distanceM,
-      analytics.draftStats.avgDraftPct
-    );
+    (parsed.detectedSport === 'strength'
+      ? 'strength'
+      : parsed.detectedSport === 'hike'
+        ? 'hike'
+        : inferWorkoutType(
+            analytics.intensityFactor,
+            analytics.variabilityIndex,
+            analytics.elevationGainM,
+            analytics.distanceM,
+            analytics.draftStats.avgDraftPct
+          ));
 
   return {
     fileHash: parsed.fileHash,
@@ -448,5 +466,6 @@ export function buildWorkoutFromParsedFit(
     hrZones: analytics.hrZones,
     isCroppedSubset: options.isCroppedSubset ?? false,
     parentWorkoutId: options.parentWorkoutId ?? null,
+    strengthExercises: [],
   };
 }

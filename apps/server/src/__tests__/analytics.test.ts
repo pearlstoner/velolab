@@ -186,6 +186,7 @@ describe('Power & Physiological Analytics', () => {
       hrZones: [],
       isCroppedSubset: false,
       parentWorkoutId: null,
+      strengthExercises: [],
       createdAt: `${date}T13:00:00Z`,
     });
 

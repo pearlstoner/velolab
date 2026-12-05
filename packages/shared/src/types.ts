@@ -11,6 +11,8 @@ export type WorkoutType =
   | 'race'
   | 'recovery'
   | 'climbing'
+  | 'strength'
+  | 'hike'
   | 'other';
 
 export const WORKOUT_TYPES: readonly WorkoutType[] = [
@@ -22,8 +24,22 @@ export const WORKOUT_TYPES: readonly WorkoutType[] = [
   'race',
   'recovery',
   'climbing',
+  'strength',
+  'hike',
   'other',
 ] as const;
+
+export type MuscleGroup = 'legs' | 'upper' | 'core' | 'full_body';
+
+export interface StrengthExercise {
+  name: string;
+  muscleGroup: MuscleGroup;
+  sets: number;
+  reps: number;
+  /** Weight per rep in kg (canonical SI; converted to lb/kg in UI); null for bodyweight */
+  weightKg: number | null;
+  notes?: string;
+}
 
 export interface ZoneDefinition {
   zone: number;
@@ -284,6 +300,9 @@ export interface WorkoutSummary {
   // Cropped-export tracking
   isCroppedSubset: boolean;
   parentWorkoutId: number | null;
+
+  // Cross-training strength log (populated for strength workouts)
+  strengthExercises: StrengthExercise[];
 
   createdAt: string;
 }

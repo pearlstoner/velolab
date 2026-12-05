@@ -47,6 +47,16 @@ export function formatSpeed(mps: number | null | undefined, units: UnitSystem, d
   return `${convertSpeed(mps, units).toFixed(decimals)} ${speedUnit(units)}`;
 }
 
+/** Formats hiking/walking pace as min:sec per mi (imperial) or per km (metric) */
+export function formatPace(mps: number | null | undefined, units: UnitSystem): string {
+  if (mps == null || !Number.isFinite(mps) || mps <= 0.1) return '—';
+  const metersPerUnit = units === 'imperial' ? METERS_PER_MILE : METERS_PER_KM;
+  const secPerUnit = Math.round(metersPerUnit / mps);
+  const mins = Math.floor(secPerUnit / 60);
+  const secs = secPerUnit % 60;
+  return `${mins}:${String(secs).padStart(2, '0')} /${distanceUnit(units)}`;
+}
+
 export function mToFt(meters: number): number {
   return meters * FEET_PER_METER;
 }
