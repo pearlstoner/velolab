@@ -22,6 +22,8 @@ import {
   DEFAULT_POWER_ZONES,
   WORKOUT_TYPES,
   ageFromBirthYear,
+  estimateVo2Max,
+  evaluateVo2Max,
   formatDistance,
   formatDuration,
   formatElevation,
@@ -35,6 +37,7 @@ import {
 import { api, type HealthResponse, type OverviewResponse } from '../api';
 import { EChart } from '../components/EChart';
 import { MetricCard } from '../components/MetricCard';
+import { ZoneTimeBarChart } from '../components/ZoneTimeBarChart';
 import { useApp } from '../context/AppContext';
 
 const WORKOUT_TYPE_LABELS: Record<WorkoutType, string> = {
@@ -535,6 +538,16 @@ export const DashboardPage: React.FC = () => {
   const profile = overview!.currentProfile;
   const riderAge = ageFromBirthYear(profile.birthYear);
   const impliedProfile = overview!.impliedProfile;
+  const best5mPeriod = period.mmp.find((p) => p.durationSec === 300)?.watts ?? null;
+  const best5mAllTime = overview!.allTimeMmp.find((p) => p.durationSec === 300)?.watts ?? null;
+  const vo2Est = estimateVo2Max({
+    best5mWatts: best5mPeriod ?? best5mAllTime,
+    ftpWatts: profile.ftpWatts,
+    weightKg: profile.weightKg,
+    maxHr: profile.maxHr,
+    restingHr: profile.restingHr,
+  });
+  const vo2Rating = evaluateVo2Max(vo2Est?.value ?? null, riderAge, profile.sex);
 
   return (
     <div className="space-y-6">
@@ -668,7 +681,7 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
           <MetricCard
             metricKey="ctl"
             label="Fitness (CTL)"
@@ -776,8 +789,47 @@ export const DashboardPage: React.FC = () => {
               avgHr: period.avgHr,
             }}
           />
+          <MetricCard
+            metricKey="vo2max"
+            label="Est. VO2 Max"
+            value={vo2Est ? vo2Est.value.toFixed(1) : '—'}
+            badge={
+              vo2Rating
+                ? { text: vo2Rating.tierLabel, color: vo2Rating.color }
+                : undefined
+            }
+            sublabel={
+              vo2Est
+                ? `mL/kg/min · ${vo2Est.source === '5m_power' ? `5m ${vo2Est.best5mWatts} W` : vo2Est.sourceLabel}`
+                : 'Needs 5m power'
+            }
+            accentColor="#a855f7"
+            context={{
+              value: vo2Est?.value ?? null,
+              best5mPower: vo2Est?.best5mWatts ?? null,
+              vo2MaxSource: vo2Est?.source ?? null,
+              ftpWatts: profile.ftpWatts,
+              weightKg: profile.weightKg,
+              maxHr: profile.maxHr,
+              restingHr: profile.restingHr,
+              age: riderAge,
+              sex: profile.sex,
+            }}
+          />
         </div>
       </section>
+
+      {/* Dedicated Zone vs. Time Bar Charts (Power Z1–Z7 & HR Z1–Z5) */}
+      <ZoneTimeBarChart
+        powerZones={period.powerZones}
+        hrZones={period.hrZones}
+        ftpWatts={profile.ftpWatts}
+        lthr={profile.lthr}
+        powerZoneDefs={profile.powerZones}
+        hrZoneDefs={profile.hrZones}
+        title="Time in Zone — Selected Timeline"
+        subtitle={`Zone vs. Time breakdown across ${period.rideCount} ride${period.rideCount === 1 ? '' : 's'} (${period.startDate} → ${period.endDate})`}
+      />
 
       {/* Main Charts: PMC + MMP */}
       <section className="grid grid-cols-1 gap-6 xl:grid-cols-12">

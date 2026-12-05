@@ -22,7 +22,9 @@ import {
   DEFAULT_POWER_ZONES,
   ageFromBirthYear,
   convertWeight,
+  estimateVo2Max,
   evaluateFullPowerProfile,
+  evaluateVo2Max,
   formatWatts,
   formatWeight,
   getAgeBracket,
@@ -153,6 +155,22 @@ export const ProfilePage: React.FC = () => {
     const mmp: MmpPoint[] = data?.allTimeMmp ?? [];
     return evaluateFullPowerProfile(mmp, parsedFtp, parsedWeightKg, parsedAge, parsedSex);
   }, [data, parsedFtp, parsedWeightKg, parsedAge, parsedSex]);
+
+  const vo2Estimate = useMemo(() => {
+    const best5m = data?.allTimeMmp.find((p) => p.durationSec === 300)?.watts ?? null;
+    return estimateVo2Max({
+      best5mWatts: best5m,
+      ftpWatts: parsedFtp,
+      weightKg: parsedWeightKg,
+      maxHr: parsedMaxHr,
+      restingHr: Number(restingHr) || null,
+    });
+  }, [data, parsedFtp, parsedWeightKg, parsedMaxHr, restingHr]);
+
+  const vo2Rating = useMemo(
+    () => evaluateVo2Max(vo2Estimate?.value ?? null, parsedAge, parsedSex),
+    [vo2Estimate, parsedAge, parsedSex]
+  );
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -509,16 +527,37 @@ export const ProfilePage: React.FC = () => {
               </p>
             </div>
 
-            {powerProfile.ageGradedFtpEquivalentWPerKg != null && parsedAge != null && parsedAge >= 35 && (
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-2 text-right dark:border-slate-800 dark:bg-slate-950/60">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  Age-Graded Equiv.
+            <div className="flex flex-wrap items-center gap-2">
+              {vo2Estimate && (
+                <div className="rounded-xl border border-purple-500/25 bg-purple-500/8 px-3 py-2 text-right">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-purple-600 dark:text-purple-300">
+                    Est. VO2 Max
+                  </div>
+                  <div className="text-sm font-extrabold tabular-nums text-purple-600 dark:text-purple-300">
+                    {vo2Estimate.value.toFixed(1)}{' '}
+                    <span className="text-[10px] font-normal">mL/kg/min</span>
+                  </div>
+                  {vo2Rating && (
+                    <div
+                      className="text-[10px] font-bold"
+                      style={{ color: vo2Rating.color }}
+                    >
+                      {vo2Rating.tierLabel} ({vo2Rating.ageGroupLabel})
+                    </div>
+                  )}
                 </div>
-                <div className="text-sm font-extrabold tabular-nums text-cyan-600 dark:text-cyan-400">
-                  {powerProfile.ageGradedFtpEquivalentWPerKg.toFixed(2)} W/kg
+              )}
+              {powerProfile.ageGradedFtpEquivalentWPerKg != null && parsedAge != null && parsedAge >= 35 && (
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-2 text-right dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Age-Graded Equiv.
+                  </div>
+                  <div className="text-sm font-extrabold tabular-nums text-cyan-600 dark:text-cyan-400">
+                    {powerProfile.ageGradedFtpEquivalentWPerKg.toFixed(2)} W/kg
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           <div className="mt-4 space-y-3">

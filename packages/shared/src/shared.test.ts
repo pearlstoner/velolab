@@ -10,7 +10,9 @@ import {
   convertSpeed,
   convertTemperature,
   convertWeight,
+  estimateVo2Max,
   evaluateFullPowerProfile,
+  evaluateVo2Max,
   findBenchmarkBand,
   formatDistance,
   formatDuration,
@@ -134,5 +136,13 @@ describe('Metric explainers', () => {
       sex: 'male',
     });
     expect(tssCoaching).toContain('Masters 65–69');
+
+    const vo2 = estimateVo2Max({ best5mWatts: 215, weightKg: 83.5 });
+    expect(vo2?.source).toBe('5m_power');
+    expect(vo2?.value).toBeCloseTo(34.8, 1);
+
+    const rating = evaluateVo2Max(vo2!.value, 68, 'male');
+    expect(rating?.tierLabel).toBe('Excellent');
+    expect(rating?.ageGroupLabel).toBe('Age 60–69');
   });
 });

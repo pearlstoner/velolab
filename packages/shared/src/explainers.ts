@@ -1,4 +1,4 @@
-import { evaluatePowerProfileEntry, getAgeBracket } from './benchmarks.js';
+import { evaluatePowerProfileEntry, evaluateVo2Max, getAgeBracket } from './benchmarks.js';
 import type {
   MetricBenchmarkBand,
   MetricExplainerContext,
@@ -597,6 +597,49 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
     },
     getCoachingTakeaway: () =>
       'Climbing builds sustained threshold strength — check W/kg and Power Zone distribution on big vertical days.',
+  },
+
+  vo2max: {
+    key: 'vo2max',
+    title: 'Estimated VO2 Max',
+    shortLabel: 'VO2 Max',
+    category: 'cardio',
+    shortTooltip:
+      'Maximum rate of oxygen your body can use during intense exercise (mL/kg/min) — the gold-standard longevity & aerobic ceiling metric.',
+    whatItMeasures:
+      'Estimates your maximal aerobic oxygen uptake in milliliters of O₂ per kilogram of body weight per minute. In cycling, your best sustained 5-minute power (W/kg) strongly correlates with lab-tested VO2 max.',
+    whyItMatters:
+      'VO2 max sets the ceiling of your aerobic engine and is one of the strongest physiological predictors of long-term cardiovascular health and endurance performance across every age decade.',
+    formulaText: 'VO2max ≈ 10.8 × (Best_5min_Power / Weight_kg) + 7.0',
+    benchmarks: [
+      { label: 'Fair (<30)', min: 0, max: 30, color: '#64748b', summary: 'Foundational aerobic capacity' },
+      { label: 'Good (30–40)', min: 30, max: 40, color: '#3b82f6', summary: 'Healthy active adult / strong Masters base' },
+      { label: 'Excellent (40–52)', min: 40, max: 52, color: '#10b981', summary: 'Fit endurance cyclist / top Masters tier' },
+      { label: 'Superior (52+)', min: 52, max: null, color: '#a855f7', summary: 'High-performance aerobic ceiling' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.value == null) return null;
+      if (ctx.vo2MaxSource === '5m_power' && ctx.best5mPower != null && ctx.weightKg && ctx.weightKg > 0) {
+        const wkg = ctx.best5mPower / ctx.weightKg;
+        return `10.8 × (${r(ctx.best5mPower)} W / ${r(ctx.weightKg, 1)} kg = ${r(wkg, 2)} W/kg) + 7.0 = ${r(ctx.value, 1)} mL/kg/min`;
+      }
+      if (ctx.vo2MaxSource === 'ftp' && ctx.ftpWatts != null && ctx.weightKg && ctx.weightKg > 0) {
+        const mapW = ctx.ftpWatts / 0.8;
+        return `10.8 × (${r(mapW)} W est. MAP / ${r(ctx.weightKg, 1)} kg) + 7.0 = ${r(ctx.value, 1)} mL/kg/min`;
+      }
+      if (ctx.vo2MaxSource === 'hr_ratio' && ctx.maxHr != null && ctx.restingHr != null && ctx.restingHr > 0) {
+        return `15.3 × (${r(ctx.maxHr)} MaxHR / ${r(ctx.restingHr)} RestHR) = ${r(ctx.value, 1)} mL/kg/min`;
+      }
+      return `Est. VO2 Max = ${r(ctx.value, 1)} mL/kg/min`;
+    },
+    getCoachingTakeaway: (value, ctx) => {
+      if (value == null) return 'Record at least one 5-minute power effort (with rider weight set) to estimate cycling VO2 max.';
+      const rating = evaluateVo2Max(value, ctx.age, ctx.sex);
+      if (rating) {
+        return `At ${value.toFixed(1)} mL/kg/min, you rate "${rating.tierLabel}" (${rating.percentileHint}) for ${rating.ageGroupLabel} (Cooper/FRIEND norms). Note: sub-maximal rides underestimate true VO2 max — a hard 5-minute climb or interval block gives the sharpest reading.`;
+      }
+      return `Estimated VO2 max of ${value.toFixed(1)} mL/kg/min. Set your Birth Year & Sex in Profile for age-graded longevity percentiles.`;
+    },
   },
 };
 

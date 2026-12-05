@@ -25,6 +25,8 @@ import {
   ageFromBirthYear,
   convertElevation,
   elevationUnit,
+  estimateVo2Max,
+  evaluateVo2Max,
   formatBpm,
   formatClockDuration,
   formatDistance,
@@ -48,6 +50,7 @@ import { api } from '../api';
 import { EChart } from '../components/EChart';
 import { MetricCard } from '../components/MetricCard';
 import { WorkoutRouteMap } from '../components/WorkoutRouteMap';
+import { ZoneTimeBarChart } from '../components/ZoneTimeBarChart';
 import { useApp } from '../context/AppContext';
 
 const WORKOUT_TYPE_LABELS: Record<WorkoutType, string> = {
@@ -536,8 +539,17 @@ export const WorkoutPreviewPage: React.FC = () => {
   }
 
   const best20m = workout.mmp.find((p) => p.durationSec === 1200)?.watts ?? null;
+  const best5m = workout.mmp.find((p) => p.durationSec === 300)?.watts ?? null;
   const riderAge = ageFromBirthYear(profile?.birthYear);
   const riderSex = profile?.sex ?? null;
+  const rideVo2 = estimateVo2Max({
+    best5mWatts: best5m,
+    ftpWatts: workout.ftpUsed,
+    weightKg: workout.weightUsedKg,
+    maxHr: profile?.maxHr ?? workout.maxHr,
+    restingHr: profile?.restingHr ?? null,
+  });
+  const rideVo2Rating = evaluateVo2Max(rideVo2?.value ?? null, riderAge, riderSex);
   const typeColor = WORKOUT_TYPE_COLORS[workout.workoutType] ?? '#94a3b8';
 
   return (
@@ -801,7 +813,7 @@ export const WorkoutPreviewPage: React.FC = () => {
       )}
 
       {/* Explainable KPI Grid */}
-      <section className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-6">
+      <section className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
         <MetricCard
           metricKey="normalized_power"
           label="Normalized Power"
@@ -931,6 +943,33 @@ export const WorkoutPreviewPage: React.FC = () => {
             }}
           />
         )}
+        <MetricCard
+          metricKey="vo2max"
+          label="Est. VO2 Max"
+          value={rideVo2 ? rideVo2.value.toFixed(1) : '—'}
+          badge={
+            rideVo2Rating
+              ? { text: rideVo2Rating.tierLabel, color: rideVo2Rating.color }
+              : undefined
+          }
+          sublabel={
+            rideVo2
+              ? `mL/kg/min · ${rideVo2.source === '5m_power' ? `5m ${rideVo2.best5mWatts} W` : rideVo2.sourceLabel}`
+              : 'Needs 5m effort'
+          }
+          accentColor="#a855f7"
+          context={{
+            value: rideVo2?.value ?? null,
+            best5mPower: rideVo2?.best5mWatts ?? null,
+            vo2MaxSource: rideVo2?.source ?? null,
+            ftpWatts: workout.ftpUsed,
+            weightKg: workout.weightUsedKg,
+            maxHr: profile?.maxHr ?? workout.maxHr,
+            restingHr: profile?.restingHr ?? null,
+            age: riderAge,
+            sex: riderSex,
+          }}
+        />
       </section>
 
       {/* Interactive Route Map (GPS Rides) */}
@@ -1143,48 +1182,27 @@ export const WorkoutPreviewPage: React.FC = () => {
         )}
       </section>
 
-      {/* Power Zones + Ride MMP */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Power Zone Distribution */}
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 lg:col-span-5">
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            Power Zone Distribution
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Coggan 7-Zone breakdown (FTP {workout.ftpUsed} W)
-          </p>
-          <div className="mt-4 space-y-2.5">
-            {workout.powerZones.map((z) => (
-              <div key={z.zone} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-700 dark:text-slate-200">
-                    {z.shortName} · {z.name}
-                  </span>
-                  <span className="tabular-nums text-slate-500 dark:text-slate-400">
-                    {formatDuration(z.seconds)} ({z.pct.toFixed(1)}%)
-                  </span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{ width: `${Math.min(100, z.pct)}%`, backgroundColor: z.color }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+      {/* Dedicated Zone vs. Time Bar Charts (Power Z1–Z7 & HR Z1–Z5) */}
+      <ZoneTimeBarChart
+        powerZones={workout.powerZones}
+        hrZones={workout.hrZones}
+        ftpWatts={workout.ftpUsed}
+        lthr={workout.lthrUsed}
+        powerZoneDefs={profile?.powerZones}
+        hrZoneDefs={profile?.hrZones}
+        title="Time in Zone — This Ride"
+        subtitle={`Individual Power (FTP ${workout.ftpUsed} W) and Heart Rate (LTHR ${workout.lthrUsed} bpm) zones vs. time`}
+      />
 
-        {/* Ride MMP */}
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 lg:col-span-7">
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            Ride Power Curve vs. All-Time Best
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Peak mean maximal watts across standard durations
-          </p>
-          <EChart option={mmpOption} className="mt-2 h-[260px] w-full" />
-        </div>
+      {/* Ride MMP vs All-Time Best */}
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+        <h2 className="text-base font-bold text-slate-900 dark:text-white">
+          Ride Power Curve vs. All-Time Best
+        </h2>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Peak mean maximal watts across standard durations
+        </p>
+        <EChart option={mmpOption} className="mt-2 h-[260px] w-full" />
       </section>
 
       {/* Laps Table (if laps present) */}

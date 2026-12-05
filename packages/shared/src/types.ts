@@ -367,7 +367,8 @@ export type MetricKey =
   | 'tsb'
   | 'avg_cadence'
   | 'avg_speed'
-  | 'elevation_gain';
+  | 'elevation_gain'
+  | 'vo2max';
 
 export interface MetricBenchmarkBand {
   label: string;
@@ -396,6 +397,9 @@ export interface MetricExplainerContext {
   atl?: number | null;
   tsb?: number | null;
   best20mPower?: number | null;
+  best5mPower?: number | null;
+  vo2MaxSource?: '5m_power' | 'ftp' | 'hr_ratio' | null;
+  restingHr?: number | null;
   draftingPctOfRide?: number | null;
   avgPowerDrafting?: number | null;
   avgPowerSolo?: number | null;

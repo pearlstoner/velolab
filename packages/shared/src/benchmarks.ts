@@ -253,3 +253,125 @@ export function evaluateFullPowerProfile(
     ageGradedFtpEquivalentWPerKg,
   };
 }
+
+export type Vo2MaxSource = '5m_power' | 'ftp' | 'hr_ratio';
+
+export interface Vo2MaxEstimate {
+  value: number;
+  source: Vo2MaxSource;
+  sourceLabel: string;
+  best5mWatts: number | null;
+}
+
+/**
+ * Estimates cycling VO2 max (mL/kg/min):
+ * 1) Primary (ACSM / Hawley & Noakes): 10.8 * (Best_5m_Power / Weight_kg) + 7.0
+ * 2) FTP fallback (MAP ≈ FTP / 0.80): 10.8 * (FTP / 0.80 / Weight_kg) + 7.0
+ * 3) HR-only fallback (Uth-Sørensen): 15.3 * (MaxHR / RestingHR)
+ */
+export function estimateVo2Max(params: {
+  best5mWatts?: number | null;
+  ftpWatts?: number | null;
+  weightKg?: number | null;
+  maxHr?: number | null;
+  restingHr?: number | null;
+}): Vo2MaxEstimate | null {
+  const { best5mWatts, ftpWatts, weightKg, maxHr, restingHr } = params;
+
+  if (best5mWatts != null && best5mWatts > 0 && weightKg != null && weightKg > 0) {
+    const val = Math.round((10.8 * (best5mWatts / weightKg) + 7.0) * 10) / 10;
+    return {
+      value: val,
+      source: '5m_power',
+      sourceLabel: '5-min Peak Power (ACSM)',
+      best5mWatts: Math.round(best5mWatts),
+    };
+  }
+
+  if (ftpWatts != null && ftpWatts > 0 && weightKg != null && weightKg > 0) {
+    const mapWatts = ftpWatts / 0.8;
+    const val = Math.round((10.8 * (mapWatts / weightKg) + 7.0) * 10) / 10;
+    return {
+      value: val,
+      source: 'ftp',
+      sourceLabel: 'FTP-Derived Estimate',
+      best5mWatts: null,
+    };
+  }
+
+  if (maxHr != null && maxHr > 90 && restingHr != null && restingHr > 30) {
+    const val = Math.round(15.3 * (maxHr / restingHr) * 10) / 10;
+    return {
+      value: val,
+      source: 'hr_ratio',
+      sourceLabel: 'HR Ratio (Uth-Sørensen)',
+      best5mWatts: null,
+    };
+  }
+
+  return null;
+}
+
+export interface Vo2MaxRating {
+  tierLabel: 'Poor' | 'Fair' | 'Good' | 'Excellent' | 'Superior';
+  color: string;
+  ageGroupLabel: string;
+  percentileHint: string;
+  thresholds: [number, number, number, number]; // [Fair, Good, Excellent, Superior]
+}
+
+interface Vo2AgeNorm {
+  minAge: number;
+  maxAge: number | null;
+  label: string;
+  male: [number, number, number, number]; // lower bounds for [Fair, Good, Excellent, Superior]
+  female: [number, number, number, number];
+}
+
+// Cooper Institute / FRIEND Registry cardiorespiratory fitness norms (mL/kg/min)
+const VO2_NORMS: readonly Vo2AgeNorm[] = [
+  { minAge: 0, maxAge: 29, label: 'Age <30', male: [35, 42, 49, 55], female: [28, 34, 40, 46] },
+  { minAge: 30, maxAge: 39, label: 'Age 30–39', male: [33, 40, 46, 52], female: [27, 32, 37, 43] },
+  { minAge: 40, maxAge: 49, label: 'Age 40–49', male: [30, 36, 42, 48], female: [24, 29, 34, 40] },
+  { minAge: 50, maxAge: 59, label: 'Age 50–59', male: [26, 32, 38, 44], female: [21, 26, 31, 36] },
+  { minAge: 60, maxAge: 69, label: 'Age 60–69', male: [23, 27, 32, 37], female: [19, 23, 27, 32] },
+  { minAge: 70, maxAge: null, label: 'Age 70+', male: [20, 24, 29, 34], female: [17, 20, 24, 29] },
+];
+
+export function evaluateVo2Max(
+  vo2Max: number | null,
+  age: number | null | undefined,
+  sex: RiderSex | null | undefined
+): Vo2MaxRating | null {
+  if (vo2Max == null || !Number.isFinite(vo2Max)) return null;
+  const effectiveAge = age ?? 35;
+  const norm =
+    VO2_NORMS.find((n) => effectiveAge >= n.minAge && (n.maxAge === null || effectiveAge <= n.maxAge)) ??
+    VO2_NORMS[0];
+
+  const thresholds: [number, number, number, number] =
+    sex === 'female'
+      ? norm.female
+      : sex === 'other'
+        ? [
+            Math.round((norm.male[0] + norm.female[0]) / 2),
+            Math.round((norm.male[1] + norm.female[1]) / 2),
+            Math.round((norm.male[2] + norm.female[2]) / 2),
+            Math.round((norm.male[3] + norm.female[3]) / 2),
+          ]
+        : norm.male;
+
+  if (vo2Max >= thresholds[3]) {
+    return { tierLabel: 'Superior', color: '#a855f7', ageGroupLabel: norm.label, percentileHint: 'Top 10%', thresholds };
+  }
+  if (vo2Max >= thresholds[2]) {
+    return { tierLabel: 'Excellent', color: '#10b981', ageGroupLabel: norm.label, percentileHint: '75–90th pct', thresholds };
+  }
+  if (vo2Max >= thresholds[1]) {
+    return { tierLabel: 'Good', color: '#3b82f6', ageGroupLabel: norm.label, percentileHint: '50–75th pct', thresholds };
+  }
+  if (vo2Max >= thresholds[0]) {
+    return { tierLabel: 'Fair', color: '#f59e0b', ageGroupLabel: norm.label, percentileHint: '25–50th pct', thresholds };
+  }
+  return { tierLabel: 'Poor', color: '#64748b', ageGroupLabel: norm.label, percentileHint: '<25th pct', thresholds };
+}
