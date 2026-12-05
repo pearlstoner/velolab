@@ -355,7 +355,7 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const loadedRef = useRef(false);
 
-  const [styleId, setStyleId] = useState<MapStyleId>('positron');
+  const [styleId, setStyleId] = useState<MapStyleId>('osm');
   const [useFallback, setUseFallback] = useState(() => !isWebGlAvailable());
   const [tileWarning, setTileWarning] = useState<string | null>(null);
 

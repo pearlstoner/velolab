@@ -74,7 +74,7 @@ export const WorldMapPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<WorkoutType | ''>('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [styleId, setStyleId] = useState<MapStyleId>('positron');
+  const [styleId, setStyleId] = useState<MapStyleId>('osm');
   const [useFallback, setUseFallback] = useState(() => !isWebGlAvailable());
 
   const containerRef = useRef<HTMLDivElement | null>(null);
