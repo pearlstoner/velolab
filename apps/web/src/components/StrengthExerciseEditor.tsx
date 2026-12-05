@@ -40,7 +40,9 @@ export const EXERCISE_PRESETS: ReadonlyArray<{ name: string; muscleGroup: Muscle
   { name: 'Face Pulls', muscleGroup: 'upper' },
   { name: 'Dumbbell Bicep Curls', muscleGroup: 'upper' },
   { name: 'Tricep Rope Pushdowns', muscleGroup: 'upper' },
+  { name: 'Tricep Bar Pushdowns', muscleGroup: 'upper' },
   { name: 'Dips (Bodyweight)', muscleGroup: 'upper' },
+  { name: 'Push-Ups (Bodyweight)', muscleGroup: 'upper' },
   // Legs
   { name: 'Goblet Squat', muscleGroup: 'legs' },
   { name: 'Barbell Back Squat', muscleGroup: 'legs' },
@@ -54,6 +56,7 @@ export const EXERCISE_PRESETS: ReadonlyArray<{ name: string; muscleGroup: Muscle
   { name: 'Hip Thrust', muscleGroup: 'legs' },
   // Core & Full Body
   { name: 'Plank', muscleGroup: 'core' },
+  { name: 'Side Plank', muscleGroup: 'core' },
   { name: 'Hanging Leg Raises', muscleGroup: 'core' },
   { name: 'Cable Woodchoppers', muscleGroup: 'core' },
   { name: 'Deadlift', muscleGroup: 'full_body' },
