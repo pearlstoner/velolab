@@ -104,6 +104,21 @@ export interface ImportResponse {
   results: ImportFileResult[];
 }
 
+export interface BackupSnapshotEntry {
+  filename: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface BackupInfoResponse {
+  dbPath: string;
+  rawFitsDir: string | null;
+  backupsDir: string | null;
+  rawFitCount: number;
+  counts: { total: number; demo: number; real: number };
+  snapshots: BackupSnapshotEntry[];
+}
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   if (!res.ok) {
@@ -236,4 +251,12 @@ export const api = {
     const qs = new URLSearchParams(params);
     return fetchJson<{ comparison: PeriodComparison }>(`/api/analytics/compare?${qs.toString()}`);
   },
+
+  getBackupInfo: () => fetchJson<BackupInfoResponse>('/api/backup/info'),
+
+  createBackupSnapshot: () =>
+    fetchJson<{ created: BackupSnapshotEntry; snapshots: BackupSnapshotEntry[] }>(
+      '/api/backup/snapshot',
+      { method: 'POST' }
+    ),
 };

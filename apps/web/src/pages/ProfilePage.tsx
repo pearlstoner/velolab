@@ -5,6 +5,11 @@ import {
   AlertTriangle,
   Award,
   CheckCircle2,
+  Database,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  HardDrive,
   Heart,
   History,
   Loader2,
@@ -12,6 +17,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  ShieldCheck,
   Sparkles,
   Trash2,
   User,
@@ -35,7 +41,7 @@ import {
   type RiderSex,
   type ZoneDefinition,
 } from '@velolab/shared';
-import { api, type ProfileResponse } from '../api';
+import { api, type BackupInfoResponse, type ProfileResponse } from '../api';
 import { useApp } from '../context/AppContext';
 
 function todayIso(): string {
@@ -51,6 +57,8 @@ export const ProfilePage: React.FC = () => {
   const { units, dataVersion, refreshData } = useApp();
 
   const [data, setData] = useState<ProfileResponse | null>(null);
+  const [backupInfo, setBackupInfo] = useState<BackupInfoResponse | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -88,11 +96,11 @@ export const ProfilePage: React.FC = () => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    api
-      .getProfile()
-      .then((res) => {
+    Promise.all([api.getProfile(), api.getBackupInfo()])
+      .then(([res, bInfo]) => {
         if (cancelled) return;
         setData(res);
+        setBackupInfo(bInfo);
         loadSnapshotIntoForm(res.current, units);
       })
       .catch((err) => {
@@ -254,6 +262,23 @@ export const ProfilePage: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Failed to delete snapshot');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleCreateLocalSnapshot = async () => {
+    setBackupBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await api.createBackupSnapshot();
+      setBackupInfo((prev) => (prev ? { ...prev, snapshots: res.snapshots } : prev));
+      setStatusMsg(
+        `Created local backup snapshot ${res.created.filename} (${(res.created.sizeBytes / 1024).toFixed(0)} KB).`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create local backup snapshot');
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -1051,6 +1076,161 @@ export const ProfilePage: React.FC = () => {
             </tbody>
           </table>
         </div>
+      </section>
+
+      {/* Data Safeguard & Backups */}
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-emerald-500" />
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Data Safeguard &amp; Portable Backups
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Your entire riding history lives locally in SQLite + archived original{' '}
+              <code className="rounded bg-slate-100 px-1 py-0.5 dark:bg-slate-800">.fit</code> files.
+              Download a full consistent backup anytime or save local snapshots.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={backupBusy}
+            onClick={handleCreateLocalSnapshot}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-500 disabled:opacity-50"
+          >
+            {backupBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <HardDrive className="h-3.5 w-3.5" />
+            )}
+            Create Local Snapshot Now
+          </button>
+        </div>
+
+        {/* One-Click Download Cards */}
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
+          <a
+            href="/api/backup/sqlite"
+            download
+            className="group flex items-start gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 transition hover:border-orange-500/50 hover:bg-orange-500/5 dark:border-slate-800 dark:bg-slate-950/50"
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-orange-500/15 text-orange-500">
+              <Database className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between text-xs font-bold text-slate-900 group-hover:text-orange-500 dark:text-white">
+                <span>Full SQLite Backup (.db)</span>
+                <Download className="h-3.5 w-3.5" />
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Complete self-contained database (all 1Hz telemetry, journal notes, laps &amp; profiles).
+              </p>
+            </div>
+          </a>
+
+          <a
+            href="/api/backup/export.csv"
+            download
+            className="group flex items-start gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 transition hover:border-emerald-500/50 hover:bg-emerald-500/5 dark:border-slate-800 dark:bg-slate-950/50"
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500">
+              <FileSpreadsheet className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between text-xs font-bold text-slate-900 group-hover:text-emerald-500 dark:text-white">
+                <span>Workouts Spreadsheet (.csv)</span>
+                <Download className="h-3.5 w-3.5" />
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Every ride summary, power/HR/draft metrics, RPE, and notes for Excel or LibreOffice.
+              </p>
+            </div>
+          </a>
+
+          <a
+            href="/api/backup/export.json"
+            download
+            className="group flex items-start gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 transition hover:border-cyan-500/50 hover:bg-cyan-500/5 dark:border-slate-800 dark:bg-slate-950/50"
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-500">
+              <FileText className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between text-xs font-bold text-slate-900 group-hover:text-cyan-500 dark:text-white">
+                <span>Portable Archive (.json)</span>
+                <Download className="h-3.5 w-3.5" />
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Human-readable JSON of all profile snapshots, workouts, and lap splits.
+              </p>
+            </div>
+          </a>
+        </div>
+
+        {/* Local Storage Paths & Saved Snapshots */}
+        {backupInfo && (
+          <div className="mt-4 grid grid-cols-1 gap-4 border-t border-slate-200/80 pt-4 text-xs dark:border-slate-800 lg:grid-cols-2">
+            <div className="space-y-1.5 text-slate-600 dark:text-slate-300">
+              <div className="font-bold text-slate-800 dark:text-slate-100">
+                Local Storage Locations (for rsync / Borg / Syncthing / USB)
+              </div>
+              <div>
+                <span className="text-slate-500">SQLite DB:</span>{' '}
+                <code className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] dark:bg-slate-800">
+                  {backupInfo.dbPath}
+                </code>
+              </div>
+              {backupInfo.rawFitsDir && (
+                <div>
+                  <span className="text-slate-500">
+                    Archived Raw .FIT Files ({backupInfo.rawFitCount}):
+                  </span>{' '}
+                  <code className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] dark:bg-slate-800">
+                    {backupInfo.rawFitsDir}
+                  </code>
+                </div>
+              )}
+              {backupInfo.backupsDir && (
+                <div>
+                  <span className="text-slate-500">Local Snapshots Folder:</span>{' '}
+                  <code className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] dark:bg-slate-800">
+                    {backupInfo.backupsDir}
+                  </code>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="font-bold text-slate-800 dark:text-slate-100">
+                Saved Local Snapshots ({backupInfo.snapshots.length})
+              </div>
+              {backupInfo.snapshots.length === 0 ? (
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  No local snapshots yet — click &ldquo;Create Local Snapshot Now&rdquo; to save one.
+                </p>
+              ) : (
+                <ul className="mt-1.5 max-h-32 space-y-1 overflow-y-auto">
+                  {backupInfo.snapshots.slice(0, 8).map((s) => (
+                    <li
+                      key={s.filename}
+                      className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1 text-[11px] tabular-nums dark:bg-slate-950/60"
+                    >
+                      <span className="font-mono text-slate-700 dark:text-slate-200">
+                        {s.filename}
+                      </span>
+                      <span className="text-slate-500">
+                        {(s.sizeBytes / 1024).toFixed(0)} KB
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );

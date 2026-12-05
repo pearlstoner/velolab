@@ -268,5 +268,20 @@ describe('VeloLab HTTP API', () => {
     const mapAlias = await app.inject({ method: 'GET', url: '/api/map/rides' });
     expect(mapAlias.statusCode).toBe(200);
     expect(Array.isArray(mapAlias.json().routes)).toBe(true);
+
+    // Backup & Export endpoints
+    const sqliteRes = await app.inject({ method: 'GET', url: '/api/backup/sqlite' });
+    expect(sqliteRes.statusCode).toBe(200);
+    expect(sqliteRes.rawPayload.subarray(0, 15).toString('utf8')).toBe('SQLite format 3');
+
+    const csvRes = await app.inject({ method: 'GET', url: '/api/backup/export.csv' });
+    expect(csvRes.statusCode).toBe(200);
+    expect(csvRes.body).toContain('Date,Title,Type');
+    expect(csvRes.body).toContain('Ride1');
+
+    const jsonRes = await app.inject({ method: 'GET', url: '/api/backup/export.json' });
+    expect(jsonRes.statusCode).toBe(200);
+    expect(jsonRes.json().workouts.length).toBe(2);
+    expect(jsonRes.json().profileSnapshots.length).toBeGreaterThanOrEqual(1);
   });
 });

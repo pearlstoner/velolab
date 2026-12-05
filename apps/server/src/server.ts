@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
@@ -32,6 +33,7 @@ import { buildWorkoutFromParsedFit, inferWorkoutType, parseFitBuffer } from './f
 export interface ServerOptions {
   dbPath?: string;
   rawFitsDir?: string | null;
+  backupsDir?: string | null;
   logger?: boolean;
 }
 
@@ -266,9 +268,18 @@ export async function buildServer(
     options.rawFitsDir === undefined
       ? resolve(process.cwd(), 'data/raw_fits')
       : options.rawFitsDir;
+  const backupsDir =
+    options.backupsDir === undefined
+      ? dbPath === ':memory:'
+        ? null
+        : resolve(process.cwd(), 'data/backups')
+      : options.backupsDir;
 
   if (rawFitsDir) {
     mkdirSync(rawFitsDir, { recursive: true });
+  }
+  if (backupsDir) {
+    mkdirSync(backupsDir, { recursive: true });
   }
 
   const db = new VeloDatabase(dbPath);
@@ -782,6 +793,180 @@ export async function buildServer(
   app.post('/api/profile/recalculate', async () => {
     const recalculatedCount = recalculateAllWorkouts(db);
     return { recalculatedCount };
+  });
+
+  // ── Data Safeguard: Backups & Portable Exports ────────────────────────────
+  const listLocalBackups = () => {
+    if (!backupsDir) return [];
+    try {
+      return readdirSync(backupsDir)
+        .filter((f) => f.endsWith('.db'))
+        .map((filename) => {
+          const st = statSync(join(backupsDir, filename));
+          return {
+            filename,
+            sizeBytes: st.size,
+            createdAt: st.mtime.toISOString(),
+          };
+        })
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+    } catch {
+      return [];
+    }
+  };
+
+  app.get('/api/backup/info', async () => {
+    let rawFitCount = 0;
+    if (rawFitsDir) {
+      try {
+        rawFitCount = readdirSync(rawFitsDir).filter((f) => f.toLowerCase().endsWith('.fit')).length;
+      } catch {
+        rawFitCount = 0;
+      }
+    }
+    return {
+      dbPath,
+      rawFitsDir,
+      backupsDir,
+      rawFitCount,
+      counts: db.countWorkouts(),
+      snapshots: listLocalBackups(),
+    };
+  });
+
+  app.post('/api/backup/snapshot', async (_request, reply) => {
+    if (!backupsDir) {
+      return reply.code(400).send({ error: 'Local backup directory is disabled for in-memory DB.' });
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const filename = `velolab-${stamp}.db`;
+    const dest = join(backupsDir, filename);
+    db.createConsistentBackup(dest);
+    const st = statSync(dest);
+    return {
+      created: {
+        filename,
+        sizeBytes: st.size,
+        createdAt: st.mtime.toISOString(),
+      },
+      snapshots: listLocalBackups(),
+    };
+  });
+
+  app.get('/api/backup/sqlite', async (_request, reply) => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const tmpFile = join(tmpdir(), `velolab-backup-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
+    try {
+      db.createConsistentBackup(tmpFile);
+      const buf = readFileSync(tmpFile);
+      reply.header('Content-Type', 'application/x-sqlite3');
+      reply.header('Content-Disposition', `attachment; filename="velolab-backup-${dateStamp}.db"`);
+      return reply.send(buf);
+    } finally {
+      try {
+        unlinkSync(tmpFile);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  });
+
+  app.get<{ Querystring: { includeDemo?: string } }>('/api/backup/export.csv', async (request, reply) => {
+    const includeDemo = request.query.includeDemo === 'true';
+    const all = db.listWorkouts({ includeCropped: false });
+    const rows = includeDemo ? all : all.filter((w) => !w.isDemo);
+
+    const esc = (v: unknown): string => {
+      if (v === null || v === undefined) return '';
+      const s = String(v);
+      if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+      return s;
+    };
+
+    const headers = [
+      'Date',
+      'Title',
+      'Type',
+      'Route',
+      'Duration_sec',
+      'Distance_km',
+      'Elevation_m',
+      'Avg_Power_W',
+      'NP_W',
+      'Max_Power_W',
+      'IF',
+      'TSS',
+      'VI',
+      'Work_kJ',
+      'W_per_kg',
+      'eFTP_W',
+      'Avg_HR_bpm',
+      'Max_HR_bpm',
+      'EF',
+      'Decoupling_pct',
+      'Avg_Cadence_rpm',
+      'Avg_Speed_kph',
+      'Avg_Draft_pct',
+      'RPE',
+      'Notes',
+    ];
+
+    const lines = [headers.join(',')];
+    for (const w of rows) {
+      lines.push(
+        [
+          w.startedAt,
+          w.title,
+          w.workoutType,
+          w.routeName ?? '',
+          Math.round(w.durationSec),
+          (w.distanceM / 1000).toFixed(2),
+          Math.round(w.elevationGainM),
+          w.avgPower ?? '',
+          w.normalizedPower ?? '',
+          w.maxPower ?? '',
+          w.intensityFactor ?? '',
+          w.tss ?? '',
+          w.variabilityIndex ?? '',
+          w.workKj ?? '',
+          w.wPerKg ?? '',
+          w.eftpWatts ?? '',
+          w.avgHr ?? '',
+          w.maxHr ?? '',
+          w.efficiencyFactor ?? '',
+          w.aerobicDecouplingPct ?? '',
+          w.avgCadence ?? '',
+          w.avgSpeedMps != null ? (w.avgSpeedMps * 3.6).toFixed(1) : '',
+          w.draftStats.avgDraftPct ?? '',
+          w.rpe ?? '',
+          w.notes ?? '',
+        ]
+          .map(esc)
+          .join(',')
+      );
+    }
+
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    reply.header('Content-Type', 'text/csv; charset=utf-8');
+    reply.header('Content-Disposition', `attachment; filename="velolab-workouts-${dateStamp}.csv"`);
+    return reply.send(lines.join('\n'));
+  });
+
+  app.get('/api/backup/export.json', async (_request, reply) => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const workouts = db.listWorkouts({ includeCropped: true }).map((w) => ({
+      ...w,
+      laps: db.getWorkoutLaps(w.id),
+    }));
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      version: 1,
+      profileSnapshots: db.listProfileSnapshots(),
+      workouts,
+    };
+    reply.header('Content-Type', 'application/json; charset=utf-8');
+    reply.header('Content-Disposition', `attachment; filename="velolab-export-${dateStamp}.json"`);
+    return reply.send(JSON.stringify(payload, null, 2));
   });
 
   return { app, db };

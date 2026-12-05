@@ -262,6 +262,16 @@ export class VeloDatabase {
     this.db.close();
   }
 
+  /**
+   * Creates a consistent, self-contained SQLite backup file (safely consolidating WAL)
+   * using SQLite's VACUUM INTO statement.
+   */
+  createConsistentBackup(destPath: string): void {
+    mkdirSync(dirname(destPath), { recursive: true });
+    const escaped = destPath.replace(/'/g, "''");
+    this.db.exec(`VACUUM INTO '${escaped}'`);
+  }
+
   private migrate(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS profile_snapshots (
