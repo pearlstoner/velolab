@@ -31,6 +31,12 @@ export const WORKOUT_TYPES: readonly WorkoutType[] = [
 
 export type MuscleGroup = 'legs' | 'upper' | 'core' | 'full_body';
 
+export interface StrengthSetDetail {
+  reps: number;
+  /** Weight in kg (canonical SI; converted to lb/kg in UI); null for bodyweight */
+  weightKg: number | null;
+}
+
 export interface StrengthExercise {
   name: string;
   muscleGroup: MuscleGroup;
@@ -38,6 +44,8 @@ export interface StrengthExercise {
   reps: number;
   /** Weight per rep in kg (canonical SI; converted to lb/kg in UI); null for bodyweight */
   weightKg: number | null;
+  /** Optional per-set breakdown for pyramid / varying-weight sets */
+  setDetails?: StrengthSetDetail[];
   notes?: string;
 }
 

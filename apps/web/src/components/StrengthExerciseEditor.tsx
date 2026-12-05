@@ -1,11 +1,12 @@
 import React from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus, Trash2, X } from 'lucide-react';
 import {
   convertWeight,
   lbToKg,
   weightUnit,
   type MuscleGroup,
   type StrengthExercise,
+  type StrengthSetDetail,
   type UnitSystem,
 } from '@velolab/shared';
 
@@ -23,11 +24,54 @@ export const MUSCLE_GROUP_COLORS: Record<MuscleGroup, string> = {
   full_body: '#a855f7',
 };
 
-export function computeTotalVolumeKg(exercises: StrengthExercise[]): number {
-  return exercises.reduce(
-    (sum, ex) => sum + (ex.weightKg != null ? ex.weightKg * ex.sets * ex.reps : 0),
+/** Normalizes any StrengthExercise (legacy straight sets or per-set details) into individual sets */
+export function getExerciseSets(ex: StrengthExercise): StrengthSetDetail[] {
+  if (ex.setDetails && ex.setDetails.length > 0) {
+    return ex.setDetails;
+  }
+  const count = Math.max(1, ex.sets || 1);
+  return Array.from({ length: count }, () => ({
+    reps: ex.reps || 10,
+    weightKg: ex.weightKg,
+  }));
+}
+
+export function computeExerciseVolumeKg(ex: StrengthExercise): number {
+  return getExerciseSets(ex).reduce(
+    (sum, s) => sum + (s.weightKg != null ? s.weightKg * s.reps : 0),
     0
   );
+}
+
+export function computeTotalVolumeKg(exercises: StrengthExercise[]): number {
+  return exercises.reduce((sum, ex) => sum + computeExerciseVolumeKg(ex), 0);
+}
+
+export function countTotalSets(exercises: StrengthExercise[]): number {
+  return exercises.reduce((sum, ex) => sum + getExerciseSets(ex).length, 0);
+}
+
+export function formatExerciseSetsSummary(ex: StrengthExercise, units: UnitSystem): string {
+  const list = getExerciseSets(ex);
+  const u = weightUnit(units);
+  return list
+    .map((s) => {
+      if (s.weightKg == null) return `${s.reps}×BW`;
+      const w = Math.round(convertWeight(s.weightKg, units) * 10) / 10;
+      return `${s.reps}×${w}`;
+    })
+    .join(' · ') + (list.some((s) => s.weightKg != null) ? ` ${u}` : '');
+}
+
+function syncSummaryFields(ex: StrengthExercise, nextSets: StrengthSetDetail[]): StrengthExercise {
+  const first = nextSets[0] ?? { reps: 10, weightKg: null };
+  return {
+    ...ex,
+    sets: nextSets.length,
+    reps: first.reps,
+    weightKg: first.weightKg,
+    setDetails: nextSets,
+  };
 }
 
 interface StrengthExerciseEditorProps {
@@ -41,26 +85,60 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
   onChange,
   units,
 }) => {
-  const addRow = () => {
+  const addExercise = () => {
     onChange([
       ...exercises,
-      { name: '', muscleGroup: 'legs', sets: 3, reps: 10, weightKg: null },
+      {
+        name: '',
+        muscleGroup: 'upper',
+        sets: 3,
+        reps: 10,
+        weightKg: null,
+        setDetails: [
+          { reps: 12, weightKg: null },
+          { reps: 10, weightKg: null },
+          { reps: 8, weightKg: null },
+        ],
+      },
     ]);
   };
 
-  const updateRow = (idx: number, patch: Partial<StrengthExercise>) => {
+  const updateExercise = (idx: number, patch: Partial<StrengthExercise>) => {
     onChange(exercises.map((ex, i) => (i === idx ? { ...ex, ...patch } : ex)));
   };
 
-  const removeRow = (idx: number) => {
+  const removeExercise = (idx: number) => {
     onChange(exercises.filter((_, i) => i !== idx));
+  };
+
+  const updateSet = (exIdx: number, setIdx: number, patch: Partial<StrengthSetDetail>) => {
+    const ex = exercises[exIdx];
+    const currentSets = getExerciseSets(ex);
+    const nextSets = currentSets.map((s, i) => (i === setIdx ? { ...s, ...patch } : s));
+    onChange(exercises.map((item, i) => (i === exIdx ? syncSummaryFields(item, nextSets) : item)));
+  };
+
+  const addSet = (exIdx: number) => {
+    const ex = exercises[exIdx];
+    const currentSets = getExerciseSets(ex);
+    const last = currentSets[currentSets.length - 1] ?? { reps: 10, weightKg: null };
+    const nextSets = [...currentSets, { ...last }];
+    onChange(exercises.map((item, i) => (i === exIdx ? syncSummaryFields(item, nextSets) : item)));
+  };
+
+  const removeSet = (exIdx: number, setIdx: number) => {
+    const ex = exercises[exIdx];
+    const currentSets = getExerciseSets(ex);
+    if (currentSets.length <= 1) return;
+    const nextSets = currentSets.filter((_, i) => i !== setIdx);
+    onChange(exercises.map((item, i) => (i === exIdx ? syncSummaryFields(item, nextSets) : item)));
   };
 
   const totalVolKg = computeTotalVolumeKg(exercises);
   const displayVol = Math.round(convertWeight(totalVolKg, units)).toLocaleString('en-US');
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
           Exercises ({exercises.length})
@@ -75,7 +153,7 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
         </span>
         <button
           type="button"
-          onClick={addRow}
+          onClick={addExercise}
           className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:border-orange-500/50 hover:text-orange-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
         >
           <Plus className="h-3.5 w-3.5" />
@@ -85,87 +163,129 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
 
       {exercises.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 px-4 py-4 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
-          No exercises added yet — click &ldquo;Add Exercise&rdquo; to log weights, sets &amp; reps.
+          No exercises added yet — click &ldquo;Add Exercise&rdquo; to log per-set reps &amp; weights (e.g. Set 1: 12×100, Set 2: 11×110, Set 3: 8×120).
         </div>
       ) : (
-        <div className="space-y-2">
-          {exercises.map((ex, idx) => {
-            const displayWeight =
-              ex.weightKg != null ? String(Math.round(convertWeight(ex.weightKg, units) * 10) / 10) : '';
+        <div className="space-y-3">
+          {exercises.map((ex, exIdx) => {
+            const setList = getExerciseSets(ex);
+            const exVolKg = computeExerciseVolumeKg(ex);
             return (
               <div
-                key={idx}
-                className="grid grid-cols-12 items-center gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2 text-xs dark:border-slate-800 dark:bg-slate-950/50"
+                key={exIdx}
+                className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/50"
               >
-                <input
-                  type="text"
-                  placeholder="Exercise (e.g. Goblet Squat)"
-                  value={ex.name}
-                  onChange={(e) => updateRow(idx, { name: e.target.value })}
-                  className="col-span-12 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white sm:col-span-4"
-                />
-                <select
-                  value={ex.muscleGroup}
-                  onChange={(e) => updateRow(idx, { muscleGroup: e.target.value as MuscleGroup })}
-                  className="col-span-5 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white sm:col-span-2"
-                >
-                  <option value="legs">Legs</option>
-                  <option value="upper">Upper</option>
-                  <option value="core">Core</option>
-                  <option value="full_body">Full Body</option>
-                </select>
-                <div className="col-span-3 flex items-center gap-1 sm:col-span-2">
+                {/* Exercise Header */}
+                <div className="flex flex-wrap items-center gap-2">
                   <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={ex.sets}
-                    onChange={(e) => updateRow(idx, { sets: Math.max(1, Number(e.target.value) || 1) })}
-                    className="w-12 rounded-lg border border-slate-300 bg-white px-1.5 py-1.5 text-center tabular-nums dark:border-slate-700 dark:bg-slate-900"
-                    title="Sets"
+                    type="text"
+                    placeholder="Exercise (e.g. Lat Pulldown, Goblet Squat)"
+                    value={ex.name}
+                    onChange={(e) => updateExercise(exIdx, { name: e.target.value })}
+                    className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                   />
-                  <span className="text-slate-400">×</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={ex.reps}
-                    onChange={(e) => updateRow(idx, { reps: Math.max(1, Number(e.target.value) || 1) })}
-                    className="w-12 rounded-lg border border-slate-300 bg-white px-1.5 py-1.5 text-center tabular-nums dark:border-slate-700 dark:bg-slate-900"
-                    title="Reps"
-                  />
-                </div>
-                <div className="col-span-3 flex items-center gap-1 sm:col-span-3">
-                  <input
-                    type="number"
-                    step="0.5"
-                    min={0}
-                    placeholder="BW"
-                    value={displayWeight}
-                    onChange={(e) => {
-                      const raw = e.target.value.trim();
-                      if (raw === '') {
-                        updateRow(idx, { weightKg: null });
-                        return;
-                      }
-                      const num = Number(raw);
-                      if (Number.isFinite(num) && num >= 0) {
-                        const kg = units === 'imperial' ? lbToKg(num) : num;
-                        updateRow(idx, { weightKg: Math.round(kg * 100) / 100 });
-                      }
-                    }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-right tabular-nums dark:border-slate-700 dark:bg-slate-900"
-                  />
-                  <span className="text-[11px] text-slate-400">{weightUnit(units)}</span>
-                </div>
-                <div className="col-span-1 flex justify-end">
+                  <select
+                    value={ex.muscleGroup}
+                    onChange={(e) =>
+                      updateExercise(exIdx, { muscleGroup: e.target.value as MuscleGroup })
+                    }
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                  >
+                    <option value="legs">Legs</option>
+                    <option value="upper">Upper Body</option>
+                    <option value="core">Core</option>
+                    <option value="full_body">Full Body</option>
+                  </select>
+                  {exVolKg > 0 && (
+                    <span className="tabular-nums text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      {Math.round(convertWeight(exVolKg, units)).toLocaleString('en-US')}{' '}
+                      {weightUnit(units)}
+                    </span>
+                  )}
                   <button
                     type="button"
-                    onClick={() => removeRow(idx)}
+                    onClick={() => removeExercise(exIdx)}
                     className="rounded-lg p-1 text-slate-400 hover:bg-red-500/10 hover:text-red-500"
                     title="Remove exercise"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {/* Per-Set Rows */}
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  {setList.map((s, setIdx) => {
+                    const displayWeight =
+                      s.weightKg != null
+                        ? String(Math.round(convertWeight(s.weightKg, units) * 10) / 10)
+                        : '';
+                    return (
+                      <div
+                        key={setIdx}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 dark:border-slate-800 dark:bg-slate-900"
+                      >
+                        <span className="text-[10px] font-bold uppercase text-slate-400">
+                          S{setIdx + 1}
+                        </span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={s.reps}
+                          onChange={(e) =>
+                            updateSet(exIdx, setIdx, {
+                              reps: Math.max(1, Number(e.target.value) || 1),
+                            })
+                          }
+                          className="w-11 rounded border border-slate-200 bg-slate-50 px-1 py-0.5 text-center tabular-nums dark:border-slate-700 dark:bg-slate-950"
+                          title="Reps"
+                        />
+                        <span className="text-slate-400">×</span>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min={0}
+                          placeholder="BW"
+                          value={displayWeight}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            if (raw === '') {
+                              updateSet(exIdx, setIdx, { weightKg: null });
+                              return;
+                            }
+                            const num = Number(raw);
+                            if (Number.isFinite(num) && num >= 0) {
+                              const kg = units === 'imperial' ? lbToKg(num) : num;
+                              updateSet(exIdx, setIdx, {
+                                weightKg: Math.round(kg * 100) / 100,
+                              });
+                            }
+                          }}
+                          className="w-14 rounded border border-slate-200 bg-slate-50 px-1 py-0.5 text-right tabular-nums dark:border-slate-700 dark:bg-slate-950"
+                          title={`Weight (${weightUnit(units)})`}
+                        />
+                        <span className="text-[10px] text-slate-400">{weightUnit(units)}</span>
+                        {setList.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => removeSet(exIdx, setIdx)}
+                            className="ml-0.5 text-slate-400 hover:text-red-500"
+                            title="Remove set"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={() => addSet(exIdx)}
+                    className="inline-flex items-center gap-0.5 rounded-lg border border-dashed border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-500 hover:border-orange-500/60 hover:text-orange-500 dark:border-slate-700 dark:text-slate-400"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Set
                   </button>
                 </div>
               </div>

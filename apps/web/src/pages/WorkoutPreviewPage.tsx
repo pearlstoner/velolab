@@ -57,7 +57,10 @@ import {
   MUSCLE_GROUP_COLORS,
   MUSCLE_GROUP_LABELS,
   StrengthExerciseEditor,
+  computeExerciseVolumeKg,
   computeTotalVolumeKg,
+  countTotalSets,
+  formatExerciseSetsSummary,
 } from '../components/StrengthExerciseEditor';
 import { WorkoutRouteMap } from '../components/WorkoutRouteMap';
 import { ZoneTimeBarChart } from '../components/ZoneTimeBarChart';
@@ -872,7 +875,7 @@ export const WorkoutPreviewPage: React.FC = () => {
             </div>
             <div className="mt-0.5 text-xs text-slate-500">
               {workout.strengthExercises.length} exercise{workout.strengthExercises.length === 1 ? '' : 's'} ·{' '}
-              {workout.strengthExercises.reduce((s, e) => s + e.sets, 0)} sets
+              {countTotalSets(workout.strengthExercises)} sets
             </div>
           </div>
           <MetricCard
@@ -1209,14 +1212,13 @@ export const WorkoutPreviewPage: React.FC = () => {
                   <tr className="border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
                     <th className="py-2 pr-4">Exercise</th>
                     <th className="px-3 py-2">Focus</th>
-                    <th className="px-3 py-2 text-right">Sets × Reps</th>
-                    <th className="px-3 py-2 text-right">Weight</th>
+                    <th className="px-3 py-2">Sets (Reps × Weight)</th>
                     <th className="py-2 pl-3 text-right">Volume</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-slate-800/70">
                   {workout.strengthExercises.map((ex, idx) => {
-                    const volKg = ex.weightKg != null ? ex.weightKg * ex.sets * ex.reps : 0;
+                    const volKg = computeExerciseVolumeKg(ex);
                     return (
                       <tr key={idx}>
                         <td className="py-2.5 pr-4 font-semibold text-slate-900 dark:text-white">
@@ -1233,13 +1235,8 @@ export const WorkoutPreviewPage: React.FC = () => {
                             {MUSCLE_GROUP_LABELS[ex.muscleGroup]}
                           </span>
                         </td>
-                        <td className="px-3 py-2.5 text-right text-slate-700 dark:text-slate-200">
-                          {ex.sets} × {ex.reps}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-semibold text-slate-800 dark:text-slate-100">
-                          {ex.weightKg != null
-                            ? `${(Math.round(convertWeight(ex.weightKg, units) * 10) / 10)} ${weightUnit(units)}`
-                            : 'Bodyweight'}
+                        <td className="px-3 py-2.5 font-medium text-slate-700 dark:text-slate-200">
+                          {formatExerciseSetsSummary(ex, units)}
                         </td>
                         <td className="py-2.5 pl-3 text-right text-slate-500 dark:text-slate-400">
                           {volKg > 0
