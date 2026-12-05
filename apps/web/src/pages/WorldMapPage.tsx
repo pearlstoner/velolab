@@ -46,15 +46,15 @@ const WORKOUT_TYPE_LABELS: Record<WorkoutType, string> = {
 };
 
 const WORKOUT_TYPE_COLORS: Record<WorkoutType, string> = {
-  endurance: '#3b82f6',
-  tempo: '#10b981',
-  sweet_spot: '#eab308',
-  threshold: '#f59e0b',
-  vo2max: '#f97316',
-  race: '#ef4444',
-  recovery: '#64748b',
-  climbing: '#a855f7',
-  other: '#94a3b8',
+  endurance: '#2563eb',
+  tempo: '#059669',
+  sweet_spot: '#d97706',
+  threshold: '#ea580c',
+  vo2max: '#e11d48',
+  race: '#dc2626',
+  recovery: '#475569',
+  climbing: '#9333ea',
+  other: '#e11d48',
 };
 
 function formatShortDate(iso: string): string {
@@ -76,10 +76,10 @@ export const WorldMapPage: React.FC = () => {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [styleId, setStyleId] = useState<MapStyleId>('osm');
   const [useFallback, setUseFallback] = useState(() => !isWebGlAvailable());
+  const [viewportTick, setViewportTick] = useState(0);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const loadedRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -137,7 +137,7 @@ export const WorldMapPage: React.FC = () => {
       }
     }
     if (count > 0) {
-      map.fitBounds(bounds, { padding: 48, duration: 500, maxZoom: 13 });
+      map.fitBounds(bounds, { padding: 56, duration: 500, maxZoom: 13 });
     }
   };
 
@@ -160,14 +160,13 @@ export const WorldMapPage: React.FC = () => {
     const el = containerRef.current;
     if (!el) return;
 
-    loadedRef.current = false;
     let map: maplibregl.Map;
     try {
       map = new maplibregl.Map({
         container: el,
         style: buildMapStyle(styleId),
         center: [-90, 32],
-        zoom: 3,
+        zoom: 4,
         attributionControl: { compact: true },
       });
     } catch {
@@ -177,6 +176,13 @@ export const WorldMapPage: React.FC = () => {
     mapRef.current = map;
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 
+    const bump = () => setViewportTick((t) => t + 1);
+    map.on('move', bump);
+    map.on('zoom', bump);
+    map.on('resize', bump);
+    map.on('load', bump);
+    bump();
+
     map.on('error', (e) => {
       const msg = e?.error?.message ?? '';
       if (/webgl/i.test(msg)) {
@@ -184,161 +190,51 @@ export const WorldMapPage: React.FC = () => {
       }
     });
 
-    map.once('style.load', () => {
-      loadedRef.current = true;
-
-      map.addSource('all-routes', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      });
-
-      map.addLayer({
-        id: 'routes-casing',
-        type: 'line',
-        source: 'all-routes',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#ffffff',
-          'line-width': ['case', ['==', ['get', 'selected'], true], 9, 7],
-          'line-opacity': 0.92,
-        },
-      });
-
-      map.addLayer({
-        id: 'routes-lines',
-        type: 'line',
-        source: 'all-routes',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': ['get', 'color'],
-          'line-width': ['case', ['==', ['get', 'selected'], true], 6, 4.5],
-          'line-opacity': 1,
-        },
-      });
-
-      map.addSource('route-starts', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      });
-
-      map.addLayer({
-        id: 'route-starts-halo',
-        type: 'circle',
-        source: 'route-starts',
-        paint: {
-          'circle-radius': ['case', ['==', ['get', 'selected'], true], 16, 12],
-          'circle-color': ['get', 'color'],
-          'circle-opacity': 0.28,
-        },
-      });
-
-      map.addLayer({
-        id: 'route-starts-circles',
-        type: 'circle',
-        source: 'route-starts',
-        paint: {
-          'circle-radius': ['case', ['==', ['get', 'selected'], true], 9, 7],
-          'circle-color': ['get', 'color'],
-          'circle-stroke-width': 2.5,
-          'circle-stroke-color': '#ffffff',
-        },
-      });
-
-      const handleClick = (e: maplibregl.MapLayerMouseEvent) => {
-        const feat = e.features?.[0];
-        const wid = Number(feat?.properties?.workoutId);
-        if (Number.isFinite(wid)) {
-          setSelectedId(wid);
-        }
-      };
-
-      map.on('click', 'routes-lines', handleClick);
-      map.on('click', 'route-starts-circles', handleClick);
-
-      for (const layerId of ['routes-lines', 'route-starts-circles']) {
-        map.on('mouseenter', layerId, () => {
-          map.getCanvas().style.cursor = 'pointer';
-        });
-        map.on('mouseleave', layerId, () => {
-          map.getCanvas().style.cursor = '';
-        });
-      }
-    });
-
     return () => {
-      loadedRef.current = false;
       map.remove();
       mapRef.current = null;
     };
-  }, [theme, styleId, useFallback]);
+  }, [styleId, useFallback]);
 
-  // Sync GeoJSON data whenever filteredRoutes or selectedId changes
+  // Fit bounds once routes load
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    const applyData = () => {
-      const lineSrc = map.getSource('all-routes') as maplibregl.GeoJSONSource | undefined;
-      const ptSrc = map.getSource('route-starts') as maplibregl.GeoJSONSource | undefined;
-      if (!lineSrc || !ptSrc) return;
-
-      lineSrc.setData({
-        type: 'FeatureCollection',
-        features: filteredRoutes
-          .filter((r) => r.coordinates.length >= 2)
-          .map((r) => ({
-            type: 'Feature' as const,
-            properties: {
-              workoutId: r.workoutId,
-              title: r.title,
-              color: WORKOUT_TYPE_COLORS[r.workoutType] ?? '#f97316',
-              selected: r.workoutId === selectedId,
-            },
-            geometry: {
-              type: 'LineString' as const,
-              coordinates: r.coordinates,
-            },
-          })),
-      });
-
-      ptSrc.setData({
-        type: 'FeatureCollection',
-        features: filteredRoutes
-          .filter((r) => r.startLng != null && r.startLat != null)
-          .map((r) => ({
-            type: 'Feature' as const,
-            properties: {
-              workoutId: r.workoutId,
-              title: r.title,
-              color: WORKOUT_TYPE_COLORS[r.workoutType] ?? '#f97316',
-              selected: r.workoutId === selectedId,
-            },
-            geometry: {
-              type: 'Point' as const,
-              coordinates: [r.startLng!, r.startLat!],
-            },
-          })),
-      });
-    };
-
-    if (loadedRef.current) {
-      applyData();
-    } else {
-      map.once('style.load', () => {
-        applyData();
-        fitAllBounds(filteredRoutes);
-      });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filteredRoutes, selectedId, theme, styleId, useFallback]);
-
-  // Auto-fit once routes load
-  useEffect(() => {
-    if (loadedRef.current && filteredRoutes.length > 0 && selectedId === null) {
+    if (!useFallback && filteredRoutes.length > 0 && selectedId === null) {
       fitAllBounds(filteredRoutes);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routes.length]);
+  }, [routes.length, styleId, useFallback]);
+
+  // Projected SVG overlay for all routes & start pins
+  const projectedRoutes = useMemo(() => {
+    void viewportTick;
+    const map = mapRef.current;
+    if (!map) return [];
+    return filteredRoutes.map((r) => {
+      const path =
+        r.coordinates.length >= 2
+          ? r.coordinates
+              .map((c, i) => {
+                const pt = map.project(c);
+                return `${i === 0 ? 'M' : 'L'}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`;
+              })
+              .join(' ')
+          : '';
+      const startCoord: [number, number] | null =
+        r.coordinates.length > 0
+          ? r.coordinates[0]
+          : r.startLng != null && r.startLat != null
+            ? [r.startLng, r.startLat]
+            : null;
+      const startPt = startCoord ? map.project(startCoord) : null;
+      return {
+        route: r,
+        color: WORKOUT_TYPE_COLORS[r.workoutType] ?? '#e11d48',
+        selected: r.workoutId === selectedId,
+        path,
+        startPt,
+      };
+    });
+  }, [viewportTick, filteredRoutes, selectedId]);
 
   return (
     <div className="space-y-4">
@@ -349,7 +245,7 @@ export const WorldMapPage: React.FC = () => {
             Global Ride Explorer
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            {filteredRoutes.length} GPS ride{filteredRoutes.length === 1 ? '' : 's'} plotted · Click any route or marker to inspect
+            {filteredRoutes.length} GPS ride{filteredRoutes.length === 1 ? '' : 's'} plotted · Click any pin or ride in the list to zoom in
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -410,18 +306,82 @@ export const WorldMapPage: React.FC = () => {
               className="h-[560px] w-full"
             />
           ) : (
-            <div ref={containerRef} className="h-[560px] w-full" />
+            <div className="relative h-[560px] w-full">
+              <div ref={containerRef} className="h-full w-full" />
+
+              {/* Always-visible synced SVG route & pin overlay */}
+              <svg className="pointer-events-none absolute inset-0 z-10 h-full w-full">
+                {projectedRoutes.map(({ route, color, selected, path, startPt }) => (
+                  <g key={route.workoutId}>
+                    {path && (
+                      <>
+                        <path
+                          d={path}
+                          fill="none"
+                          stroke="#0f172a"
+                          strokeWidth={selected ? 11 : 9}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeOpacity={0.5}
+                        />
+                        <path
+                          d={path}
+                          fill="none"
+                          stroke="#ffffff"
+                          strokeWidth={selected ? 8.5 : 7}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeOpacity={0.95}
+                        />
+                        <path
+                          d={path}
+                          fill="none"
+                          stroke={color}
+                          strokeWidth={selected ? 5.5 : 4.5}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="pointer-events-auto cursor-pointer"
+                          onClick={() => focusRoute(route)}
+                        />
+                      </>
+                    )}
+                    {startPt && (
+                      <g
+                        className="pointer-events-auto cursor-pointer"
+                        onClick={() => focusRoute(route)}
+                      >
+                        <circle
+                          cx={startPt.x}
+                          cy={startPt.y}
+                          r={selected ? 16 : 13}
+                          fill={color}
+                          fillOpacity={0.28}
+                        />
+                        <circle
+                          cx={startPt.x}
+                          cy={startPt.y}
+                          r={selected ? 8.5 : 7}
+                          fill={color}
+                          stroke="#ffffff"
+                          strokeWidth={2.5}
+                        />
+                      </g>
+                    )}
+                  </g>
+                ))}
+              </svg>
+            </div>
           )}
 
           {loading && (
-            <div className="absolute inset-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs">
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs">
               <Loader2 className="h-8 w-8 animate-spin text-orange-500" />
             </div>
           )}
 
           {/* Selected Route Overlay Popup Card */}
           {selectedRoute && (
-            <div className="absolute bottom-4 left-4 right-4 z-10 max-w-md rounded-2xl border border-slate-200/90 bg-white/95 p-4 shadow-xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/95">
+            <div className="absolute bottom-4 left-4 right-4 z-20 max-w-md rounded-2xl border border-slate-200/90 bg-white/95 p-4 shadow-xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/95">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <span
@@ -527,7 +487,7 @@ export const WorldMapPage: React.FC = () => {
             ) : (
               filteredRoutes.map((r) => {
                 const active = r.workoutId === selectedId;
-                const color = WORKOUT_TYPE_COLORS[r.workoutType] ?? '#f97316';
+                const color = WORKOUT_TYPE_COLORS[r.workoutType] ?? '#e11d48';
                 return (
                   <button
                     key={r.workoutId}

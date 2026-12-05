@@ -1,17 +1,16 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { WorkoutStreams } from '@velolab/shared';
 import type { ThemeMode } from '../context/AppContext';
 
-export type MapStyleId = 'osm' | 'positron' | 'liberty' | 'cyclosm' | 'topo';
+export type MapStyleId = 'osm' | 'cyclosm' | 'topo' | 'liberty';
 
 export const MAP_STYLE_OPTIONS: ReadonlyArray<{ id: MapStyleId; label: string }> = [
   { id: 'osm', label: 'OpenStreetMap' },
-  { id: 'positron', label: 'Clean Minimal' },
-  { id: 'liberty', label: 'Modern Vector' },
   { id: 'cyclosm', label: 'CyclOSM' },
   { id: 'topo', label: 'OpenTopo' },
+  { id: 'liberty', label: 'Modern Vector' },
 ];
 
 export function getTileUrls(styleId: MapStyleId): {
@@ -32,13 +31,12 @@ export function getTileUrls(styleId: MapStyleId): {
       return {
         tiles: [
           'https://a.tile.opentopomap.org/{z}/{x}/{y}.png',
-          'https://b.tile.opentopomap.org/{z}/{x}/{y}.png',
-          'https://c.tile.opentopomap.org/{z}/{x}/{y}.png',
+          'https://b.tile-opentopomap.org/{z}/{x}/{y}.png',
+          'https://c.tile-opentopomap.org/{z}/{x}/{y}.png',
         ],
         attribution: '&copy; OpenStreetMap contributors, OpenTopoMap',
       };
     case 'osm':
-    case 'positron':
     case 'liberty':
     default:
       return {
@@ -52,9 +50,6 @@ export function buildMapStyle(
   styleId: MapStyleId = 'osm',
   dimBasemap = true
 ): string | maplibregl.StyleSpecification {
-  if (styleId === 'positron') {
-    return 'https://tiles.openfreemap.org/styles/positron';
-  }
   if (styleId === 'liberty') {
     return 'https://tiles.openfreemap.org/styles/liberty';
   }
@@ -77,7 +72,7 @@ export function buildMapStyle(
         minzoom: 0,
         maxzoom: 19,
         paint: {
-          'raster-opacity': dimBasemap ? 0.8 : 1,
+          'raster-opacity': dimBasemap ? 0.82 : 1,
           'raster-saturation': dimBasemap ? -0.35 : 0,
         },
       },
@@ -96,6 +91,20 @@ export function isWebGlAvailable(): boolean {
   } catch {
     return false;
   }
+}
+
+/** Downsamples a coordinate array to at most maxPts while preserving endpoints */
+export function simplifyCoords(
+  coords: [number, number][],
+  maxPts = 500
+): [number, number][] {
+  if (coords.length <= maxPts) return coords;
+  const out: [number, number][] = [];
+  const step = (coords.length - 1) / (maxPts - 1);
+  for (let i = 0; i < maxPts; i++) {
+    out.push(coords[Math.min(coords.length - 1, Math.round(i * step))]);
+  }
+  return out;
 }
 
 /** Web Mercator projection helpers for zero-WebGL slippy tile fallback */
@@ -118,7 +127,7 @@ export interface FallbackRouteLayer {
 }
 
 /**
- * Pure HTML/SVG + standard <img> OSM/CARTO tile renderer (zero WebGL required).
+ * Pure HTML/SVG + standard <img> OSM tile renderer (zero WebGL required).
  * Automatically used if WebGL is unavailable in the browser.
  */
 export const SlippyTileFallbackMap: React.FC<{
@@ -128,7 +137,7 @@ export const SlippyTileFallbackMap: React.FC<{
   styleId: MapStyleId;
   theme: ThemeMode;
   className?: string;
-}> = ({ routes, highlightCoords = [], cursorCoord = null, styleId, theme, className = '' }) => {
+}> = ({ routes, highlightCoords = [], cursorCoord = null, styleId, className = '' }) => {
   const boxRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 800, h: 360 });
 
@@ -231,10 +240,9 @@ export const SlippyTileFallbackMap: React.FC<{
       ref={boxRef}
       className={`relative overflow-hidden bg-slate-900 select-none ${className}`}
     >
-      {/* Raster Slippy Tiles */}
       <div
         className="pointer-events-none absolute inset-0"
-        style={{ opacity: 0.78, filter: 'saturate(0.65)' }}
+        style={{ opacity: 0.82, filter: 'saturate(0.65)' }}
       >
         {tiles.map((t) => (
           <img
@@ -255,7 +263,6 @@ export const SlippyTileFallbackMap: React.FC<{
         ))}
       </div>
 
-      {/* SVG Route & Cursor Overlay */}
       <svg className="absolute inset-0 h-full w-full" width={size.w} height={size.h}>
         {routes.map((r) => {
           if (r.coords.length < 2) return null;
@@ -308,7 +315,7 @@ export const SlippyTileFallbackMap: React.FC<{
             d={buildPath(highlightCoords)}
             fill="none"
             stroke="#22d3ee"
-            strokeWidth={5.5}
+            strokeWidth={6}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -316,13 +323,13 @@ export const SlippyTileFallbackMap: React.FC<{
 
         {cursorPt && (
           <g>
-            <circle cx={cursorPt[0]} cy={cursorPt[1]} r={11} fill="#f97316" fillOpacity={0.3} />
+            <circle cx={cursorPt[0]} cy={cursorPt[1]} r={12} fill="#e11d48" fillOpacity={0.3} />
             <circle
               cx={cursorPt[0]}
               cy={cursorPt[1]}
-              r={5.5}
+              r={6}
               fill="#ffffff"
-              stroke="#f97316"
+              stroke="#e11d48"
               strokeWidth={3}
             />
           </g>
@@ -330,7 +337,7 @@ export const SlippyTileFallbackMap: React.FC<{
       </svg>
 
       <div className="pointer-events-none absolute bottom-1.5 right-2 rounded bg-slate-950/75 px-1.5 py-0.5 text-[10px] text-slate-300">
-        2D Tile Mode (No WebGL) · &copy; OpenStreetMap
+        2D Tile Mode · &copy; OpenStreetMap
       </div>
     </div>
   );
@@ -353,11 +360,11 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const loadedRef = useRef(false);
 
   const [styleId, setStyleId] = useState<MapStyleId>('osm');
   const [useFallback, setUseFallback] = useState(() => !isWebGlAvailable());
   const [tileWarning, setTileWarning] = useState<string | null>(null);
+  const [viewportTick, setViewportTick] = useState(0);
 
   const routeCoords = useMemo(() => {
     const coords: [number, number][] = [];
@@ -377,6 +384,8 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
     return coords;
   }, [streams]);
 
+  const drawnRouteCoords = useMemo(() => simplifyCoords(routeCoords, 600), [routeCoords]);
+
   const highlightCoords = useMemo(() => {
     if (!highlightRange) return [];
     const [startIdx, endIdx] = highlightRange;
@@ -390,7 +399,7 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
         coords.push([lng, lat]);
       }
     }
-    return coords;
+    return simplifyCoords(coords, 300);
   }, [streams, highlightRange]);
 
   const cursorCoord = useMemo<[number, number] | null>(() => {
@@ -408,15 +417,17 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
     const container = containerRef.current;
     if (!container || routeCoords.length < 2) return;
 
-    loadedRef.current = false;
     setTileWarning(null);
     let map: maplibregl.Map;
     try {
+      const bounds = new maplibregl.LngLatBounds(routeCoords[0], routeCoords[0]);
+      for (const c of routeCoords) bounds.extend(c);
+
       map = new maplibregl.Map({
         container,
         style: buildMapStyle(styleId),
-        center: routeCoords[0],
-        zoom: 12,
+        bounds,
+        fitBoundsOptions: { padding: 40, maxZoom: 15 },
         attributionControl: { compact: true },
       });
     } catch {
@@ -427,183 +438,50 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
     mapRef.current = map;
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 
+    const bump = () => setViewportTick((t) => t + 1);
+    map.on('move', bump);
+    map.on('zoom', bump);
+    map.on('resize', bump);
+    map.on('load', bump);
+    bump();
+
     map.on('error', (e) => {
       const msg = e?.error?.message ?? '';
       if (/webgl/i.test(msg)) {
         setUseFallback(true);
       } else if (msg) {
-        setTileWarning('Map tiles failed to load — try switching the basemap style above.');
+        setTileWarning('Some map tiles failed to load — try another basemap style.');
       }
     });
 
-    map.once('style.load', () => {
-      loadedRef.current = true;
-
-      map.addSource('route', {
-        type: 'geojson',
-        data: {
-          type: 'Feature',
-          properties: {},
-          geometry: { type: 'LineString', coordinates: routeCoords },
-        },
-      });
-
-      map.addLayer({
-        id: 'route-outer-shadow',
-        type: 'line',
-        source: 'route',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#0f172a',
-          'line-width': 11,
-          'line-opacity': 0.5,
-        },
-      });
-
-      map.addLayer({
-        id: 'route-casing',
-        type: 'line',
-        source: 'route',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#ffffff',
-          'line-width': 8,
-          'line-opacity': 0.95,
-        },
-      });
-
-      map.addLayer({
-        id: 'route-line',
-        type: 'line',
-        source: 'route',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#e11d48',
-          'line-width': 5,
-        },
-      });
-
-      map.addSource('segment', {
-        type: 'geojson',
-        data: {
-          type: 'Feature',
-          properties: {},
-          geometry: { type: 'LineString', coordinates: [] },
-        },
-      });
-
-      map.addLayer({
-        id: 'segment-line',
-        type: 'line',
-        source: 'segment',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#22d3ee',
-          'line-width': 5.5,
-        },
-      });
-
-      map.addSource('endpoints', {
-        type: 'geojson',
-        data: {
-          type: 'FeatureCollection',
-          features: [
-            {
-              type: 'Feature',
-              properties: { kind: 'start' },
-              geometry: { type: 'Point', coordinates: routeCoords[0] },
-            },
-            {
-              type: 'Feature',
-              properties: { kind: 'finish' },
-              geometry: { type: 'Point', coordinates: routeCoords[routeCoords.length - 1] },
-            },
-          ],
-        },
-      });
-
-      map.addLayer({
-        id: 'endpoints-layer',
-        type: 'circle',
-        source: 'endpoints',
-        paint: {
-          'circle-radius': 7.5,
-          'circle-color': ['match', ['get', 'kind'], 'start', '#10b981', '#ef4444'],
-          'circle-stroke-width': 2.5,
-          'circle-stroke-color': '#ffffff',
-        },
-      });
-
-      map.addSource('cursor', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      });
-
-      map.addLayer({
-        id: 'cursor-halo',
-        type: 'circle',
-        source: 'cursor',
-        paint: {
-          'circle-radius': 11,
-          'circle-color': '#f97316',
-          'circle-opacity': 0.3,
-        },
-      });
-
-      map.addLayer({
-        id: 'cursor-dot',
-        type: 'circle',
-        source: 'cursor',
-        paint: {
-          'circle-radius': 5.5,
-          'circle-color': '#ffffff',
-          'circle-stroke-width': 3,
-          'circle-stroke-color': '#f97316',
-        },
-      });
-
-      const bounds = new maplibregl.LngLatBounds(routeCoords[0], routeCoords[0]);
-      for (const c of routeCoords) bounds.extend(c);
-      map.fitBounds(bounds, { padding: 36, duration: 0, maxZoom: 15 });
-    });
-
     return () => {
-      loadedRef.current = false;
       map.remove();
       mapRef.current = null;
     };
-  }, [routeCoords, theme, styleId, useFallback]);
+  }, [routeCoords, styleId, useFallback]);
 
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !loadedRef.current) return;
-    const src = map.getSource('segment') as maplibregl.GeoJSONSource | undefined;
-    if (!src) return;
-    src.setData({
-      type: 'Feature',
-      properties: {},
-      geometry: { type: 'LineString', coordinates: highlightCoords },
-    });
-  }, [highlightCoords]);
+  const projectPath = useCallback((map: maplibregl.Map, coords: [number, number][]) => {
+    if (coords.length < 2) return '';
+    return coords
+      .map((c, i) => {
+        const pt = map.project(c);
+        return `${i === 0 ? 'M' : 'L'}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`;
+      })
+      .join(' ');
+  }, []);
 
-  useEffect(() => {
+  // Projected SVG geometry synced to MapLibre's live camera (zero worker / style.load race!)
+  const overlay = useMemo(() => {
+    void viewportTick;
     const map = mapRef.current;
-    if (!map || !loadedRef.current) return;
-    const src = map.getSource('cursor') as maplibregl.GeoJSONSource | undefined;
-    if (!src) return;
-    src.setData({
-      type: 'FeatureCollection',
-      features: cursorCoord
-        ? [
-            {
-              type: 'Feature',
-              properties: {},
-              geometry: { type: 'Point', coordinates: cursorCoord },
-            },
-          ]
-        : [],
-    });
-  }, [cursorCoord]);
+    if (!map || drawnRouteCoords.length < 2) return null;
+    const routePath = projectPath(map, drawnRouteCoords);
+    const segmentPath = highlightCoords.length >= 2 ? projectPath(map, highlightCoords) : '';
+    const startPt = map.project(drawnRouteCoords[0]);
+    const endPt = map.project(drawnRouteCoords[drawnRouteCoords.length - 1]);
+    const cursorPt = cursorCoord ? map.project(cursorCoord) : null;
+    return { routePath, segmentPath, startPt, endPt, cursorPt };
+  }, [viewportTick, drawnRouteCoords, highlightCoords, cursorCoord, projectPath]);
 
   if (routeCoords.length < 2) return null;
 
@@ -633,7 +511,7 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
 
       {useFallback ? (
         <SlippyTileFallbackMap
-          routes={[{ id: 'main', coords: routeCoords, color: '#e11d48', width: 5 }]}
+          routes={[{ id: 'main', coords: drawnRouteCoords, color: '#e11d48', width: 5 }]}
           highlightCoords={highlightCoords}
           cursorCoord={cursorCoord}
           styleId={styleId}
@@ -642,9 +520,90 @@ export const WorkoutRouteMap: React.FC<WorkoutRouteMapProps> = ({
         />
       ) : (
         <div
-          ref={containerRef}
-          className={`overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-800 ${className}`}
-        />
+          className={`relative overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-800 ${className}`}
+        >
+          <div ref={containerRef} className="h-full w-full" />
+
+          {/* Always-visible, GPU-synced SVG route overlay */}
+          {overlay && (
+            <svg className="pointer-events-none absolute inset-0 z-10 h-full w-full">
+              <path
+                d={overlay.routePath}
+                fill="none"
+                stroke="#0f172a"
+                strokeWidth={10}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeOpacity={0.5}
+              />
+              <path
+                d={overlay.routePath}
+                fill="none"
+                stroke="#ffffff"
+                strokeWidth={7.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeOpacity={0.95}
+              />
+              <path
+                d={overlay.routePath}
+                fill="none"
+                stroke="#e11d48"
+                strokeWidth={4.8}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+
+              {overlay.segmentPath && (
+                <path
+                  d={overlay.segmentPath}
+                  fill="none"
+                  stroke="#22d3ee"
+                  strokeWidth={6}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+
+              <circle
+                cx={overlay.startPt.x}
+                cy={overlay.startPt.y}
+                r={7.5}
+                fill="#10b981"
+                stroke="#ffffff"
+                strokeWidth={2.5}
+              />
+              <circle
+                cx={overlay.endPt.x}
+                cy={overlay.endPt.y}
+                r={7.5}
+                fill="#ef4444"
+                stroke="#ffffff"
+                strokeWidth={2.5}
+              />
+
+              {overlay.cursorPt && (
+                <g>
+                  <circle
+                    cx={overlay.cursorPt.x}
+                    cy={overlay.cursorPt.y}
+                    r={12}
+                    fill="#e11d48"
+                    fillOpacity={0.3}
+                  />
+                  <circle
+                    cx={overlay.cursorPt.x}
+                    cy={overlay.cursorPt.y}
+                    r={6}
+                    fill="#ffffff"
+                    stroke="#e11d48"
+                    strokeWidth={3}
+                  />
+                </g>
+              )}
+            </svg>
+          )}
+        </div>
       )}
     </div>
   );
