@@ -24,6 +24,47 @@ export const MUSCLE_GROUP_COLORS: Record<MuscleGroup, string> = {
   full_body: '#a855f7',
 };
 
+export const EXERCISE_PRESETS: ReadonlyArray<{ name: string; muscleGroup: MuscleGroup }> = [
+  // Upper Body
+  { name: 'Lat Pulldown', muscleGroup: 'upper' },
+  { name: 'Pull-Ups (Bodyweight)', muscleGroup: 'upper' },
+  { name: 'Low Row (Cable)', muscleGroup: 'upper' },
+  { name: 'Barbell Bench Press (Flat)', muscleGroup: 'upper' },
+  { name: 'Incline Barbell Bench Press', muscleGroup: 'upper' },
+  { name: 'Dumbbell Bench Press (Flat)', muscleGroup: 'upper' },
+  { name: 'Incline Dumbbell Press', muscleGroup: 'upper' },
+  { name: 'Dumbbell Shoulder Press', muscleGroup: 'upper' },
+  { name: 'Dumbbell Lateral Raises', muscleGroup: 'upper' },
+  { name: 'Cable Reverse Flies', muscleGroup: 'upper' },
+  { name: 'Cable Chest Flies', muscleGroup: 'upper' },
+  { name: 'Face Pulls', muscleGroup: 'upper' },
+  { name: 'Dumbbell Bicep Curls', muscleGroup: 'upper' },
+  { name: 'Tricep Rope Pushdowns', muscleGroup: 'upper' },
+  { name: 'Dips (Bodyweight)', muscleGroup: 'upper' },
+  // Legs
+  { name: 'Goblet Squat', muscleGroup: 'legs' },
+  { name: 'Barbell Back Squat', muscleGroup: 'legs' },
+  { name: 'Leg Press', muscleGroup: 'legs' },
+  { name: 'Romanian Deadlift (RDL)', muscleGroup: 'legs' },
+  { name: 'Bulgarian Split Squat', muscleGroup: 'legs' },
+  { name: 'Dumbbell Lunges', muscleGroup: 'legs' },
+  { name: 'Leg Curl', muscleGroup: 'legs' },
+  { name: 'Leg Extension', muscleGroup: 'legs' },
+  { name: 'Calf Raises', muscleGroup: 'legs' },
+  { name: 'Hip Thrust', muscleGroup: 'legs' },
+  // Core & Full Body
+  { name: 'Plank', muscleGroup: 'core' },
+  { name: 'Hanging Leg Raises', muscleGroup: 'core' },
+  { name: 'Cable Woodchoppers', muscleGroup: 'core' },
+  { name: 'Deadlift', muscleGroup: 'full_body' },
+  { name: 'Kettlebell Swings', muscleGroup: 'full_body' },
+  { name: "Farmer's Carry", muscleGroup: 'full_body' },
+];
+
+const PRESET_MUSCLE_MAP = new Map<string, MuscleGroup>(
+  EXERCISE_PRESETS.map((p) => [p.name.toLowerCase(), p.muscleGroup])
+);
+
 /** Normalizes any StrengthExercise (legacy straight sets or per-set details) into individual sets */
 export function getExerciseSets(ex: StrengthExercise): StrengthSetDetail[] {
   if (ex.setDetails && ex.setDetails.length > 0) {
@@ -139,6 +180,11 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
 
   return (
     <div className="space-y-3">
+      <datalist id="velolab-exercise-presets">
+        {EXERCISE_PRESETS.map((p) => (
+          <option key={p.name} value={p.name} />
+        ))}
+      </datalist>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
           Exercises ({exercises.length})
@@ -179,9 +225,17 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
+                    list="velolab-exercise-presets"
                     placeholder="Exercise (e.g. Lat Pulldown, Goblet Squat)"
                     value={ex.name}
-                    onChange={(e) => updateExercise(exIdx, { name: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const matchedGroup = PRESET_MUSCLE_MAP.get(val.trim().toLowerCase());
+                      updateExercise(exIdx, {
+                        name: val,
+                        ...(matchedGroup ? { muscleGroup: matchedGroup } : {}),
+                      });
+                    }}
                     className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                   />
                   <select
