@@ -1,0 +1,686 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import Fastify, { type FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import multipart from '@fastify/multipart';
+import type {
+  ProfileSnapshot,
+  WorkoutStreams,
+  WorkoutSummary,
+  WorkoutType,
+} from '@velolab/shared';
+import {
+  computeSegmentAnalytics,
+  computeWorkoutAnalytics,
+} from './analytics/metrics.js';
+import { mergeMmpCurves } from './analytics/mmp.js';
+import {
+  computePeriodComparison,
+  computePeriodSummary,
+  computePersonalRecords,
+  computePmcSeries,
+} from './analytics/pmc.js';
+import {
+  VeloDatabase,
+  type CreateProfileInput,
+  type UpdateJournalInput,
+} from './db/database.js';
+import { seedDemoSeason } from './demo/generator.js';
+import { buildWorkoutFromParsedFit, parseFitBuffer } from './fit/parser.js';
+
+export interface ServerOptions {
+  dbPath?: string;
+  rawFitsDir?: string | null;
+  logger?: boolean;
+}
+
+export interface WeeklyTrendPoint {
+  weekStart: string;
+  rideCount: number;
+  tss: number;
+  durationSec: number;
+  distanceM: number;
+  elevationGainM: number;
+  avgEf: number | null;
+  avgDecoupling: number | null;
+  zoneSeconds: number[];
+}
+
+export interface EftpSuggestion {
+  workoutId: number;
+  workoutTitle: string;
+  achievedAt: string;
+  eftpWatts: number;
+  currentFtpWatts: number;
+  deltaWatts: number;
+}
+
+function isoWeekMonday(isoDate: string): string {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  const day = d.getUTCDay();
+  const diff = day === 0 ? -6 : 1 - day;
+  d.setUTCDate(d.getUTCDate() + diff);
+  return d.toISOString().slice(0, 10);
+}
+
+function buildWeeklyTrend(workouts: WorkoutSummary[]): WeeklyTrendPoint[] {
+  const byWeek = new Map<
+    string,
+    {
+      rideCount: number;
+      tss: number;
+      durationSec: number;
+      distanceM: number;
+      elevationGainM: number;
+      efSum: number;
+      efCnt: number;
+      decSum: number;
+      decCnt: number;
+      zoneSeconds: number[];
+    }
+  >();
+
+  for (const w of workouts) {
+    if (w.isCroppedSubset) continue;
+    const wk = isoWeekMonday(w.startedAt.slice(0, 10));
+    let bucket = byWeek.get(wk);
+    if (!bucket) {
+      bucket = {
+        rideCount: 0,
+        tss: 0,
+        durationSec: 0,
+        distanceM: 0,
+        elevationGainM: 0,
+        efSum: 0,
+        efCnt: 0,
+        decSum: 0,
+        decCnt: 0,
+        zoneSeconds: [0, 0, 0, 0, 0, 0, 0],
+      };
+      byWeek.set(wk, bucket);
+    }
+    bucket.rideCount++;
+    bucket.tss += w.tss ?? 0;
+    bucket.durationSec += w.durationSec;
+    bucket.distanceM += w.distanceM;
+    bucket.elevationGainM += w.elevationGainM;
+    if (w.efficiencyFactor !== null) {
+      bucket.efSum += w.efficiencyFactor;
+      bucket.efCnt++;
+    }
+    if (w.aerobicDecouplingPct !== null) {
+      bucket.decSum += w.aerobicDecouplingPct;
+      bucket.decCnt++;
+    }
+    for (const z of w.powerZones) {
+      if (z.zone >= 1 && z.zone <= 7) {
+        bucket.zoneSeconds[z.zone - 1] += z.seconds;
+      }
+    }
+  }
+
+  return Array.from(byWeek.entries())
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([weekStart, b]) => ({
+      weekStart,
+      rideCount: b.rideCount,
+      tss: Math.round(b.tss * 10) / 10,
+      durationSec: Math.round(b.durationSec),
+      distanceM: Math.round(b.distanceM),
+      elevationGainM: Math.round(b.elevationGainM),
+      avgEf: b.efCnt > 0 ? Math.round((b.efSum / b.efCnt) * 1000) / 1000 : null,
+      avgDecoupling: b.decCnt > 0 ? Math.round((b.decSum / b.decCnt) * 100) / 100 : null,
+      zoneSeconds: b.zoneSeconds,
+    }));
+}
+
+function findEftpSuggestions(
+  workouts: WorkoutSummary[],
+  currentProfile: ProfileSnapshot
+): EftpSuggestion[] {
+  const suggestions: EftpSuggestion[] = [];
+  for (const w of workouts) {
+    if (w.isCroppedSubset || w.eftpWatts === null) continue;
+    const delta = Math.round(w.eftpWatts - currentProfile.ftpWatts);
+    if (delta >= 3) {
+      suggestions.push({
+        workoutId: w.id,
+        workoutTitle: w.title,
+        achievedAt: w.startedAt,
+        eftpWatts: w.eftpWatts,
+        currentFtpWatts: currentProfile.ftpWatts,
+        deltaWatts: delta,
+      });
+    }
+  }
+  return suggestions.sort((a, b) => b.eftpWatts - a.eftpWatts).slice(0, 5);
+}
+
+function downsampleStreams(streams: WorkoutStreams, maxPoints: number): WorkoutStreams {
+  const n = streams.elapsedSec.length;
+  if (n <= maxPoints || maxPoints < 10) return streams;
+
+  const stride = (n - 1) / (maxPoints - 1);
+  const pick = <T>(arr: T[]): T[] => {
+    const out: T[] = new Array(maxPoints);
+    for (let i = 0; i < maxPoints; i++) {
+      out[i] = arr[Math.min(n - 1, Math.round(i * stride))];
+    }
+    return out;
+  };
+
+  return {
+    elapsedSec: pick(streams.elapsedSec),
+    power: pick(streams.power),
+    power2: pick(streams.power2),
+    hr: pick(streams.hr),
+    cadence: pick(streams.cadence),
+    speedMps: pick(streams.speedMps),
+    altitudeM: pick(streams.altitudeM),
+    gradePct: pick(streams.gradePct),
+    distanceM: pick(streams.distanceM),
+    lat: pick(streams.lat),
+    lng: pick(streams.lng),
+    draftPct: pick(streams.draftPct),
+    lrBalance: pick(streams.lrBalance),
+    coreTempC: pick(streams.coreTempC),
+  };
+}
+
+function extractSimplifiedPolyline(
+  streams: WorkoutStreams,
+  maxCoords = 120
+): [number, number][] {
+  const coords: [number, number][] = [];
+  for (let i = 0; i < streams.lat.length; i++) {
+    const lat = streams.lat[i];
+    const lng = streams.lng[i];
+    if (lat !== null && lng !== null && Number.isFinite(lat) && Number.isFinite(lng)) {
+      coords.push([lng, lat]);
+    }
+  }
+  if (coords.length <= maxCoords) return coords;
+  const step = (coords.length - 1) / (maxCoords - 1);
+  const sampled: [number, number][] = [];
+  for (let i = 0; i < maxCoords; i++) {
+    sampled.push(coords[Math.min(coords.length - 1, Math.round(i * step))]);
+  }
+  return sampled;
+}
+
+function recalculateAllWorkouts(db: VeloDatabase): number {
+  const all = db.listWorkouts({ includeCropped: true });
+  let updated = 0;
+  for (const w of all) {
+    const streams = db.getWorkoutStreams(w.id);
+    if (!streams) continue;
+    const profile = db.getProfileForDate(w.startedAt);
+    const analytics = computeWorkoutAnalytics(streams, profile);
+    db.updateWorkoutAnalytics(w.id, {
+      ...w,
+      avgPower: analytics.avgPower,
+      maxPower: analytics.maxPower,
+      normalizedPower: analytics.normalizedPower,
+      intensityFactor: analytics.intensityFactor,
+      tss: analytics.tss,
+      tssSource: analytics.tssSource,
+      variabilityIndex: analytics.variabilityIndex,
+      workKj: analytics.workKj,
+      wPerKg: analytics.wPerKg,
+      eftpWatts: analytics.eftpWatts,
+      avgHr: analytics.avgHr,
+      maxHr: analytics.maxHr,
+      efficiencyFactor: analytics.efficiencyFactor,
+      aerobicDecouplingPct: analytics.aerobicDecouplingPct,
+      draftStats: analytics.draftStats,
+      firstHalf: analytics.firstHalf,
+      secondHalf: analytics.secondHalf,
+      ftpUsed: profile.ftpWatts,
+      weightUsedKg: profile.weightKg,
+      lthrUsed: profile.lthr,
+      mmp: analytics.mmp,
+      powerZones: analytics.powerZones,
+      hrZones: analytics.hrZones,
+    });
+    updated++;
+  }
+  return updated;
+}
+
+export async function buildServer(
+  options: ServerOptions = {}
+): Promise<{ app: FastifyInstance; db: VeloDatabase }> {
+  const dbPath = options.dbPath ?? resolve(process.cwd(), 'data/velolab.db');
+  const rawFitsDir =
+    options.rawFitsDir === undefined
+      ? resolve(process.cwd(), 'data/raw_fits')
+      : options.rawFitsDir;
+
+  if (rawFitsDir) {
+    mkdirSync(rawFitsDir, { recursive: true });
+  }
+
+  const db = new VeloDatabase(dbPath);
+  const app = Fastify({ logger: options.logger ?? false });
+
+  await app.register(cors, { origin: true });
+  await app.register(multipart, {
+    limits: {
+      fileSize: 50 * 1024 * 1024, // 50 MB per FIT file
+      files: 50,
+    },
+  });
+
+  app.addHook('onClose', async () => {
+    db.close();
+  });
+
+  // ── Health ────────────────────────────────────────────────────────────────
+  app.get('/api/health', async () => {
+    const counts = db.countWorkouts();
+    return {
+      ok: true,
+      counts,
+      hasDemo: counts.demo > 0,
+    };
+  });
+
+  // ── Demo Season ───────────────────────────────────────────────────────────
+  app.post('/api/demo/seed', async () => {
+    const seeded = seedDemoSeason(db);
+    return {
+      seeded: seeded.length,
+      counts: db.countWorkouts(),
+    };
+  });
+
+  app.delete('/api/demo', async () => {
+    const deleted = db.deleteDemoWorkouts();
+    return {
+      deleted,
+      counts: db.countWorkouts(),
+    };
+  });
+
+  // ── Bulk & Single FIT Import ──────────────────────────────────────────────
+  app.post('/api/import', async (request, reply) => {
+    const results: Array<{
+      filename: string;
+      status: 'imported' | 'duplicate' | 'error';
+      workout?: WorkoutSummary;
+      isCroppedSubset?: boolean;
+      parentWorkoutId?: number | null;
+      detectedDeveloperFields?: string[];
+      error?: string;
+    }> = [];
+
+    const parts = request.files();
+    for await (const part of parts) {
+      const filename = part.filename || 'upload.fit';
+      try {
+        const buffer = await part.toBuffer();
+        const parsed = parseFitBuffer(buffer, filename);
+
+        const existing = db.findWorkoutByHash(parsed.fileHash);
+        if (existing) {
+          results.push({
+            filename,
+            status: 'duplicate',
+            workout: existing,
+          });
+          continue;
+        }
+
+        // Detect Biketerra cropped/zoomed subset of an existing longer ride
+        let isCroppedSubset = false;
+        let parentWorkoutId: number | null = null;
+        const overlaps = db.findOverlappingWorkouts(parsed.startedAt, parsed.endedAt);
+        const parsedDurSec = Math.max(
+          1,
+          (new Date(parsed.endedAt).getTime() - new Date(parsed.startedAt).getTime()) / 1000
+        );
+        for (const other of overlaps) {
+          if (
+            !other.isCroppedSubset &&
+            other.startedAt <= parsed.startedAt &&
+            other.endedAt >= parsed.endedAt &&
+            other.durationSec > parsedDurSec * 1.15
+          ) {
+            isCroppedSubset = true;
+            parentWorkoutId = other.id;
+            break;
+          }
+        }
+
+        const profile = db.getProfileForDate(parsed.startedAt);
+        const workoutInput = buildWorkoutFromParsedFit(parsed, profile, {
+          sourceFilename: filename,
+          isCroppedSubset,
+          parentWorkoutId,
+        });
+
+        const saved = db.insertWorkout(workoutInput, parsed.streams, parsed.laps);
+
+        if (rawFitsDir) {
+          writeFileSync(join(rawFitsDir, `${parsed.fileHash}.fit`), buffer);
+        }
+
+        results.push({
+          filename,
+          status: 'imported',
+          workout: saved,
+          isCroppedSubset,
+          parentWorkoutId,
+          detectedDeveloperFields: parsed.detectedDeveloperFields,
+        });
+      } catch (err) {
+        results.push({
+          filename,
+          status: 'error',
+          error: err instanceof Error ? err.message : 'Failed to parse FIT file',
+        });
+      }
+    }
+
+    if (results.length === 0) {
+      return reply.code(400).send({ error: 'No .fit files were uploaded.' });
+    }
+
+    return {
+      importedCount: results.filter((r) => r.status === 'imported').length,
+      duplicateCount: results.filter((r) => r.status === 'duplicate').length,
+      errorCount: results.filter((r) => r.status === 'error').length,
+      results,
+    };
+  });
+
+  // ── Workouts CRUD & Telemetry ─────────────────────────────────────────────
+  app.get<{
+    Querystring: {
+      startDate?: string;
+      endDate?: string;
+      workoutType?: WorkoutType;
+      search?: string;
+      includeCropped?: string;
+    };
+  }>('/api/workouts', async (request) => {
+    const { startDate, endDate, workoutType, search, includeCropped } = request.query;
+    const workouts = db.listWorkouts({
+      startDate,
+      endDate,
+      workoutType,
+      search,
+      includeCropped: includeCropped === 'true',
+    });
+    const allWorkouts = db.listWorkouts();
+    const { byWorkoutId } = computePersonalRecords(allWorkouts);
+    return {
+      workouts,
+      prsByWorkoutId: byWorkoutId,
+    };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/workouts/:id', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id)) {
+      return reply.code(400).send({ error: 'Invalid workout ID' });
+    }
+    const workout = db.getWorkoutById(id);
+    if (!workout) {
+      return reply.code(404).send({ error: 'Workout not found' });
+    }
+    const laps = db.getWorkoutLaps(id);
+    const allWorkouts = db.listWorkouts();
+    const { byWorkoutId } = computePersonalRecords(allWorkouts);
+    const allTimeMmp = mergeMmpCurves(allWorkouts.map((w) => w.mmp));
+
+    return {
+      workout,
+      laps,
+      prs: byWorkoutId[id] ?? [],
+      allTimeMmp,
+    };
+  });
+
+  app.get<{
+    Params: { id: string };
+    Querystring: { maxPoints?: string };
+  }>('/api/workouts/:id/streams', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id)) {
+      return reply.code(400).send({ error: 'Invalid workout ID' });
+    }
+    const streams = db.getWorkoutStreams(id);
+    if (!streams) {
+      return reply.code(404).send({ error: 'Streams not found' });
+    }
+    const maxPoints = request.query.maxPoints ? Number(request.query.maxPoints) : 0;
+    const out = maxPoints > 0 ? downsampleStreams(streams, maxPoints) : streams;
+    return {
+      pointCount: out.elapsedSec.length,
+      originalPointCount: streams.elapsedSec.length,
+      streams: out,
+    };
+  });
+
+  app.get<{
+    Params: { id: string };
+    Querystring: { startSec: string; endSec: string };
+  }>('/api/workouts/:id/segment', async (request, reply) => {
+    const id = Number(request.params.id);
+    const startSec = Number(request.query.startSec);
+    const endSec = Number(request.query.endSec);
+    if (!Number.isInteger(id) || !Number.isFinite(startSec) || !Number.isFinite(endSec)) {
+      return reply.code(400).send({ error: 'Invalid workout ID or segment range' });
+    }
+    const workout = db.getWorkoutById(id);
+    const streams = db.getWorkoutStreams(id);
+    if (!workout || !streams) {
+      return reply.code(404).send({ error: 'Workout not found' });
+    }
+    const profile = db.getProfileForDate(workout.startedAt);
+    const segment = computeSegmentAnalytics(
+      streams,
+      Math.min(startSec, endSec),
+      Math.max(startSec, endSec),
+      profile
+    );
+    return { segment };
+  });
+
+  app.patch<{
+    Params: { id: string };
+    Body: UpdateJournalInput;
+  }>('/api/workouts/:id', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id)) {
+      return reply.code(400).send({ error: 'Invalid workout ID' });
+    }
+    const body = request.body ?? {};
+    if (body.rpe !== undefined && body.rpe !== null && (body.rpe < 1 || body.rpe > 10)) {
+      return reply.code(400).send({ error: 'RPE must be between 1 and 10' });
+    }
+    const updated = db.updateWorkoutJournal(id, body);
+    if (!updated) {
+      return reply.code(404).send({ error: 'Workout not found' });
+    }
+    return { workout: updated };
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/workouts/:id', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id)) {
+      return reply.code(400).send({ error: 'Invalid workout ID' });
+    }
+    const deleted = db.deleteWorkout(id);
+    if (!deleted) {
+      return reply.code(404).send({ error: 'Workout not found' });
+    }
+    return { deleted: true };
+  });
+
+  // ── Analytics Overview, PMC, Comparisons & World Map ──────────────────────
+  app.get<{
+    Querystring: {
+      startDate?: string;
+      endDate?: string;
+      compareStartDate?: string;
+      compareEndDate?: string;
+    };
+  }>('/api/analytics/overview', async (request) => {
+    const allWorkouts = db.listWorkouts();
+    const today = new Date().toISOString().slice(0, 10);
+    const defaultStart =
+      allWorkouts.length > 0
+        ? allWorkouts[allWorkouts.length - 1].startedAt.slice(0, 10)
+        : today;
+
+    const startDate = request.query.startDate || defaultStart;
+    const endDate = request.query.endDate || today;
+
+    const period = computePeriodSummary(allWorkouts, startDate, endDate);
+    const comparisonPeriod =
+      request.query.compareStartDate && request.query.compareEndDate
+        ? computePeriodSummary(
+            allWorkouts,
+            request.query.compareStartDate,
+            request.query.compareEndDate
+          )
+        : null;
+
+    const pmc = computePmcSeries(allWorkouts, startDate, endDate);
+    const allTimeMmp = mergeMmpCurves(allWorkouts.map((w) => w.mmp));
+    const { records: personalRecords, byWorkoutId: prsByWorkoutId } =
+      computePersonalRecords(allWorkouts);
+
+    const periodWorkouts = allWorkouts.filter((w) => {
+      const d = w.startedAt.slice(0, 10);
+      return d >= startDate && d <= endDate;
+    });
+    const weeklyTrend = buildWeeklyTrend(periodWorkouts);
+    const currentProfile = db.getProfileForDate(today);
+    const eftpSuggestions = findEftpSuggestions(allWorkouts, currentProfile);
+
+    return {
+      period,
+      comparisonPeriod,
+      pmc,
+      allTimeMmp,
+      personalRecords,
+      prsByWorkoutId,
+      weeklyTrend,
+      eftpSuggestions,
+      currentProfile,
+    };
+  });
+
+  app.get<{
+    Querystring: { aStart: string; aEnd: string; bStart: string; bEnd: string };
+  }>('/api/analytics/compare', async (request, reply) => {
+    const { aStart, aEnd, bStart, bEnd } = request.query;
+    if (!aStart || !aEnd || !bStart || !bEnd) {
+      return reply.code(400).send({ error: 'aStart, aEnd, bStart, bEnd are required' });
+    }
+    const allWorkouts = db.listWorkouts();
+    const comparison = computePeriodComparison(
+      allWorkouts,
+      { startDate: aStart, endDate: aEnd },
+      { startDate: bStart, endDate: bEnd }
+    );
+    return { comparison };
+  });
+
+  app.get<{
+    Querystring: { startDate?: string; endDate?: string };
+  }>('/api/analytics/map', async (request) => {
+    const gpsWorkouts = db.listWorkouts({
+      startDate: request.query.startDate,
+      endDate: request.query.endDate,
+      hasGpsOnly: true,
+    });
+
+    const routes = gpsWorkouts.map((w) => {
+      const streams = db.getWorkoutStreams(w.id);
+      const coordinates = streams ? extractSimplifiedPolyline(streams, 100) : [];
+      return {
+        workoutId: w.id,
+        title: w.title,
+        routeName: w.routeName,
+        startedAt: w.startedAt,
+        workoutType: w.workoutType,
+        distanceM: w.distanceM,
+        elevationGainM: w.elevationGainM,
+        durationSec: w.durationSec,
+        normalizedPower: w.normalizedPower,
+        tss: w.tss,
+        startLat: w.startLat,
+        startLng: w.startLng,
+        bounds: w.bounds,
+        coordinates,
+      };
+    });
+
+    return { routes };
+  });
+
+  // ── Profile Snapshots & Recalculation ─────────────────────────────────────
+  app.get('/api/profile', async () => {
+    const snapshots = db.listProfileSnapshots();
+    const today = new Date().toISOString().slice(0, 10);
+    const current = db.getProfileForDate(today);
+    const eftpSuggestions = findEftpSuggestions(db.listWorkouts(), current);
+    return { snapshots, current, eftpSuggestions };
+  });
+
+  app.post<{
+    Body: CreateProfileInput & { recalculate?: boolean };
+  }>('/api/profile', async (request, reply) => {
+    const body = request.body;
+    if (!body?.effectiveDate || !body.ftpWatts || !body.weightKg) {
+      return reply
+        .code(400)
+        .send({ error: 'effectiveDate, ftpWatts, and weightKg are required' });
+    }
+    const snapshot = db.createProfileSnapshot({
+      effectiveDate: body.effectiveDate,
+      ftpWatts: Number(body.ftpWatts),
+      weightKg: Number(body.weightKg),
+      maxHr: Number(body.maxHr || 188),
+      restingHr: Number(body.restingHr || 54),
+      lthr: Number(body.lthr || 170),
+      powerZones: body.powerZones,
+      hrZones: body.hrZones,
+      notes: body.notes ?? null,
+    });
+
+    let recalculatedCount = 0;
+    if (body.recalculate) {
+      recalculatedCount = recalculateAllWorkouts(db);
+    }
+
+    return { snapshot, recalculatedCount };
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/profile/:id', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id)) {
+      return reply.code(400).send({ error: 'Invalid profile snapshot ID' });
+    }
+    try {
+      const deleted = db.deleteProfileSnapshot(id);
+      if (!deleted) return reply.code(404).send({ error: 'Profile snapshot not found' });
+      return { deleted: true };
+    } catch (err) {
+      return reply
+        .code(400)
+        .send({ error: err instanceof Error ? err.message : 'Cannot delete profile snapshot' });
+    }
+  });
+
+  app.post('/api/profile/recalculate', async () => {
+    const recalculatedCount = recalculateAllWorkouts(db);
+    return { recalculatedCount };
+  });
+
+  return { app, db };
+}
