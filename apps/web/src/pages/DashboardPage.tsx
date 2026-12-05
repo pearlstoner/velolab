@@ -459,6 +459,147 @@ export const DashboardPage: React.FC = () => {
     };
   }, [overview?.weeklyTrend, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
 
+  // VO2 Max Trend Over Time (per-ride 5m power estimate + 42-day rolling peak + age-group reference bands)
+  const vo2TrendPoints = useMemo(() => {
+    const sorted = [...workouts]
+      .filter((w) => !w.isCroppedSubset)
+      .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+
+    const pts: Array<{
+      date: string;
+      ts: number;
+      title: string;
+      best5mW: number;
+      rideVo2: number;
+      rollingPeakVo2: number;
+    }> = [];
+
+    for (const w of sorted) {
+      const p5 = w.mmp.find((m) => m.durationSec === 300)?.watts ?? null;
+      if (p5 == null || p5 <= 0 || w.weightUsedKg <= 0) continue;
+      const est = estimateVo2Max({ best5mWatts: p5, weightKg: w.weightUsedKg });
+      if (!est) continue;
+      const ts = new Date(w.startedAt).getTime();
+      const windowStart = ts - 42 * 86400 * 1000;
+      let rollingPeak = est.value;
+      for (const prev of pts) {
+        if (prev.ts >= windowStart && prev.rideVo2 > rollingPeak) {
+          rollingPeak = prev.rideVo2;
+        }
+      }
+      pts.push({
+        date: w.startedAt.slice(0, 10),
+        ts,
+        title: w.title,
+        best5mW: Math.round(p5),
+        rideVo2: est.value,
+        rollingPeakVo2: rollingPeak,
+      });
+    }
+    return pts;
+  }, [workouts]);
+
+  const vo2TrendOption = useMemo<EChartsOption>(() => {
+    const profileSnap = overview?.currentProfile;
+    const age = ageFromBirthYear(profileSnap?.birthYear);
+    const refRating = evaluateVo2Max(35, age, profileSnap?.sex);
+    const markLines = refRating
+      ? [
+          {
+            yAxis: refRating.thresholds[1],
+            name: `Good (${refRating.thresholds[1]})`,
+            lineStyle: { color: '#3b82f6', type: 'dotted' as const, width: 1.2 },
+            label: { formatter: `Good (${refRating.thresholds[1]})`, color: '#3b82f6', fontSize: 10 },
+          },
+          {
+            yAxis: refRating.thresholds[2],
+            name: `Excellent (${refRating.thresholds[2]})`,
+            lineStyle: { color: '#10b981', type: 'dashed' as const, width: 1.2 },
+            label: { formatter: `Excellent (${refRating.thresholds[2]})`, color: '#10b981', fontSize: 10 },
+          },
+          {
+            yAxis: refRating.thresholds[3],
+            name: `Superior (${refRating.thresholds[3]})`,
+            lineStyle: { color: '#a855f7', type: 'dashed' as const, width: 1.2 },
+            label: { formatter: `Superior (${refRating.thresholds[3]})`, color: '#a855f7', fontSize: 10 },
+          },
+        ]
+      : [];
+
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: tooltipBg,
+        borderColor: tooltipBorder,
+        textStyle: { color: tooltipText, fontSize: 12 },
+        formatter: (params: unknown) => {
+          const arr = Array.isArray(params) ? params : [params];
+          const idx = (arr[0] as { dataIndex?: number } | undefined)?.dataIndex ?? 0;
+          const pt = vo2TrendPoints[idx];
+          if (!pt) return '';
+          return [
+            `<div style="font-weight:700;margin-bottom:2px;">${pt.title}</div>`,
+            `<div style="font-size:11px;opacity:0.75;margin-bottom:4px;">${pt.date} · Best 5m: ${pt.best5mW} W</div>`,
+            `<div style="color:#a855f7;">42-Day Peak VO2 Max: <strong>${pt.rollingPeakVo2.toFixed(1)}</strong> mL/kg/min</div>`,
+            `<div style="color:#38bdf8;">This Ride VO2 Max: <strong>${pt.rideVo2.toFixed(1)}</strong> mL/kg/min</div>`,
+          ].join('');
+        },
+      },
+      legend: { top: 0, textStyle: { color: textColor, fontSize: 11 } },
+      grid: { left: 48, right: 86, top: 38, bottom: 30 },
+      xAxis: {
+        type: 'category',
+        data: vo2TrendPoints.map((p) => p.date),
+        axisLine: { lineStyle: { color: splitLineColor } },
+        axisLabel: { color: textColor, fontSize: 11 },
+      },
+      yAxis: {
+        type: 'value',
+        name: 'mL/kg/min',
+        scale: true,
+        nameTextStyle: { color: textColor, fontSize: 10 },
+        splitLine: { lineStyle: { color: splitLineColor } },
+        axisLabel: { color: textColor, fontSize: 11 },
+      },
+      series: [
+        {
+          name: '42-Day Peak VO2 Max',
+          type: 'line',
+          smooth: 0.25,
+          symbolSize: 6,
+          itemStyle: { color: '#a855f7' },
+          lineStyle: { width: 2.5, color: '#a855f7' },
+          areaStyle: { color: 'rgba(168, 85, 247, 0.12)' },
+          data: vo2TrendPoints.map((p) => p.rollingPeakVo2),
+          markLine:
+            markLines.length > 0
+              ? {
+                  symbol: ['none', 'none'],
+                  silent: true,
+                  data: markLines,
+                }
+              : undefined,
+        },
+        {
+          name: 'Per-Ride Est. VO2 Max',
+          type: 'scatter',
+          symbolSize: 8,
+          itemStyle: { color: '#38bdf8', opacity: 0.85 },
+          data: vo2TrendPoints.map((p) => p.rideVo2),
+        },
+      ],
+    };
+  }, [
+    vo2TrendPoints,
+    overview,
+    textColor,
+    splitLineColor,
+    tooltipBg,
+    tooltipBorder,
+    tooltipText,
+  ]);
+
   if (loading && !overview) {
     return (
       <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
@@ -900,6 +1041,35 @@ export const DashboardPage: React.FC = () => {
         </div>
         <EChart option={weeklyOption} className="h-[280px] w-full" />
       </section>
+
+      {/* VO2 Max Trend Over Time */}
+      {vo2TrendPoints.length > 0 && (
+        <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Estimated VO2 Max Trend Over Time
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                42-day rolling peak aerobic ceiling (purple) vs. per-ride 5-min power estimates (blue)
+                {vo2Rating ? ` · Reference lines for ${vo2Rating.ageGroupLabel}` : ''}
+              </p>
+            </div>
+            {vo2Rating && vo2Est && (
+              <span
+                className="rounded-full px-2.5 py-0.5 text-xs font-bold"
+                style={{
+                  backgroundColor: `${vo2Rating.color}22`,
+                  color: vo2Rating.color,
+                }}
+              >
+                Current: {vo2Est.value.toFixed(1)} mL/kg/min ({vo2Rating.tierLabel})
+              </span>
+            )}
+          </div>
+          <EChart option={vo2TrendOption} className="h-[260px] w-full" />
+        </section>
+      )}
 
       {/* Searchable / Filterable Workout Feed */}
       <section className="rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
