@@ -1,0 +1,962 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Activity,
+  AlertTriangle,
+  Award,
+  CheckCircle2,
+  Heart,
+  History,
+  Loader2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Trash2,
+  User,
+  Zap,
+} from 'lucide-react';
+import {
+  DEFAULT_HR_ZONES,
+  DEFAULT_POWER_ZONES,
+  ageFromBirthYear,
+  convertWeight,
+  evaluateFullPowerProfile,
+  formatWatts,
+  formatWeight,
+  getAgeBracket,
+  lbToKg,
+  weightUnit,
+  type MmpPoint,
+  type ProfileSnapshot,
+  type RiderSex,
+  type ZoneDefinition,
+} from '@velolab/shared';
+import { api, type ProfileResponse } from '../api';
+import { useApp } from '../context/AppContext';
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function formatShortDate(iso: string): string {
+  const d = new Date(iso.length === 10 ? `${iso}T12:00:00Z` : iso);
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export const ProfilePage: React.FC = () => {
+  const { units, dataVersion, refreshData } = useApp();
+
+  const [data, setData] = useState<ProfileResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // Editor form state
+  const [effectiveDate, setEffectiveDate] = useState('2020-01-01');
+  const [ftpWatts, setFtpWatts] = useState('250');
+  const [weightInput, setWeightInput] = useState('75');
+  const [maxHr, setMaxHr] = useState('188');
+  const [restingHr, setRestingHr] = useState('54');
+  const [lthr, setLthr] = useState('170');
+  const [birthYear, setBirthYear] = useState('');
+  const [sex, setSex] = useState<RiderSex | ''>('');
+  const [notes, setNotes] = useState('');
+  const [powerZones, setPowerZones] = useState<ZoneDefinition[]>(DEFAULT_POWER_ZONES);
+  const [hrZones, setHrZones] = useState<ZoneDefinition[]>(DEFAULT_HR_ZONES);
+  const [recalcOnSave, setRecalcOnSave] = useState(true);
+
+  const loadSnapshotIntoForm = (snap: ProfileSnapshot, currentUnits = units) => {
+    setEffectiveDate(snap.effectiveDate);
+    setFtpWatts(String(Math.round(snap.ftpWatts)));
+    setWeightInput(convertWeight(snap.weightKg, currentUnits).toFixed(1));
+    setMaxHr(String(Math.round(snap.maxHr)));
+    setRestingHr(String(Math.round(snap.restingHr)));
+    setLthr(String(Math.round(snap.lthr)));
+    setBirthYear(snap.birthYear != null ? String(snap.birthYear) : '');
+    setSex(snap.sex ?? '');
+    setNotes(snap.notes ?? '');
+    setPowerZones(snap.powerZones.length > 0 ? snap.powerZones : DEFAULT_POWER_ZONES);
+    setHrZones(snap.hrZones.length > 0 ? snap.hrZones : DEFAULT_HR_ZONES);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    api
+      .getProfile()
+      .then((res) => {
+        if (cancelled) return;
+        setData(res);
+        loadSnapshotIntoForm(res.current, units);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Failed to load profile');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dataVersion]);
+
+  // Keep weight input synced when global Metric/Imperial toggle changes
+  useEffect(() => {
+    if (!data) return;
+    const match = data.snapshots.find((s) => s.effectiveDate === effectiveDate) ?? data.current;
+    setWeightInput(convertWeight(match.weightKg, units).toFixed(1));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [units]);
+
+  const parsedWeightKg = useMemo(() => {
+    const num = Number(weightInput);
+    if (!Number.isFinite(num) || num <= 0) return data?.current.weightKg ?? 75;
+    return units === 'imperial' ? lbToKg(num) : num;
+  }, [weightInput, units, data]);
+
+  const parsedFtp = useMemo(() => {
+    const num = Number(ftpWatts);
+    return Number.isFinite(num) && num > 0 ? num : (data?.current.ftpWatts ?? 250);
+  }, [ftpWatts, data]);
+
+  const parsedLthr = useMemo(() => {
+    const num = Number(lthr);
+    return Number.isFinite(num) && num > 0 ? num : (data?.current.lthr ?? 170);
+  }, [lthr, data]);
+
+  const parsedAge = useMemo(() => {
+    const yr = birthYear.trim() ? Number(birthYear) : null;
+    return ageFromBirthYear(yr);
+  }, [birthYear]);
+
+  const parsedSex: RiderSex | null = sex === '' ? null : sex;
+
+  const powerProfile = useMemo(() => {
+    const mmp: MmpPoint[] = data?.allTimeMmp ?? [];
+    return evaluateFullPowerProfile(mmp, parsedFtp, parsedWeightKg, parsedAge, parsedSex);
+  }, [data, parsedFtp, parsedWeightKg, parsedAge, parsedSex]);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await api.saveProfile({
+        effectiveDate,
+        ftpWatts: Math.round(parsedFtp),
+        weightKg: Math.round(parsedWeightKg * 10) / 10,
+        maxHr: Math.round(Number(maxHr) || 188),
+        restingHr: Math.round(Number(restingHr) || 54),
+        lthr: Math.round(Number(lthr) || 170),
+        birthYear: birthYear.trim() ? Math.round(Number(birthYear)) : null,
+        sex: parsedSex,
+        powerZones,
+        hrZones,
+        notes: notes.trim() || null,
+        recalculate: recalcOnSave,
+      });
+      setStatusMsg(
+        recalcOnSave
+          ? `Saved profile (${res.snapshot.effectiveDate}) and recalculated ${res.recalculatedCount} ride${res.recalculatedCount === 1 ? '' : 's'}.`
+          : `Saved profile snapshot for ${res.snapshot.effectiveDate}.`
+      );
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save profile');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApplyImplied = async (applyHr: boolean) => {
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await api.applyImpliedProfile({ applyHr });
+      setStatusMsg(
+        `Applied Implied eFTP (${Math.round(res.snapshot.ftpWatts)} W${
+          applyHr ? `, Max HR ${res.snapshot.maxHr} / LTHR ${res.snapshot.lthr} bpm` : ''
+        }) and recalculated ${res.recalculatedCount} ride${res.recalculatedCount === 1 ? '' : 's'}!`
+      );
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to apply implied eFTP');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRecalculateAll = async () => {
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await api.recalculateWorkouts();
+      setStatusMsg(
+        `Recalculated ${res.recalculatedCount} ride${res.recalculatedCount === 1 ? '' : 's'} against historical profile snapshots.`
+      );
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to recalculate rides');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteSnapshot = async (snap: ProfileSnapshot) => {
+    if (!window.confirm(`Delete profile snapshot from ${snap.effectiveDate}?`)) return;
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      await api.deleteProfileSnapshot(snap.id);
+      setStatusMsg(`Deleted snapshot ${snap.effectiveDate}.`);
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete snapshot');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleNewSnapshot = () => {
+    setEffectiveDate(todayIso());
+    setNotes('');
+  };
+
+  const updateZonePct = (
+    setter: React.Dispatch<React.SetStateAction<ZoneDefinition[]>>,
+    index: number,
+    field: 'minPct' | 'maxPct',
+    pctInt: string
+  ) => {
+    const val = pctInt.trim() === '' ? null : Number(pctInt) / 100;
+    setter((prev) =>
+      prev.map((z, idx) => {
+        if (idx !== index) return z;
+        if (field === 'minPct') {
+          return { ...z, minPct: val !== null && Number.isFinite(val) ? Math.max(0, val) : 0 };
+        }
+        return {
+          ...z,
+          maxPct: val !== null && Number.isFinite(val) ? Math.max(0, val) : null,
+        };
+      })
+    );
+  };
+
+  if (loading && !data) {
+    return (
+      <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
+        <Loader2 className="h-8 w-8 animate-spin text-orange-500" />
+        <p className="text-sm font-medium">Loading rider profile &amp; benchmarks…</p>
+      </div>
+    );
+  }
+
+  const implied = data?.impliedProfile;
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+            Rider Profile &amp; Physiology
+          </h1>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Calibrate FTP, heart rate thresholds, age-graded Masters benchmarks, and historical snapshots.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleNewSnapshot}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:border-orange-500/50 hover:text-orange-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:text-orange-400"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Dated Snapshot
+          </button>
+          <button
+            type="button"
+            onClick={handleRecalculateAll}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:border-cyan-500/50 hover:text-cyan-600 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:text-cyan-400"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+            Recalculate All Rides
+          </button>
+        </div>
+      </div>
+
+      {/* Alerts */}
+      {error && (
+        <div className="flex items-center gap-2.5 rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs font-medium text-red-700 dark:text-red-300">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          {error}
+        </div>
+      )}
+      {statusMsg && (
+        <div className="flex items-center gap-2.5 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          {statusMsg}
+        </div>
+      )}
+
+      {/* Top Row: Auto-Implied eFTP Card + Masters Age-Graded Power Profile */}
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Implied eFTP & Observed HR */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 lg:col-span-6">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-orange-500/12 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-orange-600 dark:text-orange-400">
+                <Sparkles className="h-3 w-3" />
+                No Formal FTP Test Needed
+              </span>
+              <h2 className="mt-2 text-base font-bold text-slate-900 dark:text-white">
+                Auto-Implied eFTP &amp; Observed HR
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Estimated from your best sustained efforts across{' '}
+                {implied?.ridesAnalyzed ?? 0}{' '}
+                {implied?.usedRealRidesOnly ? 'real' : 'recorded'} ride
+                {implied?.ridesAnalyzed === 1 ? '' : 's'}
+              </p>
+            </div>
+            {implied?.impliedFtpWatts != null && (
+              <div className="text-right">
+                <div className="text-3xl font-extrabold tracking-tight tabular-nums text-orange-500">
+                  {implied.impliedFtpWatts} W
+                </div>
+                {implied.deltaWatts != null && (
+                  <div
+                    className={`text-xs font-bold tabular-nums ${
+                      implied.deltaWatts > 0
+                        ? 'text-emerald-500'
+                        : implied.deltaWatts < 0
+                          ? 'text-amber-500'
+                          : 'text-slate-400'
+                    }`}
+                  >
+                    {implied.deltaWatts > 0 ? '+' : ''}
+                    {implied.deltaWatts} W vs. set {implied.currentFtpWatts} W
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {implied?.impliedFtpWatts != null ? (
+            <>
+              {implied.bestEstimate && (
+                <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="font-semibold text-slate-700 dark:text-slate-200">
+                    Anchor effort: Best {implied.bestEstimate.label} ({implied.bestEstimate.peakWatts}{' '}
+                    W × {Math.round(implied.bestEstimate.factor * 100)}% ={' '}
+                    <span className="text-orange-500">{implied.bestEstimate.impliedFtpWatts} W</span>)
+                  </div>
+                  <div className="mt-0.5 text-slate-500 dark:text-slate-400">
+                    From{' '}
+                    <Link
+                      to={`/workouts/${implied.bestEstimate.workoutId}`}
+                      className="font-semibold text-orange-600 hover:underline dark:text-orange-400"
+                    >
+                      {implied.bestEstimate.workoutTitle}
+                    </Link>{' '}
+                    on {formatShortDate(implied.bestEstimate.achievedAt)}
+                  </div>
+                </div>
+              )}
+
+              {/* Multi-duration breakdown */}
+              {implied.estimates.length > 0 && (
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {implied.estimates.map((est) => {
+                    const isBest = implied.bestEstimate?.durationSec === est.durationSec;
+                    return (
+                      <div
+                        key={est.durationSec}
+                        className={`rounded-xl border p-2.5 text-xs ${
+                          isBest
+                            ? 'border-orange-500/50 bg-orange-500/8'
+                            : 'border-slate-200/70 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-950/40'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          <span>Best {est.label}</span>
+                          <span>×{est.factor.toFixed(2)}</span>
+                        </div>
+                        <div className="mt-1 flex items-baseline justify-between tabular-nums">
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            {est.impliedFtpWatts} W
+                          </span>
+                          <span className="text-[11px] text-slate-500">({est.peakWatts} W)</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Observed HR row */}
+              {(implied.observedMaxHr != null || implied.suggestedLthr != null) && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/20 bg-rose-500/5 px-3.5 py-2.5 text-xs">
+                  <div className="flex items-center gap-2 text-rose-700 dark:text-rose-300">
+                    <Heart className="h-4 w-4 text-rose-500" />
+                    <span>
+                      Observed Max HR:{' '}
+                      <strong className="tabular-nums">
+                        {implied.observedMaxHr != null ? `${implied.observedMaxHr} bpm` : '—'}
+                      </strong>
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span>
+                      Suggested LTHR:{' '}
+                      <strong className="tabular-nums">
+                        {implied.suggestedLthr != null ? `${implied.suggestedLthr} bpm` : '—'}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* One-click Apply buttons */}
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleApplyImplied(false)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-4 py-2 text-xs font-bold text-white shadow-sm shadow-orange-500/25 transition hover:bg-orange-600 disabled:opacity-50"
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  Use Implied eFTP ({implied.impliedFtpWatts} W) &amp; Recalculate
+                </button>
+                {implied.observedMaxHr != null && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleApplyImplied(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:border-rose-500/50 hover:text-rose-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:text-rose-400"
+                  >
+                    <Heart className="h-3.5 w-3.5 text-rose-500" />
+                    Apply eFTP + Observed HR
+                  </button>
+                )}
+              </div>
+              <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                Recalculating updates IF, TSS, power zones, and automatically re-classifies ride types
+                (preserving any rides you manually categorized).
+              </p>
+            </>
+          ) : (
+            <div className="mt-4 rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
+              Import at least one ride (≥ 5 minutes) with power data to compute your automatic implied
+              eFTP and observed heart-rate thresholds.
+            </div>
+          )}
+        </div>
+
+        {/* Masters Age-Graded Power Profile */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 lg:col-span-6">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/12 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
+                  <Award className="h-3 w-3" />
+                  {powerProfile.bracket.label}
+                  {parsedSex ? ` · ${parsedSex.charAt(0).toUpperCase() + parsedSex.slice(1)}` : ''}
+                </span>
+                {powerProfile.overallTier && (
+                  <span
+                    className="rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                    style={{
+                      backgroundColor: `${powerProfile.overallTier.color}22`,
+                      color: powerProfile.overallTier.color,
+                    }}
+                  >
+                    {powerProfile.overallTier.shortLabel}
+                  </span>
+                )}
+              </div>
+              <h2 className="mt-2 text-base font-bold text-slate-900 dark:text-white">
+                Age-Graded Power Profile
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {parsedAge != null
+                  ? `Benchmarked against ${powerProfile.bracket.label} cyclists (age ${parsedAge})`
+                  : 'Set your Birth Year & Sex below for Masters age-graded benchmarks'}
+              </p>
+            </div>
+
+            {powerProfile.ageGradedFtpEquivalentWPerKg != null && parsedAge != null && parsedAge >= 35 && (
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-2 text-right dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Age-Graded Equiv.
+                </div>
+                <div className="text-sm font-extrabold tabular-nums text-cyan-600 dark:text-cyan-400">
+                  {powerProfile.ageGradedFtpEquivalentWPerKg.toFixed(2)} W/kg
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-4 space-y-3">
+            {powerProfile.entries.map((entry) => (
+              <div key={entry.key} className="space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-slate-800 dark:text-slate-100">
+                      {entry.label}
+                    </span>
+                    {entry.tier && (
+                      <span
+                        className="rounded-md px-1.5 py-0.5 text-[10px] font-bold"
+                        style={{
+                          backgroundColor: `${entry.tier.color}22`,
+                          color: entry.tier.color,
+                        }}
+                      >
+                        {entry.tier.shortLabel}
+                        {entry.estimatedPercentile != null ? ` · ~${entry.estimatedPercentile}th pct` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <div className="tabular-nums text-slate-600 dark:text-slate-300">
+                    {entry.wPerKg != null ? (
+                      <>
+                        <strong className="text-slate-900 dark:text-white">
+                          {entry.wPerKg.toFixed(2)} W/kg
+                        </strong>{' '}
+                        <span className="text-slate-400">({formatWatts(entry.watts)})</span>
+                      </>
+                    ) : (
+                      <span className="text-slate-400">No effort yet</span>
+                    )}
+                  </div>
+                </div>
+                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${entry.barPct}%`,
+                      backgroundColor: entry.tier?.color ?? '#64748b',
+                    }}
+                  />
+                </div>
+                {entry.nextTierLabel && entry.nextTierWPerKg != null && (
+                  <div className="flex justify-end text-[10px] text-slate-400">
+                    Next tier ({entry.nextTierLabel}): {entry.nextTierWPerKg.toFixed(2)} W/kg
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Main Profile Snapshot Form + Editable Zones */}
+      <form onSubmit={handleSave} className="space-y-6">
+        <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <User className="h-4 w-4 text-orange-500" />
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Profile Snapshot Settings
+              </h2>
+            </div>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Current W/kg:{' '}
+              <strong className="tabular-nums text-slate-900 dark:text-white">
+                {parsedWeightKg > 0 ? (parsedFtp / parsedWeightKg).toFixed(2) : '—'} W/kg
+              </strong>
+              {parsedAge != null && (
+                <>
+                  {' '}
+                  · <span className="text-cyan-500">{getAgeBracket(parsedAge).label}</span>
+                </>
+              )}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Effective Date
+              </span>
+              <input
+                type="date"
+                required
+                value={effectiveDate}
+                onChange={(e) => setEffectiveDate(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                FTP (Watts)
+              </span>
+              <input
+                type="number"
+                min={50}
+                max={600}
+                required
+                value={ftpWatts}
+                onChange={(e) => setFtpWatts(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Weight ({weightUnit(units)})
+              </span>
+              <input
+                type="number"
+                step="0.1"
+                min={30}
+                max={400}
+                required
+                value={weightInput}
+                onChange={(e) => setWeightInput(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Birth Year (for Masters Grading)
+              </span>
+              <input
+                type="number"
+                min={1920}
+                max={2015}
+                placeholder="e.g. 1958"
+                value={birthYear}
+                onChange={(e) => setBirthYear(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Sex (Benchmarks &amp; hrTSS)
+              </span>
+              <select
+                value={sex}
+                onChange={(e) => setSex(e.target.value as RiderSex | '')}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              >
+                <option value="">Unspecified</option>
+                <option value="male">Male</option>
+                <option value="female">Female</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Max HR (bpm)
+              </span>
+              <input
+                type="number"
+                min={100}
+                max={230}
+                required
+                value={maxHr}
+                onChange={(e) => setMaxHr(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                LTHR (bpm)
+              </span>
+              <input
+                type="number"
+                min={90}
+                max={215}
+                required
+                value={lthr}
+                onChange={(e) => setLthr(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Resting HR (bpm)
+              </span>
+              <input
+                type="number"
+                min={30}
+                max={110}
+                required
+                value={restingHr}
+                onChange={(e) => setRestingHr(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+          </div>
+
+          <div className="mt-4">
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Snapshot Notes
+              </span>
+              <input
+                type="text"
+                placeholder="e.g., Calibrated after winter base block"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+          </div>
+
+          {/* Save bar */}
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-slate-200/80 pt-4 dark:border-slate-800">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={recalcOnSave}
+                onChange={(e) => setRecalcOnSave(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 accent-orange-500"
+              />
+              Recalculate all rides &amp; re-classify workout types on save
+            </label>
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-5 py-2.5 text-xs font-bold text-white shadow-sm shadow-orange-500/25 transition hover:bg-orange-600 disabled:opacity-50"
+            >
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Save Profile Snapshot
+            </button>
+          </div>
+        </section>
+
+        {/* Editable Power & HR Zones */}
+        <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          {/* Coggan 7-Zone Power */}
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Activity className="h-4 w-4 text-orange-500" />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Power Zones (% of {Math.round(parsedFtp)} W FTP)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPowerZones(DEFAULT_POWER_ZONES)}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-orange-500"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reset
+              </button>
+            </div>
+            <div className="space-y-2">
+              {powerZones.map((z, idx) => (
+                <div
+                  key={z.zone}
+                  className="grid grid-cols-12 items-center gap-2 rounded-xl border border-slate-200/60 bg-slate-50/60 px-3 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-950/40"
+                >
+                  <div className="col-span-5 flex items-center gap-2 truncate font-semibold text-slate-800 dark:text-slate-100">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: z.color }}
+                    />
+                    <span>
+                      {z.shortName} · {z.name}
+                    </span>
+                  </div>
+                  <div className="col-span-4 flex items-center gap-1">
+                    <input
+                      type="number"
+                      value={Math.round(z.minPct * 100)}
+                      onChange={(e) => updateZonePct(setPowerZones, idx, 'minPct', e.target.value)}
+                      className="w-14 rounded-lg border border-slate-300 bg-white px-1.5 py-0.5 text-right tabular-nums dark:border-slate-700 dark:bg-slate-900"
+                    />
+                    <span className="text-slate-400">–</span>
+                    {z.maxPct !== null ? (
+                      <input
+                        type="number"
+                        value={Math.round(z.maxPct * 100)}
+                        onChange={(e) => updateZonePct(setPowerZones, idx, 'maxPct', e.target.value)}
+                        className="w-14 rounded-lg border border-slate-300 bg-white px-1.5 py-0.5 text-right tabular-nums dark:border-slate-700 dark:bg-slate-900"
+                      />
+                    ) : (
+                      <span className="w-14 text-center text-slate-400">∞</span>
+                    )}
+                    <span className="text-[10px] text-slate-400">%</span>
+                  </div>
+                  <div className="col-span-3 text-right font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                    {Math.round(z.minPct * parsedFtp)}
+                    {z.maxPct !== null ? `–${Math.round(z.maxPct * parsedFtp)} W` : '+ W'}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Friel 5-Zone HR */}
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Heart className="h-4 w-4 text-rose-500" />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Heart Rate Zones (% of {Math.round(parsedLthr)} bpm LTHR)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHrZones(DEFAULT_HR_ZONES)}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-rose-500"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reset
+              </button>
+            </div>
+            <div className="space-y-2">
+              {hrZones.map((z, idx) => (
+                <div
+                  key={z.zone}
+                  className="grid grid-cols-12 items-center gap-2 rounded-xl border border-slate-200/60 bg-slate-50/60 px-3 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-950/40"
+                >
+                  <div className="col-span-5 flex items-center gap-2 truncate font-semibold text-slate-800 dark:text-slate-100">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: z.color }}
+                    />
+                    <span>
+                      {z.shortName} · {z.name}
+                    </span>
+                  </div>
+                  <div className="col-span-4 flex items-center gap-1">
+                    <input
+                      type="number"
+                      value={Math.round(z.minPct * 100)}
+                      onChange={(e) => updateZonePct(setHrZones, idx, 'minPct', e.target.value)}
+                      className="w-14 rounded-lg border border-slate-300 bg-white px-1.5 py-0.5 text-right tabular-nums dark:border-slate-700 dark:bg-slate-900"
+                    />
+                    <span className="text-slate-400">–</span>
+                    {z.maxPct !== null ? (
+                      <input
+                        type="number"
+                        value={Math.round(z.maxPct * 100)}
+                        onChange={(e) => updateZonePct(setHrZones, idx, 'maxPct', e.target.value)}
+                        className="w-14 rounded-lg border border-slate-300 bg-white px-1.5 py-0.5 text-right tabular-nums dark:border-slate-700 dark:bg-slate-900"
+                      />
+                    ) : (
+                      <span className="w-14 text-center text-slate-400">∞</span>
+                    )}
+                    <span className="text-[10px] text-slate-400">%</span>
+                  </div>
+                  <div className="col-span-3 text-right font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                    {Math.round(z.minPct * parsedLthr)}
+                    {z.maxPct !== null ? `–${Math.round(z.maxPct * parsedLthr)} bpm` : '+ bpm'}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      </form>
+
+      {/* Historical Profile Snapshots */}
+      <section className="rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+        <div className="flex items-center gap-2 border-b border-slate-200/80 px-5 py-4 dark:border-slate-800">
+          <History className="h-4 w-4 text-orange-500" />
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            Historical Profile Snapshots ({data?.snapshots.length ?? 0})
+          </h2>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                <th className="px-5 py-2.5">Effective Date</th>
+                <th className="px-3 py-2.5 text-right">FTP</th>
+                <th className="px-3 py-2.5 text-right">Weight</th>
+                <th className="px-3 py-2.5 text-right">W/kg</th>
+                <th className="px-3 py-2.5 text-right">Max / LTHR / Rest</th>
+                <th className="px-3 py-2.5">Age / Sex</th>
+                <th className="px-3 py-2.5">Notes</th>
+                <th className="px-5 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-slate-800/70">
+              {(data?.snapshots ?? []).map((snap) => {
+                const snapAge = ageFromBirthYear(snap.birthYear);
+                return (
+                  <tr key={snap.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="px-5 py-2.5 font-semibold text-slate-900 dark:text-white">
+                      {snap.effectiveDate}
+                      {snap.id === data?.current.id && (
+                        <span className="ml-2 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                          Active
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-bold text-orange-600 dark:text-orange-400">
+                      {Math.round(snap.ftpWatts)} W
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-slate-700 dark:text-slate-200">
+                      {formatWeight(snap.weightKg, units)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-slate-700 dark:text-slate-200">
+                      {(snap.ftpWatts / snap.weightKg).toFixed(2)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-rose-500">
+                      {snap.maxHr} / {snap.lthr} / {snap.restingHr}
+                    </td>
+                    <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">
+                      {snapAge != null ? `${snapAge}y` : '—'}
+                      {snap.sex ? ` · ${snap.sex}` : ''}
+                    </td>
+                    <td className="max-w-xs truncate px-3 py-2.5 text-slate-500 dark:text-slate-400">
+                      {snap.notes || '—'}
+                    </td>
+                    <td className="px-5 py-2.5 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => loadSnapshotIntoForm(snap)}
+                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-orange-500/50 hover:text-orange-600 dark:border-slate-700 dark:text-slate-200"
+                        >
+                          Edit
+                        </button>
+                        {(data?.snapshots.length ?? 0) > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSnapshot(snap)}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-red-500/10 hover:text-red-500"
+                            title="Delete snapshot"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+};

@@ -21,6 +21,7 @@ import {
 import {
   DEFAULT_POWER_ZONES,
   WORKOUT_TYPES,
+  ageFromBirthYear,
   formatDistance,
   formatDuration,
   formatElevation,
@@ -86,6 +87,7 @@ export const DashboardPage: React.FC = () => {
 
   // Demo actions
   const [demoBusy, setDemoBusy] = useState(false);
+  const [calibratingFtp, setCalibratingFtp] = useState(false);
 
   // Feed filters
   const [search, setSearch] = useState('');
@@ -176,6 +178,18 @@ export const DashboardPage: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Failed to clear demo data');
     } finally {
       setDemoBusy(false);
+    }
+  };
+
+  const handleApplyImpliedFtp = async () => {
+    setCalibratingFtp(true);
+    try {
+      await api.applyImpliedProfile({ applyHr: false });
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to apply implied eFTP');
+    } finally {
+      setCalibratingFtp(false);
     }
   };
 
@@ -519,7 +533,8 @@ export const DashboardPage: React.FC = () => {
 
   const period = overview!.period;
   const profile = overview!.currentProfile;
-  const topEftpSuggestion = overview!.eftpSuggestions[0] ?? null;
+  const riderAge = ageFromBirthYear(profile.birthYear);
+  const impliedProfile = overview!.impliedProfile;
 
   return (
     <div className="space-y-6">
@@ -545,35 +560,75 @@ export const DashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* eFTP Breakthrough Alert */}
-      {topEftpSuggestion && (
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-emerald-500/35 bg-gradient-to-r from-emerald-500/12 via-emerald-500/5 to-orange-500/10 px-5 py-4">
+      {/* Auto-Implied eFTP Calibration / Breakthrough Alert */}
+      {impliedProfile?.shouldSuggestCalibration && impliedProfile.impliedFtpWatts != null && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-4 rounded-2xl border px-5 py-4 ${
+            (impliedProfile.deltaWatts ?? 0) >= 0
+              ? 'border-emerald-500/35 bg-gradient-to-r from-emerald-500/12 via-emerald-500/5 to-orange-500/10'
+              : 'border-amber-500/35 bg-gradient-to-r from-amber-500/12 via-amber-500/5 to-orange-500/10'
+          }`}
+        >
           <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-500">
+            <div
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                (impliedProfile.deltaWatts ?? 0) >= 0
+                  ? 'bg-emerald-500/20 text-emerald-500'
+                  : 'bg-amber-500/20 text-amber-500'
+              }`}
+            >
               <TrendingUp className="h-5 w-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-bold text-slate-900 dark:text-white">
-                  eFTP Breakthrough Detected: {Math.round(topEftpSuggestion.eftpWatts)} W
+                  {(impliedProfile.deltaWatts ?? 0) >= 0
+                    ? `eFTP Breakthrough Detected: ${impliedProfile.impliedFtpWatts} W`
+                    : `Calibrate FTP to Your Real Rides: ${impliedProfile.impliedFtpWatts} W`}
                 </span>
-                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-xs font-bold text-emerald-700 dark:text-emerald-300">
-                  +{Math.round(topEftpSuggestion.deltaWatts)} W vs {topEftpSuggestion.currentFtpWatts} W FTP
-                </span>
+                {impliedProfile.deltaWatts != null && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-xs font-bold tabular-nums ${
+                      impliedProfile.deltaWatts >= 0
+                        ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    {impliedProfile.deltaWatts > 0 ? '+' : ''}
+                    {impliedProfile.deltaWatts} W vs {impliedProfile.currentFtpWatts} W set FTP
+                  </span>
+                )}
               </div>
               <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                Achieved during <strong>{topEftpSuggestion.workoutTitle}</strong> on{' '}
-                {formatShortDate(topEftpSuggestion.achievedAt)}. Consider updating your profile FTP in Settings.
+                {impliedProfile.bestEstimate
+                  ? `Derived from your best ${impliedProfile.bestEstimate.label} (${impliedProfile.bestEstimate.peakWatts} W) during "${impliedProfile.bestEstimate.workoutTitle}" on ${formatShortDate(impliedProfile.bestEstimate.achievedAt)}. `
+                  : ''}
+                Applying updates TSS, zones, and ride classifications automatically.
               </p>
             </div>
           </div>
-          <Link
-            to={`/workouts/${topEftpSuggestion.workoutId}`}
-            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-500"
-          >
-            Inspect Breakthrough Ride
-            <ChevronRight className="h-4 w-4" />
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleApplyImpliedFtp}
+              disabled={calibratingFtp}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-orange-600 disabled:opacity-50"
+            >
+              {calibratingFtp ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Zap className="h-3.5 w-3.5" />
+              )}
+              Use Implied eFTP ({impliedProfile.impliedFtpWatts} W) &amp; Recalculate
+            </button>
+            <Link
+              to="/profile"
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white/80 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-orange-500/50 hover:text-orange-600 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-200"
+            >
+              Profile Settings
+              <ChevronRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
         </div>
       )}
 
@@ -625,6 +680,8 @@ export const DashboardPage: React.FC = () => {
               ctl: period.endCtl,
               atl: period.endAtl,
               tsb: period.endTsb,
+              age: riderAge,
+              sex: profile.sex,
             }}
           />
           <MetricCard
@@ -638,6 +695,8 @@ export const DashboardPage: React.FC = () => {
               ctl: period.endCtl,
               atl: period.endAtl,
               tsb: period.endTsb,
+              age: riderAge,
+              sex: profile.sex,
             }}
           />
           <MetricCard
@@ -655,6 +714,8 @@ export const DashboardPage: React.FC = () => {
               ctl: period.endCtl,
               atl: period.endAtl,
               tsb: period.endTsb,
+              age: riderAge,
+              sex: profile.sex,
             }}
           />
           <MetricCard
@@ -674,6 +735,8 @@ export const DashboardPage: React.FC = () => {
               normalizedPower: period.avgNormalizedPower,
               intensityFactor: period.avgIntensityFactor,
               ftpWatts: profile.ftpWatts,
+              age: riderAge,
+              sex: profile.sex,
             }}
           />
           <MetricCard

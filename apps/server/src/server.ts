@@ -13,6 +13,7 @@ import {
   computeSegmentAnalytics,
   computeWorkoutAnalytics,
 } from './analytics/metrics.js';
+import { computeImpliedProfileMetrics } from './analytics/implied.js';
 import { mergeMmpCurves } from './analytics/mmp.js';
 import {
   computePeriodComparison,
@@ -26,7 +27,7 @@ import {
   type UpdateJournalInput,
 } from './db/database.js';
 import { seedDemoSeason } from './demo/generator.js';
-import { buildWorkoutFromParsedFit, parseFitBuffer } from './fit/parser.js';
+import { buildWorkoutFromParsedFit, inferWorkoutType, parseFitBuffer } from './fit/parser.js';
 
 export interface ServerOptions {
   dbPath?: string;
@@ -216,8 +217,18 @@ function recalculateAllWorkouts(db: VeloDatabase): number {
     if (!streams) continue;
     const profile = db.getProfileForDate(w.startedAt);
     const analytics = computeWorkoutAnalytics(streams, profile);
+    const workoutType = w.workoutTypeManual
+      ? w.workoutType
+      : inferWorkoutType(
+          analytics.intensityFactor,
+          analytics.variabilityIndex,
+          analytics.elevationGainM,
+          analytics.distanceM,
+          analytics.draftStats.avgDraftPct
+        );
     db.updateWorkoutAnalytics(w.id, {
       ...w,
+      workoutType,
       avgPower: analytics.avgPower,
       maxPower: analytics.maxPower,
       normalizedPower: analytics.normalizedPower,
@@ -433,12 +444,14 @@ export async function buildServer(
     const allWorkouts = db.listWorkouts();
     const { byWorkoutId } = computePersonalRecords(allWorkouts);
     const allTimeMmp = mergeMmpCurves(allWorkouts.map((w) => w.mmp));
+    const profile = db.getProfileForDate(workout.startedAt);
 
     return {
       workout,
       laps,
       prs: byWorkoutId[id] ?? [],
       allTimeMmp,
+      profile,
     };
   });
 
@@ -470,6 +483,31 @@ export async function buildServer(
     const id = Number(request.params.id);
     const startSec = Number(request.query.startSec);
     const endSec = Number(request.query.endSec);
+    if (!Number.isInteger(id) || !Number.isFinite(startSec) || !Number.isFinite(endSec)) {
+      return reply.code(400).send({ error: 'Invalid workout ID or segment range' });
+    }
+    const workout = db.getWorkoutById(id);
+    const streams = db.getWorkoutStreams(id);
+    if (!workout || !streams) {
+      return reply.code(404).send({ error: 'Workout not found' });
+    }
+    const profile = db.getProfileForDate(workout.startedAt);
+    const segment = computeSegmentAnalytics(
+      streams,
+      Math.min(startSec, endSec),
+      Math.max(startSec, endSec),
+      profile
+    );
+    return { segment };
+  });
+
+  app.post<{
+    Params: { id: string };
+    Body: { startSec: number; endSec: number };
+  }>('/api/workouts/:id/segment', async (request, reply) => {
+    const id = Number(request.params.id);
+    const startSec = Number(request.body?.startSec);
+    const endSec = Number(request.body?.endSec);
     if (!Number.isInteger(id) || !Number.isFinite(startSec) || !Number.isFinite(endSec)) {
       return reply.code(400).send({ error: 'Invalid workout ID or segment range' });
     }
@@ -560,6 +598,7 @@ export async function buildServer(
     const weeklyTrend = buildWeeklyTrend(periodWorkouts);
     const currentProfile = db.getProfileForDate(today);
     const eftpSuggestions = findEftpSuggestions(allWorkouts, currentProfile);
+    const impliedProfile = computeImpliedProfileMetrics(allWorkouts, currentProfile);
 
     return {
       period,
@@ -570,6 +609,7 @@ export async function buildServer(
       prsByWorkoutId,
       weeklyTrend,
       eftpSuggestions,
+      impliedProfile,
       currentProfile,
     };
   });
@@ -590,9 +630,9 @@ export async function buildServer(
     return { comparison };
   });
 
-  app.get<{
-    Querystring: { startDate?: string; endDate?: string };
-  }>('/api/analytics/map', async (request) => {
+  const handleMapRides = async (request: {
+    query: { startDate?: string; endDate?: string };
+  }) => {
     const gpsWorkouts = db.listWorkouts({
       startDate: request.query.startDate,
       endDate: request.query.endDate,
@@ -601,7 +641,7 @@ export async function buildServer(
 
     const routes = gpsWorkouts.map((w) => {
       const streams = db.getWorkoutStreams(w.id);
-      const coordinates = streams ? extractSimplifiedPolyline(streams, 100) : [];
+      const coordinates = streams ? extractSimplifiedPolyline(streams, 120) : [];
       return {
         workoutId: w.id,
         title: w.title,
@@ -621,15 +661,29 @@ export async function buildServer(
     });
 
     return { routes };
-  });
+  };
+
+  app.get<{ Querystring: { startDate?: string; endDate?: string } }>(
+    '/api/analytics/map',
+    handleMapRides
+  );
+  app.get<{ Querystring: { startDate?: string; endDate?: string } }>(
+    '/api/map/rides',
+    handleMapRides
+  );
 
   // ── Profile Snapshots & Recalculation ─────────────────────────────────────
   app.get('/api/profile', async () => {
     const snapshots = db.listProfileSnapshots();
     const today = new Date().toISOString().slice(0, 10);
     const current = db.getProfileForDate(today);
-    const eftpSuggestions = findEftpSuggestions(db.listWorkouts(), current);
-    return { snapshots, current, eftpSuggestions };
+    const allWorkouts = db.listWorkouts();
+    const eftpSuggestions = findEftpSuggestions(allWorkouts, current);
+    const impliedProfile = computeImpliedProfileMetrics(allWorkouts, current);
+    const realWorkouts = allWorkouts.filter((w) => !w.isDemo);
+    const mmpPool = realWorkouts.length > 0 ? realWorkouts : allWorkouts;
+    const allTimeMmp = mergeMmpCurves(mmpPool.map((w) => w.mmp));
+    return { snapshots, current, eftpSuggestions, impliedProfile, allTimeMmp };
   });
 
   app.post<{
@@ -641,6 +695,13 @@ export async function buildServer(
         .code(400)
         .send({ error: 'effectiveDate, ftpWatts, and weightKg are required' });
     }
+    const birthYear =
+      body.birthYear !== undefined && body.birthYear !== null && String(body.birthYear) !== ''
+        ? Number(body.birthYear)
+        : null;
+    const sex =
+      body.sex === 'male' || body.sex === 'female' || body.sex === 'other' ? body.sex : null;
+
     const snapshot = db.createProfileSnapshot({
       effectiveDate: body.effectiveDate,
       ftpWatts: Number(body.ftpWatts),
@@ -648,6 +709,8 @@ export async function buildServer(
       maxHr: Number(body.maxHr || 188),
       restingHr: Number(body.restingHr || 54),
       lthr: Number(body.lthr || 170),
+      birthYear: Number.isFinite(birthYear) ? birthYear : null,
+      sex,
       powerZones: body.powerZones,
       hrZones: body.hrZones,
       notes: body.notes ?? null,
@@ -659,6 +722,45 @@ export async function buildServer(
     }
 
     return { snapshot, recalculatedCount };
+  });
+
+  app.post<{
+    Body: { applyHr?: boolean; effectiveDate?: string };
+  }>('/api/profile/apply-implied', async (request, reply) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const current = db.getProfileForDate(today);
+    const allWorkouts = db.listWorkouts();
+    const implied = computeImpliedProfileMetrics(allWorkouts, current);
+
+    if (implied.impliedFtpWatts === null) {
+      return reply
+        .code(400)
+        .send({ error: 'Not enough power data across rides to estimate implied eFTP.' });
+    }
+
+    // Update the current active snapshot's effectiveDate (e.g. 2020-01-01 when still on default)
+    // so that existing historical rides are actually recalculated with the calibrated FTP.
+    const targetEffectiveDate = request.body?.effectiveDate || current.effectiveDate;
+    const applyHr = request.body?.applyHr === true;
+
+    const snapshot = db.createProfileSnapshot({
+      effectiveDate: targetEffectiveDate,
+      ftpWatts: implied.impliedFtpWatts,
+      weightKg: current.weightKg,
+      maxHr: applyHr && implied.observedMaxHr ? implied.observedMaxHr : current.maxHr,
+      restingHr: current.restingHr,
+      lthr: applyHr && implied.suggestedLthr ? implied.suggestedLthr : current.lthr,
+      birthYear: current.birthYear,
+      sex: current.sex,
+      powerZones: current.powerZones,
+      hrZones: current.hrZones,
+      notes: `Calibrated from ${implied.bestEstimate?.label ?? 'multi-duration'} implied eFTP (${implied.impliedFtpWatts} W)`,
+    });
+
+    const recalculatedCount = recalculateAllWorkouts(db);
+    const updatedImplied = computeImpliedProfileMetrics(db.listWorkouts(), snapshot);
+
+    return { snapshot, recalculatedCount, impliedProfile: updatedImplied };
   });
 
   app.delete<{ Params: { id: string } }>('/api/profile/:id', async (request, reply) => {

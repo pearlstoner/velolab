@@ -179,4 +179,94 @@ describe('VeloLab HTTP API', () => {
     expect(detailAfter.json().workout.ftpUsed).toBe(300);
     expect(detailAfter.json().workout.intensityFactor).toBeCloseTo(250 / 300, 2);
   });
+
+  it('computes lower-than-default implied eFTP, re-classifies auto workoutType, preserves manual workoutType, and saves age/sex', async () => {
+    // 25-minute ride at 140 W on untouched default 250 W FTP -> initially misclassified as recovery (IF ~0.56)
+    const ride1Fit = makeFitFile('2026-11-10T10:00:00Z', 1500, 140);
+    const ride2Fit = makeFitFile('2026-11-11T10:00:00Z', 1500, 138);
+
+    const mp = buildMultipart([
+      { name: 'ride1.fit', content: ride1Fit },
+      { name: 'ride2.fit', content: ride2Fit },
+    ]);
+    const imp = await app.inject({
+      method: 'POST',
+      url: '/api/import',
+      payload: mp.body,
+      headers: { 'content-type': mp.contentType },
+    });
+    expect(imp.statusCode).toBe(200);
+    const id1 = imp.json().results[0].workout.id;
+    const id2 = imp.json().results[1].workout.id;
+
+    expect(imp.json().results[0].workout.workoutType).toBe('recovery');
+
+    // Manually override ride2 to 'tempo' so recalculation must preserve it
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/workouts/${id2}`,
+      payload: { workoutType: 'tempo' },
+    });
+
+    // Check impliedProfile detects lower-than-default eFTP (~133 W from 20m * 0.95)
+    const profBefore = await app.inject({ method: 'GET', url: '/api/profile' });
+    expect(profBefore.statusCode).toBe(200);
+    const implied = profBefore.json().impliedProfile;
+    expect(implied.impliedFtpWatts).toBe(133);
+    expect(implied.deltaWatts).toBe(133 - 250);
+    expect(implied.shouldSuggestCalibration).toBe(true);
+
+    // One-click apply implied eFTP + recalculate
+    const applyRes = await app.inject({
+      method: 'POST',
+      url: '/api/profile/apply-implied',
+      payload: { applyHr: true },
+    });
+    expect(applyRes.statusCode).toBe(200);
+    expect(applyRes.json().snapshot.ftpWatts).toBe(133);
+    expect(applyRes.json().recalculatedCount).toBe(2);
+
+    // Ride 1 (auto) should now be re-classified out of 'recovery'
+    const r1After = (await app.inject({ method: 'GET', url: `/api/workouts/${id1}` })).json().workout;
+    expect(r1After.workoutType).not.toBe('recovery');
+    expect(r1After.ftpUsed).toBe(133);
+
+    // Ride 2 (manual) should retain 'tempo'
+    const r2After = (await app.inject({ method: 'GET', url: `/api/workouts/${id2}` })).json().workout;
+    expect(r2After.workoutType).toBe('tempo');
+    expect(r2After.workoutTypeManual).toBe(true);
+
+    // Save birthYear & sex on profile
+    const saveProfileRes = await app.inject({
+      method: 'POST',
+      url: '/api/profile',
+      payload: {
+        effectiveDate: '2020-01-01',
+        ftpWatts: 135,
+        weightKg: 76,
+        maxHr: 162,
+        restingHr: 54,
+        lthr: 148,
+        birthYear: 1958,
+        sex: 'male',
+        recalculate: false,
+      },
+    });
+    expect(saveProfileRes.statusCode).toBe(200);
+    expect(saveProfileRes.json().snapshot.birthYear).toBe(1958);
+    expect(saveProfileRes.json().snapshot.sex).toBe('male');
+
+    // POST /api/workouts/:id/segment and GET /api/map/rides
+    const segPost = await app.inject({
+      method: 'POST',
+      url: `/api/workouts/${id1}/segment`,
+      payload: { startSec: 100, endSec: 400 },
+    });
+    expect(segPost.statusCode).toBe(200);
+    expect(segPost.json().segment.avgPower).toBe(140);
+
+    const mapAlias = await app.inject({ method: 'GET', url: '/api/map/rides' });
+    expect(mapAlias.statusCode).toBe(200);
+    expect(Array.isArray(mapAlias.json().routes)).toBe(true);
+  });
 });

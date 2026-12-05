@@ -401,6 +401,7 @@ export function buildWorkoutFromParsedFit(
     endedAt: parsed.endedAt,
     title: options.titleOverride ?? parsed.defaultTitle,
     workoutType,
+    workoutTypeManual: options.workoutTypeOverride !== undefined,
     rpe: options.rpe ?? null,
     notes: options.notes ?? null,
     isDemo: options.isDemo ?? false,

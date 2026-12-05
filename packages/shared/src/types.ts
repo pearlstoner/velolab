@@ -1,5 +1,7 @@
 export type UnitSystem = 'metric' | 'imperial';
 
+export type RiderSex = 'male' | 'female' | 'other';
+
 export type WorkoutType =
   | 'endurance'
   | 'tempo'
@@ -43,10 +45,85 @@ export interface ProfileSnapshot {
   maxHr: number;
   restingHr: number;
   lthr: number;
+  birthYear: number | null;
+  sex: RiderSex | null;
   powerZones: ZoneDefinition[];
   hrZones: ZoneDefinition[];
   notes: string | null;
   createdAt: string;
+}
+
+export interface ImpliedFtpEstimate {
+  durationSec: number;
+  label: string;
+  factor: number;
+  peakWatts: number;
+  impliedFtpWatts: number;
+  workoutId: number;
+  workoutTitle: string;
+  achievedAt: string;
+}
+
+export interface ImpliedProfileMetrics {
+  /** Best implied FTP across multi-duration efforts (8m, 12m, 20m, 30m, 60m) */
+  impliedFtpWatts: number | null;
+  /** Which effort produced the winning implied eFTP */
+  bestEstimate: ImpliedFtpEstimate | null;
+  /** Breakdown across all available standard durations */
+  estimates: ImpliedFtpEstimate[];
+  /** Current profile FTP for comparison */
+  currentFtpWatts: number;
+  /** impliedFtpWatts - currentFtpWatts */
+  deltaWatts: number | null;
+  /** True when the current profile appears to still be at the untouched default */
+  isDefaultProfile: boolean;
+  /** True when we recommend applying implied eFTP (higher OR lower by >= 3 W, or default profile) */
+  shouldSuggestCalibration: boolean;
+  /** Highest HR observed across rides */
+  observedMaxHr: number | null;
+  /** Suggested LTHR derived from observed rides (~91% of observed max HR or best 20m HR) */
+  suggestedLthr: number | null;
+  /** Number of rides analyzed */
+  ridesAnalyzed: number;
+  /** Whether analysis used real rides only (excluding demo rides) */
+  usedRealRidesOnly: boolean;
+}
+
+export interface SegmentAnalytics {
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  distanceM: number;
+  elevationGainM: number;
+  avgGradePct: number | null;
+  avgPower: number | null;
+  maxPower: number | null;
+  normalizedPower: number | null;
+  intensityFactor: number | null;
+  wPerKg: number | null;
+  avgHr: number | null;
+  maxHr: number | null;
+  efficiencyFactor: number | null;
+  avgCadence: number | null;
+  avgSpeedMps: number | null;
+  avgDraftPct: number | null;
+}
+
+export interface MapRideSummary {
+  workoutId: number;
+  title: string;
+  routeName: string | null;
+  startedAt: string;
+  workoutType: WorkoutType;
+  distanceM: number;
+  elevationGainM: number;
+  durationSec: number;
+  normalizedPower: number | null;
+  tss: number | null;
+  startLat: number | null;
+  startLng: number | null;
+  bounds: GeoBounds | null;
+  coordinates: [number, number][];
 }
 
 export interface MmpPoint {
@@ -121,6 +198,7 @@ export interface WorkoutSummary {
   endedAt: string;
   title: string;
   workoutType: WorkoutType;
+  workoutTypeManual: boolean;
   rpe: number | null; // 1-10
   notes: string | null;
   isDemo: boolean;
@@ -325,6 +403,8 @@ export interface MetricExplainerContext {
   elevationGainM?: number | null;
   avgSpeedMps?: number | null;
   workKj?: number | null;
+  age?: number | null;
+  sex?: RiderSex | null;
 }
 
 export interface MetricExplainerDefinition {

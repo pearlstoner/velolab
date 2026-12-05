@@ -7,11 +7,15 @@ import {
   type HalfSplitStats,
   type MmpPoint,
   type ProfileSnapshot,
+  type RiderSex,
+  type SegmentAnalytics,
   type WorkoutStreams,
   type ZoneDefinition,
   type ZoneDistributionEntry,
 } from '@velolab/shared';
 import { computeEftpFromMmp, computeMmpCurve, resampleTo1Hz } from './mmp.js';
+
+export type { SegmentAnalytics };
 
 export interface ComputedWorkoutAnalytics {
   durationSec: number;
@@ -50,26 +54,6 @@ export interface ComputedWorkoutAnalytics {
   mmp: MmpPoint[];
   powerZones: ZoneDistributionEntry[];
   hrZones: ZoneDistributionEntry[];
-}
-
-export interface SegmentAnalytics {
-  startSec: number;
-  endSec: number;
-  durationSec: number;
-  distanceM: number;
-  elevationGainM: number;
-  avgGradePct: number | null;
-  avgPower: number | null;
-  maxPower: number | null;
-  normalizedPower: number | null;
-  intensityFactor: number | null;
-  wPerKg: number | null;
-  avgHr: number | null;
-  maxHr: number | null;
-  efficiencyFactor: number | null;
-  avgCadence: number | null;
-  avgSpeedMps: number | null;
-  avgDraftPct: number | null;
 }
 
 function round(val: number, digits = 1): number {
@@ -140,17 +124,22 @@ export function computePowerTss(
 
 /**
  * Banister TRIMP-normalized hrTSS fallback when power data is absent.
+ * Uses sex-specific Banister constants (male: 0.64 / 1.92, female: 0.86 / 1.67, other: midpoint).
  * Calibrated so 1 hour sustained at LTHR equals ~100 hrTSS.
  */
 export function computeHrTss(
   hr1Hz: Float64Array,
   lthr: number,
   restingHr: number,
-  maxHr: number
+  maxHr: number,
+  sex: RiderSex | null = null
 ): number | null {
+  const coeff = sex === 'female' ? 0.86 : sex === 'other' ? 0.75 : 0.64;
+  const exponent = sex === 'female' ? 1.67 : sex === 'other' ? 1.795 : 1.92;
+
   const hrRange = Math.max(maxHr - restingHr, 30);
   const lthrReserve = Math.min(Math.max((lthr - restingHr) / hrRange, 0.5), 0.98);
-  const trimpPerHourAtLthr = 60 * lthrReserve * 0.64 * Math.exp(1.92 * lthrReserve);
+  const trimpPerHourAtLthr = 60 * lthrReserve * coeff * Math.exp(exponent * lthrReserve);
   if (trimpPerHourAtLthr <= 0) return null;
 
   let trimp = 0;
@@ -160,7 +149,7 @@ export function computeHrTss(
     if (!Number.isFinite(hr) || hr <= restingHr) continue;
     validSeconds++;
     const hrr = Math.min(Math.max((hr - restingHr) / hrRange, 0), 1.05);
-    trimp += (1 / 60) * hrr * 0.64 * Math.exp(1.92 * hrr);
+    trimp += (1 / 60) * hrr * coeff * Math.exp(exponent * hrr);
   }
 
   if (validSeconds < 30) return null;
@@ -458,7 +447,7 @@ export function computeWorkoutAnalytics(
     tss = computePowerTss(power1Hz.length, normalizedPower, profile.ftpWatts);
     tssSource = 'power';
   } else if (hasHr) {
-    tss = computeHrTss(hr1Hz, profile.lthr, profile.restingHr, profile.maxHr);
+    tss = computeHrTss(hr1Hz, profile.lthr, profile.restingHr, profile.maxHr, profile.sex);
     if (tss !== null) tssSource = 'hr';
   }
 

@@ -9,6 +9,7 @@ import {
   type HalfSplitStats,
   type MmpPoint,
   type ProfileSnapshot,
+  type RiderSex,
   type WorkoutLap,
   type WorkoutStreams,
   type WorkoutSummary,
@@ -25,6 +26,8 @@ export interface CreateProfileInput {
   maxHr: number;
   restingHr: number;
   lthr: number;
+  birthYear?: number | null;
+  sex?: RiderSex | null;
   powerZones?: ZoneDefinition[];
   hrZones?: ZoneDefinition[];
   notes?: string | null;
@@ -57,6 +60,8 @@ interface RawProfileRow {
   max_hr: number;
   resting_hr: number;
   lthr: number;
+  birth_year: number | null;
+  sex: string | null;
   power_zones_json: string;
   hr_zones_json: string;
   notes: string | null;
@@ -71,6 +76,7 @@ interface RawWorkoutRow {
   ended_at: string;
   title: string;
   workout_type: string;
+  workout_type_manual: number;
   rpe: number | null;
   notes: string | null;
   is_demo: number;
@@ -148,6 +154,8 @@ function mapProfileRow(row: RawProfileRow): ProfileSnapshot {
     maxHr: row.max_hr,
     restingHr: row.resting_hr,
     lthr: row.lthr,
+    birthYear: row.birth_year ?? null,
+    sex: (row.sex as RiderSex | null) ?? null,
     powerZones: JSON.parse(row.power_zones_json) as ZoneDefinition[],
     hrZones: JSON.parse(row.hr_zones_json) as ZoneDefinition[],
     notes: row.notes,
@@ -164,6 +172,7 @@ function mapWorkoutRow(row: RawWorkoutRow): WorkoutSummary {
     endedAt: row.ended_at,
     title: row.title,
     workoutType: row.workout_type as WorkoutType,
+    workoutTypeManual: row.workout_type_manual === 1,
     rpe: row.rpe,
     notes: row.notes,
     isDemo: row.is_demo === 1,
@@ -356,6 +365,30 @@ export class VeloDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_workout_laps_workout ON workout_laps(workout_id, lap_index);
     `);
+
+    // Additive Phase 4 schema migrations (safe for existing user DBs)
+    const profileCols = new Set(
+      (
+        this.db.prepare('PRAGMA table_info(profile_snapshots)').all() as Array<{ name: string }>
+      ).map((c) => c.name)
+    );
+    if (!profileCols.has('birth_year')) {
+      this.db.exec('ALTER TABLE profile_snapshots ADD COLUMN birth_year INTEGER');
+    }
+    if (!profileCols.has('sex')) {
+      this.db.exec('ALTER TABLE profile_snapshots ADD COLUMN sex TEXT');
+    }
+
+    const workoutCols = new Set(
+      (this.db.prepare('PRAGMA table_info(workouts)').all() as Array<{ name: string }>).map(
+        (c) => c.name
+      )
+    );
+    if (!workoutCols.has('workout_type_manual')) {
+      this.db.exec(
+        'ALTER TABLE workouts ADD COLUMN workout_type_manual INTEGER NOT NULL DEFAULT 0'
+      );
+    }
   }
 
   private ensureDefaultProfile(): void {
@@ -405,14 +438,16 @@ export class VeloDatabase {
     const stmt = this.db.prepare(`
       INSERT INTO profile_snapshots (
         effective_date, ftp_watts, weight_kg, max_hr, resting_hr, lthr,
-        power_zones_json, hr_zones_json, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        birth_year, sex, power_zones_json, hr_zones_json, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(effective_date) DO UPDATE SET
         ftp_watts = excluded.ftp_watts,
         weight_kg = excluded.weight_kg,
         max_hr = excluded.max_hr,
         resting_hr = excluded.resting_hr,
         lthr = excluded.lthr,
+        birth_year = excluded.birth_year,
+        sex = excluded.sex,
         power_zones_json = excluded.power_zones_json,
         hr_zones_json = excluded.hr_zones_json,
         notes = excluded.notes
@@ -425,6 +460,8 @@ export class VeloDatabase {
       input.maxHr,
       input.restingHr,
       input.lthr,
+      input.birthYear ?? null,
+      input.sex ?? null,
       JSON.stringify(powerZones),
       JSON.stringify(hrZones),
       input.notes ?? null
@@ -478,7 +515,7 @@ export class VeloDatabase {
     try {
       const insertStmt = this.db.prepare(`
         INSERT INTO workouts (
-          file_hash, source_filename, started_at, ended_at, title, workout_type,
+          file_hash, source_filename, started_at, ended_at, title, workout_type, workout_type_manual,
           rpe, notes, is_demo, route_name,
           duration_sec, moving_sec, distance_m, elevation_gain_m, elevation_loss_m,
           avg_power, max_power, normalized_power, intensity_factor, tss, tss_source,
@@ -492,7 +529,7 @@ export class VeloDatabase {
           mmp_json, power_zones_json, hr_zones_json,
           is_cropped_subset, parent_workout_id
         ) VALUES (
-          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?,
           ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?,
@@ -515,6 +552,7 @@ export class VeloDatabase {
         summary.endedAt,
         summary.title,
         summary.workoutType,
+        summary.workoutTypeManual ? 1 : 0,
         summary.rpe,
         summary.notes,
         summary.isDemo ? 1 : 0,
@@ -673,15 +711,19 @@ export class VeloDatabase {
     const existing = this.getWorkoutById(id);
     if (!existing) return null;
 
+    const workoutTypeManual =
+      input.workoutType !== undefined ? 1 : existing.workoutTypeManual ? 1 : 0;
+
     this.db
       .prepare(
         `UPDATE workouts
-         SET title = ?, workout_type = ?, rpe = ?, notes = ?, route_name = ?
+         SET title = ?, workout_type = ?, workout_type_manual = ?, rpe = ?, notes = ?, route_name = ?
          WHERE id = ?`
       )
       .run(
         input.title !== undefined ? input.title : existing.title,
         input.workoutType !== undefined ? input.workoutType : existing.workoutType,
+        workoutTypeManual,
         input.rpe !== undefined ? input.rpe : existing.rpe,
         input.notes !== undefined ? input.notes : existing.notes,
         input.routeName !== undefined ? input.routeName : existing.routeName,
@@ -695,6 +737,7 @@ export class VeloDatabase {
     this.db
       .prepare(
         `UPDATE workouts SET
+          workout_type = ?,
           avg_power = ?, max_power = ?, normalized_power = ?, intensity_factor = ?,
           tss = ?, tss_source = ?, variability_index = ?, work_kj = ?, w_per_kg = ?,
           eftp_watts = ?, avg_hr = ?, max_hr = ?, efficiency_factor = ?,
@@ -704,6 +747,7 @@ export class VeloDatabase {
         WHERE id = ?`
       )
       .run(
+        updated.workoutType,
         updated.avgPower,
         updated.maxPower,
         updated.normalizedPower,

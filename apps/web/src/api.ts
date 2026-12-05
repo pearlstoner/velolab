@@ -1,13 +1,19 @@
 import type {
+  ImpliedProfileMetrics,
+  MapRideSummary,
   MmpPoint,
+  PeriodComparison,
   PeriodSummary,
   PersonalRecord,
   PmcPoint,
   ProfileSnapshot,
+  RiderSex,
+  SegmentAnalytics,
   WorkoutLap,
   WorkoutStreams,
   WorkoutSummary,
   WorkoutType,
+  ZoneDefinition,
 } from '@velolab/shared';
 
 export interface HealthResponse {
@@ -46,7 +52,39 @@ export interface OverviewResponse {
   prsByWorkoutId: Record<number, PersonalRecord[]>;
   weeklyTrend: WeeklyTrendPoint[];
   eftpSuggestions: EftpSuggestion[];
+  impliedProfile: ImpliedProfileMetrics;
   currentProfile: ProfileSnapshot;
+}
+
+export interface ProfileResponse {
+  snapshots: ProfileSnapshot[];
+  current: ProfileSnapshot;
+  eftpSuggestions: EftpSuggestion[];
+  impliedProfile: ImpliedProfileMetrics;
+  allTimeMmp: MmpPoint[];
+}
+
+export interface SaveProfilePayload {
+  effectiveDate: string;
+  ftpWatts: number;
+  weightKg: number;
+  maxHr: number;
+  restingHr: number;
+  lthr: number;
+  birthYear?: number | null;
+  sex?: RiderSex | null;
+  powerZones?: ZoneDefinition[];
+  hrZones?: ZoneDefinition[];
+  notes?: string | null;
+  recalculate?: boolean;
+}
+
+export interface UpdateJournalPayload {
+  title?: string;
+  workoutType?: WorkoutType;
+  rpe?: number | null;
+  notes?: string | null;
+  routeName?: string | null;
 }
 
 export interface ImportFileResult {
@@ -131,6 +169,7 @@ export const api = {
       laps: WorkoutLap[];
       prs: PersonalRecord[];
       allTimeMmp: MmpPoint[];
+      profile: ProfileSnapshot;
     }>(`/api/workouts/${id}`),
 
   getWorkoutStreams: (id: number, maxPoints = 1800) =>
@@ -140,6 +179,61 @@ export const api = {
       streams: WorkoutStreams;
     }>(`/api/workouts/${id}/streams?maxPoints=${maxPoints}`),
 
+  inspectWorkoutSegment: (id: number, startSec: number, endSec: number) =>
+    fetchJson<{ segment: SegmentAnalytics }>(`/api/workouts/${id}/segment`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ startSec, endSec }),
+    }),
+
+  updateWorkoutJournal: (id: number, payload: UpdateJournalPayload) =>
+    fetchJson<{ workout: WorkoutSummary }>(`/api/workouts/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
   deleteWorkout: (id: number) =>
     fetchJson<{ deleted: boolean }>(`/api/workouts/${id}`, { method: 'DELETE' }),
+
+  getProfile: () => fetchJson<ProfileResponse>('/api/profile'),
+
+  saveProfile: (payload: SaveProfilePayload) =>
+    fetchJson<{ snapshot: ProfileSnapshot; recalculatedCount: number }>('/api/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteProfileSnapshot: (id: number) =>
+    fetchJson<{ deleted: boolean }>(`/api/profile/${id}`, { method: 'DELETE' }),
+
+  recalculateWorkouts: () =>
+    fetchJson<{ recalculatedCount: number }>('/api/profile/recalculate', {
+      method: 'POST',
+    }),
+
+  applyImpliedProfile: (opts: { applyHr?: boolean; effectiveDate?: string } = {}) =>
+    fetchJson<{
+      snapshot: ProfileSnapshot;
+      recalculatedCount: number;
+      impliedProfile: ImpliedProfileMetrics;
+    }>('/api/profile/apply-implied', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts),
+    }),
+
+  getMapRides: (params?: { startDate?: string; endDate?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.startDate) qs.set('startDate', params.startDate);
+    if (params?.endDate) qs.set('endDate', params.endDate);
+    const query = qs.toString();
+    return fetchJson<{ routes: MapRideSummary[] }>(`/api/map/rides${query ? `?${query}` : ''}`);
+  },
+
+  comparePeriods: (params: { aStart: string; aEnd: string; bStart: string; bEnd: string }) => {
+    const qs = new URLSearchParams(params);
+    return fetchJson<{ comparison: PeriodComparison }>(`/api/analytics/compare?${qs.toString()}`);
+  },
 };

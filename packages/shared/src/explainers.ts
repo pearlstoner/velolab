@@ -1,3 +1,4 @@
+import { evaluatePowerProfileEntry, getAgeBracket } from './benchmarks.js';
 import type {
   MetricBenchmarkBand,
   MetricExplainerContext,
@@ -150,12 +151,18 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
       }
       return `TSS = ${r(ctx.tss, 1)}`;
     },
-    getCoachingTakeaway: (value) => {
+    getCoachingTakeaway: (value, ctx) => {
       if (value == null) return 'Add power or heart-rate data to compute training stress.';
-      if (value < 80) return 'Light training dose — easily repeatable day-to-day.';
-      if (value < 150) return 'Productive stimulus that builds fitness without excessive recovery debt.';
-      if (value < 250) return 'Big training day — prioritize carbs, protein, and sleep tonight.';
-      return 'Monster load! Pair this with an easy spin or rest day so your body actually absorbs the fitness gain.';
+      const mastersNote =
+        ctx.age != null && ctx.age >= 60
+          ? ` For ${getAgeBracket(ctx.age).label}, prioritize 48h recovery spacing between high-stress days (120+ TSS) and protein/sleep support.`
+          : ctx.age != null && ctx.age >= 50
+            ? ` For ${getAgeBracket(ctx.age).label}, pair big TSS sessions with an easy Z1/Z2 day to maximize adaptation.`
+            : '';
+      if (value < 80) return `Light training dose — easily repeatable day-to-day.${mastersNote}`;
+      if (value < 150) return `Productive stimulus that builds fitness without excessive recovery debt.${mastersNote}`;
+      if (value < 250) return `Big training day — prioritize carbs, protein, and sleep tonight.${mastersNote}`;
+      return `Monster load! Pair this with an easy spin or rest day so your body actually absorbs the fitness gain.${mastersNote}`;
     },
   },
 
@@ -243,8 +250,21 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
           : `${r(ctx.weightKg, 1)} kg`;
       return `${r(watts)} W / ${displayWeight} = ${r(watts / ctx.weightKg, 2)} W/kg`;
     },
-    getCoachingTakeaway: (value) => {
+    getCoachingTakeaway: (value, ctx) => {
       if (value == null) return 'Requires power and rider weight.';
+      if (ctx.age != null && ctx.age >= 35) {
+        const bracket = getAgeBracket(ctx.age);
+        const evalRes = evaluatePowerProfileEntry(
+          'ftp',
+          ctx.normalizedPower ?? ctx.avgPower ?? null,
+          ctx.weightKg ?? null,
+          ctx.age,
+          ctx.sex
+        );
+        if (evalRes.tier && evalRes.estimatedPercentile != null) {
+          return `${value.toFixed(2)} W/kg — graded against ${bracket.label}, that sits in the "${evalRes.tier.label}" tier (~${evalRes.estimatedPercentile}th percentile for your age bracket).`;
+        }
+      }
       return `${value.toFixed(2)} W/kg for this ride. Improving FTP raises both flat speed and climbing W/kg simultaneously.`;
     },
   },
@@ -424,8 +444,11 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
       if (ctx.ctl == null) return null;
       return `42-day EWMA Fitness = ${r(ctx.ctl, 1)} TSS/day`;
     },
-    getCoachingTakeaway: (value) => {
+    getCoachingTakeaway: (value, ctx) => {
       if (value == null) return 'Import rides to compute your Fitness (CTL) curve.';
+      if (ctx.age != null && ctx.age >= 60) {
+        return `Your chronic training load is ${value.toFixed(1)} TSS/day. For ${getAgeBracket(ctx.age).label} cyclists, a gentle ramp of +2 to +4 CTL/week with a recovery week every 3rd week builds durable fitness without overreaching.`;
+      }
       return `Your chronic training load is ${value.toFixed(1)} TSS/day. Consistency beats hero weeks — aim for smooth, steady progression.`;
     },
   },
@@ -482,13 +505,17 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
       if (ctx.ctl == null || ctx.atl == null || ctx.tsb == null) return null;
       return `${r(ctx.ctl, 1)} CTL − ${r(ctx.atl, 1)} ATL ≈ ${ctx.tsb >= 0 ? '+' : ''}${r(ctx.tsb, 1)} TSB`;
     },
-    getCoachingTakeaway: (value) => {
+    getCoachingTakeaway: (value, ctx) => {
       if (value == null) return 'Import rides to track Training Stress Balance.';
-      if (value < -30) return 'High fatigue alert (< −30)! Take 1–2 recovery days so you don’t dig into overtraining.';
-      if (value <= -10) return 'You’re right in the Optimal Build zone (−10 to −30) — great sweet spot for steady fitness growth.';
-      if (value <= 5) return 'Balanced / Gray Zone — ready for either a solid workout or tapering further toward a peak test.';
-      if (value <= 25) return 'Fresh & race-ready (+5 to +25)! Ideal window for an FTP test, virtual race, or PR climb attempt.';
-      return 'Very fresh (> +25) — great after a recovery week, and time to ramp training back up.';
+      const mastersTip =
+        ctx.age != null && ctx.age >= 60
+          ? ` (${getAgeBracket(ctx.age).label} riders typically thrive keeping TSB above −20 during build blocks.)`
+          : '';
+      if (value < -30) return `High fatigue alert (< −30)! Take 1–2 recovery days so you don’t dig into overtraining.${mastersTip}`;
+      if (value <= -10) return `You’re right in the Optimal Build zone (−10 to −30) — great sweet spot for steady fitness growth.${mastersTip}`;
+      if (value <= 5) return `Balanced / Gray Zone — ready for either a solid workout or tapering further toward a peak test.${mastersTip}`;
+      if (value <= 25) return `Fresh & race-ready (+5 to +25)! Ideal window for an FTP test, virtual race, or PR climb attempt.${mastersTip}`;
+      return `Very fresh (> +25) — great after a recovery week, and time to ramp training back up.${mastersTip}`;
     },
   },
 

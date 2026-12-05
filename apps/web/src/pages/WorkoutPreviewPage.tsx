@@ -1,20 +1,28 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import type * as echarts from 'echarts';
 import type { EChartsOption } from 'echarts';
 import {
   AlertTriangle,
   ArrowLeft,
   Award,
   Calendar,
+  Check,
   Clock,
+  Crosshair,
+  Edit3,
   Layers,
   Loader2,
   MapPin,
   Mountain,
+  Save,
   Trash2,
   Wind,
+  X,
 } from 'lucide-react';
 import {
+  WORKOUT_TYPES,
+  ageFromBirthYear,
   convertElevation,
   elevationUnit,
   formatBpm,
@@ -29,14 +37,55 @@ import {
   formatWatts,
   type MmpPoint,
   type PersonalRecord,
+  type ProfileSnapshot,
+  type SegmentAnalytics,
   type WorkoutLap,
   type WorkoutStreams,
   type WorkoutSummary,
+  type WorkoutType,
 } from '@velolab/shared';
 import { api } from '../api';
 import { EChart } from '../components/EChart';
 import { MetricCard } from '../components/MetricCard';
+import { WorkoutRouteMap } from '../components/WorkoutRouteMap';
 import { useApp } from '../context/AppContext';
+
+const WORKOUT_TYPE_LABELS: Record<WorkoutType, string> = {
+  endurance: 'Endurance',
+  tempo: 'Tempo',
+  sweet_spot: 'Sweet Spot',
+  threshold: 'Threshold',
+  vo2max: 'VO2 Max',
+  race: 'Race',
+  recovery: 'Recovery',
+  climbing: 'Climbing',
+  other: 'Other',
+};
+
+const WORKOUT_TYPE_COLORS: Record<WorkoutType, string> = {
+  endurance: '#3b82f6',
+  tempo: '#10b981',
+  sweet_spot: '#eab308',
+  threshold: '#f59e0b',
+  vo2max: '#f97316',
+  race: '#ef4444',
+  recovery: '#64748b',
+  climbing: '#a855f7',
+  other: '#94a3b8',
+};
+
+const RPE_DESCRIPTIONS: Record<number, string> = {
+  1: 'Very Easy',
+  2: 'Easy',
+  3: 'Light',
+  4: 'Moderate-',
+  5: 'Moderate',
+  6: 'Moderate+',
+  7: 'Hard',
+  8: 'Very Hard',
+  9: 'Severe',
+  10: 'Maximal',
+};
 
 export const WorkoutPreviewPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -44,6 +93,7 @@ export const WorkoutPreviewPage: React.FC = () => {
   const { units, theme, refreshData } = useApp();
 
   const [workout, setWorkout] = useState<WorkoutSummary | null>(null);
+  const [profile, setProfile] = useState<ProfileSnapshot | null>(null);
   const [laps, setLaps] = useState<WorkoutLap[]>([]);
   const [prs, setPrs] = useState<PersonalRecord[]>([]);
   const [allTimeMmp, setAllTimeMmp] = useState<MmpPoint[]>([]);
@@ -59,6 +109,24 @@ export const WorkoutPreviewPage: React.FC = () => {
   const [showDraft, setShowDraft] = useState(true);
   const [showCadence, setShowCadence] = useState(false);
 
+  // MapLibre <-> ECharts cursor sync + Brush-to-Inspect
+  const chartInstanceRef = useRef<echarts.ECharts | null>(null);
+  const [cursorIndex, setCursorIndex] = useState<number | null>(null);
+  const [brushMode, setBrushMode] = useState(false);
+  const [brushIndexRange, setBrushIndexRange] = useState<[number, number] | null>(null);
+  const [segmentStats, setSegmentStats] = useState<SegmentAnalytics | null>(null);
+  const [segmentLoading, setSegmentLoading] = useState(false);
+
+  // Editable Workout Journal state
+  const [editingJournal, setEditingJournal] = useState(false);
+  const [savingJournal, setSavingJournal] = useState(false);
+  const [journalSavedToast, setJournalSavedToast] = useState(false);
+  const [draftTitle, setDraftTitle] = useState('');
+  const [draftType, setDraftType] = useState<WorkoutType>('endurance');
+  const [draftRouteName, setDraftRouteName] = useState('');
+  const [draftRpe, setDraftRpe] = useState<number | null>(null);
+  const [draftNotes, setDraftNotes] = useState('');
+
   useEffect(() => {
     const workoutId = Number(id);
     if (!Number.isFinite(workoutId) || workoutId <= 0) {
@@ -70,11 +138,15 @@ export const WorkoutPreviewPage: React.FC = () => {
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setBrushIndexRange(null);
+    setSegmentStats(null);
+    setCursorIndex(null);
 
     Promise.all([api.getWorkout(workoutId), api.getWorkoutStreams(workoutId, 2400)])
       .then(([detail, streamRes]) => {
         if (cancelled) return;
         setWorkout(detail.workout);
+        setProfile(detail.profile);
         setLaps(detail.laps);
         setPrs(detail.prs);
         setAllTimeMmp(detail.allTimeMmp);
@@ -83,6 +155,11 @@ export const WorkoutPreviewPage: React.FC = () => {
           shown: streamRes.pointCount,
           total: streamRes.originalPointCount,
         });
+        setDraftTitle(detail.workout.title);
+        setDraftType(detail.workout.workoutType);
+        setDraftRouteName(detail.workout.routeName ?? '');
+        setDraftRpe(detail.workout.rpe);
+        setDraftNotes(detail.workout.notes ?? '');
       })
       .catch((err) => {
         if (cancelled) return;
@@ -97,6 +174,29 @@ export const WorkoutPreviewPage: React.FC = () => {
     };
   }, [id]);
 
+  // Toggle ECharts horizontal brush cursor when brushMode changes
+  useEffect(() => {
+    const chart = chartInstanceRef.current;
+    if (!chart) return;
+    chart.dispatchAction({
+      type: 'takeGlobalCursor',
+      key: 'brush',
+      brushOption: {
+        brushType: brushMode ? 'lineX' : false,
+        brushMode: 'single',
+      },
+    });
+  }, [brushMode]);
+
+  const clearBrush = useCallback(() => {
+    setBrushIndexRange(null);
+    setSegmentStats(null);
+    chartInstanceRef.current?.dispatchAction({
+      type: 'brush',
+      areas: [],
+    });
+  }, []);
+
   const handleDelete = async () => {
     if (!workout) return;
     if (!window.confirm(`Delete "${workout.title}"? This cannot be undone.`)) return;
@@ -104,6 +204,77 @@ export const WorkoutPreviewPage: React.FC = () => {
     refreshData();
     navigate('/');
   };
+
+  const handleSaveJournal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workout) return;
+    setSavingJournal(true);
+    try {
+      const payload: {
+        title: string;
+        workoutType?: WorkoutType;
+        routeName: string | null;
+        rpe: number | null;
+        notes: string | null;
+      } = {
+        title: draftTitle.trim() || workout.title,
+        routeName: draftRouteName.trim() || null,
+        rpe: draftRpe,
+        notes: draftNotes.trim() || null,
+      };
+      if (draftType !== workout.workoutType || workout.workoutTypeManual) {
+        payload.workoutType = draftType;
+      }
+      const res = await api.updateWorkoutJournal(workout.id, payload);
+      setWorkout(res.workout);
+      setEditingJournal(false);
+      setJournalSavedToast(true);
+      setTimeout(() => setJournalSavedToast(false), 2500);
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save journal');
+    } finally {
+      setSavingJournal(false);
+    }
+  };
+
+  // ECharts event listeners for cursor sync & Brush-to-Inspect
+  const telemetryEvents = useMemo(() => {
+    return {
+      updateAxisPointer: (params: unknown) => {
+        const p = params as { axesInfo?: Array<{ value?: number }> };
+        const val = p.axesInfo?.[0]?.value;
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          setCursorIndex(Math.round(val));
+        }
+      },
+      globalout: () => {
+        setCursorIndex(null);
+      },
+      brushEnd: (params: unknown) => {
+        if (!workout || !streams) return;
+        const p = params as {
+          areas?: Array<{ coordRange?: [number, number] }>;
+        };
+        const range = p.areas?.[0]?.coordRange;
+        if (!range || range.length < 2) return;
+        const i0 = Math.max(0, Math.min(streams.elapsedSec.length - 1, Math.round(range[0])));
+        const i1 = Math.max(0, Math.min(streams.elapsedSec.length - 1, Math.round(range[1])));
+        if (Math.abs(i1 - i0) < 2) return;
+        const lo = Math.min(i0, i1);
+        const hi = Math.max(i0, i1);
+        setBrushIndexRange([lo, hi]);
+        const startSec = streams.elapsedSec[lo];
+        const endSec = streams.elapsedSec[hi];
+        setSegmentLoading(true);
+        api
+          .inspectWorkoutSegment(workout.id, startSec, endSec)
+          .then((res) => setSegmentStats(res.segment))
+          .catch(() => setSegmentStats(null))
+          .finally(() => setSegmentLoading(false));
+      },
+    };
+  }, [workout, streams]);
 
   const isDark = theme === 'dark';
   const textColor = isDark ? '#94a3b8' : '#475569';
@@ -196,6 +367,20 @@ export const WorkoutPreviewPage: React.FC = () => {
         borderColor: tooltipBorder,
         textStyle: { color: tooltipText, fontSize: 12 },
       },
+      brush: {
+        xAxisIndex: 0,
+        brushLink: 'all',
+        toolbox: ['lineX', 'clear'],
+        outOfBrush: { colorAlpha: 0.35 },
+        brushStyle: {
+          borderWidth: 1.5,
+          color: 'rgba(34, 211, 238, 0.18)',
+          borderColor: '#22d3ee',
+        },
+      },
+      toolbox: {
+        show: false,
+      },
       legend: {
         type: 'scroll',
         top: 0,
@@ -203,7 +388,7 @@ export const WorkoutPreviewPage: React.FC = () => {
       },
       grid: { left: 52, right: 56, top: 48, bottom: 56 },
       dataZoom: [
-        { type: 'inside' },
+        { type: 'inside', disabled: brushMode },
         {
           type: 'slider',
           height: 22,
@@ -259,6 +444,7 @@ export const WorkoutPreviewPage: React.FC = () => {
     showElevation,
     showDraft,
     showCadence,
+    brushMode,
     isDark,
     textColor,
     splitLineColor,
@@ -350,6 +536,9 @@ export const WorkoutPreviewPage: React.FC = () => {
   }
 
   const best20m = workout.mmp.find((p) => p.durationSec === 1200)?.watts ?? null;
+  const riderAge = ageFromBirthYear(profile?.birthYear);
+  const riderSex = profile?.sex ?? null;
+  const typeColor = WORKOUT_TYPE_COLORS[workout.workoutType] ?? '#94a3b8';
 
   return (
     <div className="space-y-6">
@@ -367,6 +556,18 @@ export const WorkoutPreviewPage: React.FC = () => {
             <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
               {workout.title}
             </h1>
+            <span
+              className="rounded-full px-2.5 py-0.5 text-xs font-bold"
+              style={{ backgroundColor: `${typeColor}22`, color: typeColor }}
+            >
+              {WORKOUT_TYPE_LABELS[workout.workoutType]}
+              {workout.workoutTypeManual ? ' · Manual' : ''}
+            </span>
+            {workout.rpe != null && (
+              <span className="rounded-full bg-orange-500/15 px-2.5 py-0.5 text-xs font-bold text-orange-600 dark:text-orange-300">
+                RPE {workout.rpe}/10 ({RPE_DESCRIPTIONS[workout.rpe] ?? ''})
+              </span>
+            )}
             {workout.isDemo && (
               <span className="rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                 Demo Ride
@@ -407,6 +608,12 @@ export const WorkoutPreviewPage: React.FC = () => {
             )}
           </div>
 
+          {workout.notes && !editingJournal && (
+            <p className="mt-2.5 max-w-3xl rounded-xl border border-slate-200/70 bg-slate-50/70 px-3.5 py-2 text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
+              {workout.notes}
+            </p>
+          )}
+
           {prs.length > 0 && (
             <div className="mt-2.5 flex flex-wrap gap-1.5">
               {prs.map((pr) => (
@@ -422,14 +629,176 @@ export const WorkoutPreviewPage: React.FC = () => {
           )}
         </div>
 
-        <button
-          onClick={handleDelete}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:border-red-500/50 hover:bg-red-500/10 hover:text-red-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-red-400"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-          Delete Ride
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {journalSavedToast && (
+            <span className="inline-flex items-center gap-1 rounded-xl bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-600 dark:text-emerald-300">
+              <Check className="h-3.5 w-3.5" />
+              Journal saved
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setEditingJournal((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              editingJournal
+                ? 'border-orange-500 bg-orange-500/10 text-orange-600 dark:text-orange-400'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-orange-500/50 hover:text-orange-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'
+            }`}
+          >
+            <Edit3 className="h-3.5 w-3.5" />
+            {editingJournal ? 'Close Journal' : 'Edit Journal'}
+          </button>
+          <button
+            onClick={handleDelete}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:border-red-500/50 hover:bg-red-500/10 hover:text-red-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-red-400"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Delete Ride
+          </button>
+        </div>
       </div>
+
+      {/* Editable Workout Journal Panel */}
+      {editingJournal && (
+        <form
+          onSubmit={handleSaveJournal}
+          className="rounded-2xl border border-orange-500/35 bg-white p-5 shadow-xs dark:bg-slate-900/90"
+        >
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Workout Journal &amp; Classification
+            </h2>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Manually changing Ride Type locks it from auto-reclassification on profile updates.
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Ride Title
+              </span>
+              <input
+                type="text"
+                required
+                value={draftTitle}
+                onChange={(e) => setDraftTitle(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Workout Type
+              </span>
+              <select
+                value={draftType}
+                onChange={(e) => setDraftType(e.target.value as WorkoutType)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              >
+                {WORKOUT_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {WORKOUT_TYPE_LABELS[t]}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Route / World Name
+              </span>
+              <input
+                type="text"
+                placeholder="e.g. Alpe d'Huez, Biketerra Loop"
+                value={draftRouteName}
+                onChange={(e) => setDraftRouteName(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+          </div>
+
+          {/* RPE 1-10 Selector */}
+          <div className="mt-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Perceived Exertion (RPE 1–10)
+              </span>
+              {draftRpe != null && (
+                <button
+                  type="button"
+                  onClick={() => setDraftRpe(null)}
+                  className="text-[11px] font-semibold text-slate-400 hover:text-slate-600"
+                >
+                  Clear RPE
+                </button>
+              )}
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((val) => {
+                const active = draftRpe === val;
+                return (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setDraftRpe(val)}
+                    title={RPE_DESCRIPTIONS[val]}
+                    className={`h-8 w-9 rounded-lg text-xs font-bold tabular-nums transition ${
+                      active
+                        ? 'bg-orange-500 text-white shadow-xs'
+                        : 'border border-slate-200 bg-slate-50 text-slate-600 hover:border-orange-500/50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                    }`}
+                  >
+                    {val}
+                  </button>
+                );
+              })}
+              {draftRpe != null && (
+                <span className="self-center pl-2 text-xs font-semibold text-orange-500">
+                  {RPE_DESCRIPTIONS[draftRpe]}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-4">
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Ride Notes
+              </span>
+              <textarea
+                rows={3}
+                placeholder="How did your legs, breathing, fueling, or pacing feel?"
+                value={draftNotes}
+                onChange={(e) => setDraftNotes(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+          </div>
+
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingJournal(false)}
+              className="rounded-xl px-3.5 py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={savingJournal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-orange-600 disabled:opacity-50"
+            >
+              {savingJournal ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              Save Journal
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Explainable KPI Grid */}
       <section className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-6">
@@ -448,6 +817,8 @@ export const WorkoutPreviewPage: React.FC = () => {
             normalizedPower: workout.normalizedPower,
             avgPower: workout.avgPower,
             ftpWatts: workout.ftpUsed,
+            age: riderAge,
+            sex: riderSex,
           }}
         />
         <MetricCard
@@ -468,6 +839,8 @@ export const WorkoutPreviewPage: React.FC = () => {
             normalizedPower: workout.normalizedPower,
             intensityFactor: workout.intensityFactor,
             ftpWatts: workout.ftpUsed,
+            age: riderAge,
+            sex: riderSex,
           }}
         />
         <MetricCard
@@ -481,6 +854,8 @@ export const WorkoutPreviewPage: React.FC = () => {
             avgHr: workout.avgHr,
             maxHr: workout.maxHr,
             lthr: workout.lthrUsed,
+            age: riderAge,
+            sex: riderSex,
           }}
         />
         <MetricCard
@@ -497,23 +872,29 @@ export const WorkoutPreviewPage: React.FC = () => {
             value: workout.efficiencyFactor,
             normalizedPower: workout.normalizedPower,
             avgHr: workout.avgHr,
+            age: riderAge,
+            sex: riderSex,
           }}
         />
         <MetricCard
-          metricKey="eftp"
-          label="Ride eFTP"
-          value={formatWatts(workout.eftpWatts)}
+          metricKey="w_per_kg"
+          label="Power-to-Weight"
+          value={workout.wPerKg != null ? `${workout.wPerKg.toFixed(2)} W/kg` : '—'}
           sublabel={
-            workout.wPerKg != null
-              ? `${workout.wPerKg.toFixed(2)} W/kg · ${formatKj(workout.workKj)}`
+            workout.eftpWatts != null
+              ? `Ride eFTP ${formatWatts(workout.eftpWatts)} · ${formatKj(workout.workKj)}`
               : formatKj(workout.workKj)
           }
           accentColor="#10b981"
           context={{
-            value: workout.eftpWatts,
+            value: workout.wPerKg,
+            normalizedPower: workout.normalizedPower,
+            avgPower: workout.avgPower,
             ftpWatts: workout.ftpUsed,
             weightKg: workout.weightUsedKg,
             best20mPower: best20m,
+            age: riderAge,
+            sex: riderSex,
           }}
         />
         {workout.draftStats.hasDraft ? (
@@ -552,7 +933,46 @@ export const WorkoutPreviewPage: React.FC = () => {
         )}
       </section>
 
-      {/* 1Hz Interactive Telemetry Chart */}
+      {/* Interactive Route Map (GPS Rides) */}
+      {workout.hasGps && streams && (
+        <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Interactive Route Map
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Hover over the 1Hz chart below to track your live position · Brushed segments highlight in cyan
+              </p>
+            </div>
+            <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                Start
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-full bg-red-500" />
+                Finish
+              </span>
+              {brushIndexRange && (
+                <span className="inline-flex items-center gap-1 text-cyan-500">
+                  <span className="h-2.5 w-2.5 rounded-full bg-cyan-400" />
+                  Brushed Slice
+                </span>
+              )}
+            </div>
+          </div>
+          <WorkoutRouteMap
+            streams={streams}
+            theme={theme}
+            cursorIndex={cursorIndex}
+            highlightRange={brushIndexRange}
+            className="h-[320px] w-full"
+          />
+        </section>
+      )}
+
+      {/* 1Hz Interactive Telemetry Chart + Brush-to-Inspect */}
       <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -560,14 +980,39 @@ export const WorkoutPreviewPage: React.FC = () => {
               1Hz Telemetry Explorer
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Zoom &amp; pan with mouse wheel or slider below
+              {brushMode
+                ? 'Drag horizontally across the chart to inspect any climb or interval'
+                : 'Zoom & pan with mouse wheel or slider · Enable Brush Segment to inspect any slice'}
               {pointMeta
-                ? ` · Displaying ${pointMeta.shown.toLocaleString()} of ${pointMeta.total.toLocaleString()} 1Hz points`
+                ? ` · ${pointMeta.shown.toLocaleString()} / ${pointMeta.total.toLocaleString()} pts`
                 : ''}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setBrushMode((b) => !b)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-bold transition ${
+                brushMode
+                  ? 'border-cyan-500 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
+                  : 'border-slate-300 bg-white text-slate-700 hover:border-cyan-500/50 hover:text-cyan-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+              }`}
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              {brushMode ? 'Brushing Active' : 'Brush Segment'}
+            </button>
+            {brushIndexRange && (
+              <button
+                type="button"
+                onClick={clearBrush}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2 py-1 font-semibold text-slate-500 hover:text-red-500 dark:border-slate-700 dark:text-slate-300"
+              >
+                <X className="h-3.5 w-3.5" />
+                Clear
+              </button>
+            )}
+            <span className="mx-1 hidden h-4 w-px bg-slate-200 dark:bg-slate-800 sm:inline-block" />
             {[
               { label: 'Power', active: showPower, set: setShowPower, color: '#f97316' },
               { label: 'HR', active: showHr, set: setShowHr, color: '#f43f5e' },
@@ -596,7 +1041,106 @@ export const WorkoutPreviewPage: React.FC = () => {
           </div>
         </div>
 
-        <EChart option={telemetryOption} className="h-[380px] w-full" />
+        <EChart
+          option={telemetryOption}
+          className="h-[380px] w-full"
+          onChartReady={(inst) => {
+            chartInstanceRef.current = inst;
+          }}
+          onEvents={telemetryEvents}
+        />
+
+        {/* Brushed Segment Live Inspector Panel */}
+        {(segmentLoading || segmentStats) && (
+          <div className="mt-4 rounded-xl border border-cyan-500/35 bg-cyan-500/6 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-cyan-700 dark:text-cyan-300">
+                <Crosshair className="h-4 w-4" />
+                Brushed Segment Inspector
+                {segmentStats && (
+                  <span className="font-mono font-normal text-slate-500 dark:text-slate-400">
+                    ({formatClockDuration(segmentStats.startSec)} →{' '}
+                    {formatClockDuration(segmentStats.endSec)} ·{' '}
+                    {formatDuration(segmentStats.durationSec)})
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={clearBrush}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+              >
+                Dismiss
+              </button>
+            </div>
+
+            {segmentLoading ? (
+              <div className="mt-3 flex items-center gap-2 text-xs text-slate-500">
+                <Loader2 className="h-4 w-4 animate-spin text-cyan-500" />
+                Computing 1Hz segment analytics…
+              </div>
+            ) : (
+              segmentStats && (
+                <div className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4 lg:grid-cols-8">
+                  <div className="rounded-lg bg-white/80 p-2.5 dark:bg-slate-900/80">
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">Avg / NP</div>
+                    <div className="mt-0.5 font-bold tabular-nums text-orange-500">
+                      {formatWatts(segmentStats.avgPower)} / {formatWatts(segmentStats.normalizedPower)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white/80 p-2.5 dark:bg-slate-900/80">
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">IF · W/kg</div>
+                    <div className="mt-0.5 font-bold tabular-nums text-slate-900 dark:text-white">
+                      {segmentStats.intensityFactor?.toFixed(2) ?? '—'} ·{' '}
+                      {segmentStats.wPerKg != null ? `${segmentStats.wPerKg.toFixed(2)}` : '—'}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white/80 p-2.5 dark:bg-slate-900/80">
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">Avg / Max HR</div>
+                    <div className="mt-0.5 font-bold tabular-nums text-rose-500">
+                      {formatBpm(segmentStats.avgHr)} / {formatBpm(segmentStats.maxHr)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white/80 p-2.5 dark:bg-slate-900/80">
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">Distance</div>
+                    <div className="mt-0.5 font-bold tabular-nums text-slate-900 dark:text-white">
+                      {formatDistance(segmentStats.distanceM, units)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white/80 p-2.5 dark:bg-slate-900/80">
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">Climb · Grade</div>
+                    <div className="mt-0.5 font-bold tabular-nums text-slate-900 dark:text-white">
+                      {formatElevation(segmentStats.elevationGainM, units)}
+                      {segmentStats.avgGradePct != null ? ` (${segmentStats.avgGradePct.toFixed(1)}%)` : ''}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white/80 p-2.5 dark:bg-slate-900/80">
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">Speed</div>
+                    <div className="mt-0.5 font-bold tabular-nums text-slate-900 dark:text-white">
+                      {formatSpeed(segmentStats.avgSpeedMps, units)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white/80 p-2.5 dark:bg-slate-900/80">
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">Cadence</div>
+                    <div className="mt-0.5 font-bold tabular-nums text-purple-500">
+                      {formatRpm(segmentStats.avgCadence)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white/80 p-2.5 dark:bg-slate-900/80">
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">
+                      {segmentStats.avgDraftPct != null ? 'Avg Draft' : 'Eff. Factor'}
+                    </div>
+                    <div className="mt-0.5 font-bold tabular-nums text-cyan-500">
+                      {segmentStats.avgDraftPct != null
+                        ? formatPercent(segmentStats.avgDraftPct)
+                        : segmentStats.efficiencyFactor?.toFixed(2) ?? '—'}
+                    </div>
+                  </div>
+                </div>
+              )
+            )}
+          </div>
+        )}
       </section>
 
       {/* Power Zones + Ride MMP */}
@@ -673,7 +1217,7 @@ export const WorkoutPreviewPage: React.FC = () => {
                 {laps.map((lap) => (
                   <tr key={lap.lapIndex} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="px-5 py-2.5 font-semibold text-slate-900 dark:text-white">
-                      Lap {lap.lapIndex + 1}
+                      Lap {lap.lapIndex}
                     </td>
                     <td className="px-3 py-2.5 text-right text-slate-700 dark:text-slate-200">
                       {formatClockDuration(lap.durationSec)}

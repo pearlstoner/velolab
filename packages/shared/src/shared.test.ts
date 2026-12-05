@@ -3,18 +3,21 @@ import {
   DEFAULT_HR_ZONES,
   DEFAULT_POWER_ZONES,
   METRIC_EXPLAINERS,
+  ageFromBirthYear,
   computeZoneRanges,
   convertDistance,
   convertElevation,
   convertSpeed,
   convertTemperature,
   convertWeight,
+  evaluateFullPowerProfile,
   findBenchmarkBand,
   formatDistance,
   formatDuration,
   formatElevation,
   formatSpeed,
   formatWeight,
+  getAgeBracket,
   getHrZone,
   getPowerZone,
   lbToKg,
@@ -100,5 +103,36 @@ describe('Metric explainers', () => {
 
     const band = findBenchmarkBand('aerobic_decoupling', 3.2);
     expect(band?.label).toContain('Coupled');
+  });
+
+  it('provides Masters 65–69 age-graded power benchmarks and age-aware coaching takeaways', () => {
+    expect(ageFromBirthYear(1958, 2026)).toBe(68);
+    expect(getAgeBracket(68).id).toBe('65-69');
+
+    const report = evaluateFullPowerProfile(
+      [
+        { durationSec: 5, label: '5s', watts: 680, wPerKg: 9.07, startSec: 0 },
+        { durationSec: 60, label: '1m', watts: 320, wPerKg: 4.27, startSec: 0 },
+        { durationSec: 300, label: '5m', watts: 215, wPerKg: 2.87, startSec: 0 },
+        { durationSec: 1200, label: '20m', watts: 185, wPerKg: 2.47, startSec: 0 },
+      ],
+      175,
+      75,
+      68,
+      'male'
+    );
+
+    expect(report.bracket.label).toBe('Masters 65–69');
+    const ftpEntry = report.entries.find((e) => e.key === 'ftp')!;
+    expect(ftpEntry.wPerKg).toBeCloseTo(2.33, 2);
+    expect(ftpEntry.tier?.id).toBe('good');
+    expect(report.ageGradedFtpEquivalentWPerKg).toBeGreaterThan(3.0);
+
+    const tssCoaching = METRIC_EXPLAINERS.tss.getCoachingTakeaway(140, {
+      value: 140,
+      age: 68,
+      sex: 'male',
+    });
+    expect(tssCoaching).toContain('Masters 65–69');
   });
 });

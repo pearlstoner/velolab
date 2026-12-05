@@ -133,35 +133,28 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               </div>
             </Link>
 
-            <nav className="hidden items-center gap-1 md:flex">
-              <Link
-                to="/"
-                className={`rounded-lg px-3 py-1.5 text-sm font-semibold transition ${
-                  location.pathname === '/'
-                    ? 'bg-orange-500/12 text-orange-600 dark:text-orange-400'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-900 dark:hover:text-white'
-                }`}
-              >
-                Dashboard
-              </Link>
-              <span
-                title="Coming in Phase 4"
-                className="cursor-default rounded-lg px-3 py-1.5 text-sm font-medium text-slate-400 dark:text-slate-600"
-              >
-                World Map
-              </span>
-              <span
-                title="Coming in Phase 4"
-                className="cursor-default rounded-lg px-3 py-1.5 text-sm font-medium text-slate-400 dark:text-slate-600"
-              >
-                Compare Lab
-              </span>
-              <span
-                title="Coming in Phase 4"
-                className="cursor-default rounded-lg px-3 py-1.5 text-sm font-medium text-slate-400 dark:text-slate-600"
-              >
-                Profile
-              </span>
+            <nav className="flex items-center gap-1">
+              {[
+                { to: '/', label: 'Dashboard' },
+                { to: '/map', label: 'World Map' },
+                { to: '/compare', label: 'Compare Lab' },
+                { to: '/profile', label: 'Profile' },
+              ].map((item) => {
+                const active = location.pathname === item.to;
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    className={`rounded-lg px-3 py-1.5 text-sm font-semibold transition ${
+                      active
+                        ? 'bg-orange-500/12 text-orange-600 dark:text-orange-400'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </Link>
+                );
+              })}
             </nav>
           </div>
 

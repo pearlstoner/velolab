@@ -390,6 +390,7 @@ function synthesizeDemoRide(
     endedAt,
     title: plan.title,
     workoutType: plan.workoutType,
+    workoutTypeManual: false,
     rpe: plan.rpe,
     notes: plan.notes,
     isDemo: true,
