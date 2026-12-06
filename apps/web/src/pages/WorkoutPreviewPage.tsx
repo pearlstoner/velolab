@@ -262,7 +262,7 @@ export const WorkoutPreviewPage: React.FC = () => {
     }
   };
 
-  const handleSaveExercises = async () => {
+  const handleSaveExercises = async (returnToList = false) => {
     if (!workout) return;
     setSavingExercises(true);
     try {
@@ -276,6 +276,9 @@ export const WorkoutPreviewPage: React.FC = () => {
       setJournalSavedToast(true);
       setTimeout(() => setJournalSavedToast(false), 2500);
       refreshData();
+      if (returnToList) {
+        navigate('/cross-training');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save exercises');
     } finally {
@@ -600,11 +603,17 @@ export const WorkoutPreviewPage: React.FC = () => {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <Link
-            to="/"
+            to={
+              workout.workoutType === 'strength' || workout.workoutType === 'hike'
+                ? '/cross-training'
+                : '/'
+            }
             className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 transition hover:text-orange-500 dark:text-slate-400"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Back to Dashboard
+            {workout.workoutType === 'strength' || workout.workoutType === 'hike'
+              ? 'Back to Strength & Hikes'
+              : 'Back to Dashboard'}
           </Link>
           <div className="mt-2 flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
@@ -1181,7 +1190,7 @@ export const WorkoutPreviewPage: React.FC = () => {
                 <button
                   type="button"
                   disabled={savingExercises}
-                  onClick={handleSaveExercises}
+                  onClick={() => handleSaveExercises(false)}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-orange-600 disabled:opacity-50"
                 >
                   {savingExercises ? (
@@ -1191,16 +1200,56 @@ export const WorkoutPreviewPage: React.FC = () => {
                   )}
                   Save Exercises
                 </button>
+                <button
+                  type="button"
+                  disabled={savingExercises}
+                  onClick={() => handleSaveExercises(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-orange-500/40 bg-orange-500/10 px-3 py-1.5 text-xs font-bold text-orange-600 hover:bg-orange-500 hover:text-white disabled:opacity-50 dark:text-orange-400"
+                >
+                  Save &amp; Back to List
+                </button>
               </div>
             )}
           </div>
 
           {editingExercises ? (
-            <StrengthExerciseEditor
-              exercises={draftExercises}
-              onChange={setDraftExercises}
-              units={units}
-            />
+            <div className="space-y-4">
+              <StrengthExerciseEditor
+                exercises={draftExercises}
+                onChange={setDraftExercises}
+                units={units}
+              />
+              <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200/80 pt-3 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingExercises(false)}
+                  className="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingExercises}
+                  onClick={() => handleSaveExercises(false)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-4 py-1.5 text-xs font-bold text-white hover:bg-orange-600 disabled:opacity-50"
+                >
+                  {savingExercises ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  Save Exercises
+                </button>
+                <button
+                  type="button"
+                  disabled={savingExercises}
+                  onClick={() => handleSaveExercises(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-orange-500/40 bg-orange-500/10 px-3.5 py-1.5 text-xs font-bold text-orange-600 hover:bg-orange-500 hover:text-white disabled:opacity-50 dark:text-orange-400"
+                >
+                  Save &amp; Back to List
+                </button>
+              </div>
+            </div>
           ) : workout.strengthExercises.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-300 px-4 py-6 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
               No exercises logged yet — click <strong>Add Exercises</strong> to document weights, sets &amp; reps for this session.
