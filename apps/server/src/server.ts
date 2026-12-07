@@ -13,12 +13,13 @@ import { extname, join, resolve } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
-import type {
-  ProfileSnapshot,
-  StrengthExercise,
-  WorkoutStreams,
-  WorkoutSummary,
-  WorkoutType,
+import {
+  estimateWorkoutCalories,
+  type ProfileSnapshot,
+  type StrengthExercise,
+  type WorkoutStreams,
+  type WorkoutSummary,
+  type WorkoutType,
 } from '@velolab/shared';
 import { createEmptyStreams } from './db/streams.js';
 import {
@@ -57,6 +58,7 @@ export interface WeeklyTrendPoint {
   weekStart: string;
   rideCount: number;
   tss: number;
+  totalKcal: number;
   durationSec: number;
   z2Hours: number;
   distanceM: number;
@@ -84,12 +86,16 @@ function isoWeekMonday(isoDate: string): string {
   return d.toISOString().slice(0, 10);
 }
 
-function buildWeeklyTrend(workouts: WorkoutSummary[]): WeeklyTrendPoint[] {
+function buildWeeklyTrend(
+  workouts: WorkoutSummary[],
+  profile: ProfileSnapshot
+): WeeklyTrendPoint[] {
   const byWeek = new Map<
     string,
     {
       rideCount: number;
       tss: number;
+      totalKcal: number;
       durationSec: number;
       distanceM: number;
       elevationGainM: number;
@@ -110,6 +116,7 @@ function buildWeeklyTrend(workouts: WorkoutSummary[]): WeeklyTrendPoint[] {
       bucket = {
         rideCount: 0,
         tss: 0,
+        totalKcal: 0,
         durationSec: 0,
         distanceM: 0,
         elevationGainM: 0,
@@ -124,6 +131,7 @@ function buildWeeklyTrend(workouts: WorkoutSummary[]): WeeklyTrendPoint[] {
     }
     bucket.rideCount++;
     bucket.tss += w.tss ?? 0;
+    bucket.totalKcal += estimateWorkoutCalories(w, profile).kcal ?? 0;
     bucket.durationSec += w.durationSec;
     bucket.distanceM += w.distanceM;
     bucket.elevationGainM += w.elevationGainM;
@@ -151,6 +159,7 @@ function buildWeeklyTrend(workouts: WorkoutSummary[]): WeeklyTrendPoint[] {
       weekStart,
       rideCount: b.rideCount,
       tss: Math.round(b.tss * 10) / 10,
+      totalKcal: Math.round(b.totalKcal),
       durationSec: Math.round(b.durationSec),
       z2Hours: Math.round((b.zoneSeconds[1] / 3600) * 100) / 100,
       distanceM: Math.round(b.distanceM),
@@ -781,8 +790,8 @@ export async function buildServer(
       const d = w.startedAt.slice(0, 10);
       return d >= startDate && d <= endDate;
     });
-    const weeklyTrend = buildWeeklyTrend(periodWorkouts);
     const currentProfile = db.getProfileForDate(today);
+    const weeklyTrend = buildWeeklyTrend(periodWorkouts, currentProfile);
     const eftpSuggestions = findEftpSuggestions(allWorkouts, currentProfile);
     const impliedProfile = computeImpliedProfileMetrics(allWorkouts, currentProfile);
     const cpModel = fitMonodCpModel(allTimeMmp, currentProfile.ftpWatts);

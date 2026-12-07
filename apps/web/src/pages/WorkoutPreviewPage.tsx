@@ -29,6 +29,7 @@ import {
   convertWeight,
   elevationUnit,
   estimateVo2Max,
+  estimateWorkoutCalories,
   evaluateVo2Max,
   formatBpm,
   formatClockDuration,
@@ -635,6 +636,7 @@ export const WorkoutPreviewPage: React.FC = () => {
     restingHr: profile?.restingHr ?? null,
   });
   const rideVo2Rating = evaluateVo2Max(rideVo2?.value ?? null, riderAge, riderSex);
+  const calorieEst = estimateWorkoutCalories(workout, profile);
   const typeColor = WORKOUT_TYPE_COLORS[workout.workoutType] ?? '#94a3b8';
 
   // Quick switcher: allWorkoutsList is sorted newest-first
@@ -767,6 +769,11 @@ export const WorkoutPreviewPage: React.FC = () => {
               <Mountain className="h-3.5 w-3.5" />
               {formatElevation(workout.elevationGainM, units)}
             </span>
+            {calorieEst.kcal != null && (
+              <span className="font-semibold text-orange-600 dark:text-orange-400">
+                {calorieEst.kcal.toLocaleString('en-US')} kcal
+              </span>
+            )}
             {workout.routeName && (
               <span className="inline-flex items-center gap-1">
                 <MapPin className="h-3.5 w-3.5 text-orange-500" />
@@ -1258,13 +1265,50 @@ export const WorkoutPreviewPage: React.FC = () => {
       </section>
       )}
 
-      {/* CP / Skiba Science & Heart-Rate Recovery Strip */}
-      {cpMetrics &&
-        (cpMetrics.bikeScore != null ||
-          cpMetrics.minWBalPct != null ||
-          cpMetrics.hrr60 != null) && (
-          <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-            {cpMetrics.bikeScore != null && (
+      {/* Energy & Fueling + CP / Skiba Science & Heart-Rate Recovery Strip */}
+      {(calorieEst.kcal != null ||
+        (cpMetrics &&
+          (cpMetrics.bikeScore != null ||
+            cpMetrics.minWBalPct != null ||
+            cpMetrics.hrr60 != null))) && (
+          <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+            {calorieEst.kcal != null && (
+              <MetricCard
+                metricKey="calories"
+                label="Energy & Fueling"
+                value={`${calorieEst.kcal.toLocaleString('en-US')} kcal`}
+                badge={{
+                  text: calorieEst.sourceLabel,
+                  color: calorieEst.source === 'power_kj' ? '#10b981' : '#f97316',
+                }}
+                sublabel={
+                  [
+                    calorieEst.kcalPerHour != null ? `${calorieEst.kcalPerHour} kcal/hr` : null,
+                    calorieEst.fatPct != null && calorieEst.carbPct != null
+                      ? `~${calorieEst.fatPct}% Fat / ${calorieEst.carbPct}% Carb`
+                      : calorieEst.deviceCalories != null &&
+                          Math.abs(calorieEst.deviceCalories - calorieEst.kcal) >= 20
+                        ? `Watch: ${calorieEst.deviceCalories} kcal`
+                        : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || undefined
+                }
+                accentColor="#f97316"
+                context={{
+                  value: calorieEst.kcal,
+                  kcalPerHour: calorieEst.kcalPerHour,
+                  fatPct: calorieEst.fatPct,
+                  carbPct: calorieEst.carbPct,
+                  deviceCalories: calorieEst.deviceCalories,
+                  caloriesSource: calorieEst.source,
+                  caloriesFormula: calorieEst.formulaText,
+                  age: riderAge,
+                  sex: riderSex,
+                }}
+              />
+            )}
+            {cpMetrics?.bikeScore != null && (
               <MetricCard
                 metricKey="bikescore"
                 label="BikeScore (Skiba)"
@@ -1288,7 +1332,7 @@ export const WorkoutPreviewPage: React.FC = () => {
                 }}
               />
             )}
-            {cpMetrics.minWBalPct != null && cpModel && (
+            {cpMetrics?.minWBalPct != null && cpModel && (
               <MetricCard
                 metricKey="w_prime_bal"
                 label="W'bal Tank Min"
@@ -1320,7 +1364,7 @@ export const WorkoutPreviewPage: React.FC = () => {
                 }}
               />
             )}
-            {cpMetrics.hrr60 != null && (
+            {cpMetrics?.hrr60 != null && (
               <MetricCard
                 metricKey="hrr_60s"
                 label="HR Recovery (60s)"

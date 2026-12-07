@@ -24,6 +24,7 @@ import {
   convertWeight,
   distanceUnit,
   elevationUnit,
+  estimateWorkoutCalories,
   formatBpm,
   formatDistance,
   formatDuration,
@@ -528,6 +529,7 @@ export const CrossTrainingPage: React.FC = () => {
             {visibleSessions.map((s) => {
               const isStrength = s.workoutType === 'strength';
               const volKg = computeTotalVolumeKg(s.strengthExercises);
+              const calEst = estimateWorkoutCalories(s);
               const muscleGroups = Array.from(
                 new Set(s.strengthExercises.map((ex) => ex.muscleGroup))
               );
@@ -585,6 +587,11 @@ export const CrossTrainingPage: React.FC = () => {
                         <Clock className="h-3.5 w-3.5" />
                         {formatDuration(s.durationSec)}
                       </span>
+                      {calEst.kcal != null && (
+                        <span className="font-semibold text-orange-600 dark:text-orange-400">
+                          ~{calEst.kcal.toLocaleString('en-US')} kcal
+                        </span>
+                      )}
                       {isStrength ? (
                         <>
                           {s.strengthExercises.length > 0 && (

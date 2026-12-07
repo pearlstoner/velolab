@@ -11,6 +11,7 @@ import {
   convertTemperature,
   convertWeight,
   estimateVo2Max,
+  estimateWorkoutCalories,
   evaluateFullPowerProfile,
   evaluateVo2Max,
   findBenchmarkBand,
@@ -144,5 +145,53 @@ describe('Metric explainers', () => {
     const rating = evaluateVo2Max(vo2!.value, 68, 'male');
     expect(rating?.tierLabel).toBe('Excellent');
     expect(rating?.ageGroupLabel).toBe('Age 60–69');
+  });
+
+  it('estimates honest cross-sport active calories (1:1 power kJ, conservative strength HR+lifts, hike Keytel)', () => {
+    const profile = { birthYear: 1958, sex: 'male' as const, weightKg: 83.5 };
+
+    // Cycling with power: 1 kJ ≈ 1 kcal + higher fat % in Zone 2
+    const z2Ride = estimateWorkoutCalories(
+      {
+        workoutType: 'endurance',
+        durationSec: 3600,
+        workKj: 420,
+        calories: 510,
+        avgHr: 128,
+        intensityFactor: 0.70,
+        weightUsedKg: 83.5,
+        rpe: 4,
+        strengthExercises: [],
+      },
+      profile
+    );
+    expect(z2Ride.source).toBe('power_kj');
+    expect(z2Ride.kcal).toBe(420);
+    expect(z2Ride.kcalPerHour).toBe(420);
+    expect(z2Ride.fatPct).toBeGreaterThanOrEqual(50);
+
+    // Strength: conservative blend vs inflated watch calorie claim
+    const gym = estimateWorkoutCalories(
+      {
+        workoutType: 'strength',
+        durationSec: 2700, // 45 min
+        workKj: null,
+        calories: 440, // typical inflated watch claim
+        avgHr: 112,
+        intensityFactor: null,
+        weightUsedKg: 83.5,
+        rpe: 6,
+        strengthExercises: [
+          { name: 'Squat', muscleGroup: 'legs', sets: 3, reps: 10, weightKg: 40 },
+          { name: 'Bench', muscleGroup: 'upper', sets: 3, reps: 10, weightKg: 45 },
+        ],
+      },
+      profile
+    );
+    expect(gym.source).toBe('strength_hr_lifts');
+    expect(gym.kcal).not.toBeNull();
+    expect(gym.kcal!).toBeGreaterThan(150);
+    expect(gym.kcal!).toBeLessThan(350);
+    expect(gym.deviceCalories).toBe(440);
   });
 });

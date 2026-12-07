@@ -32,6 +32,7 @@ export interface WeeklyTrendPoint {
   weekStart: string;
   rideCount: number;
   tss: number;
+  totalKcal: number;
   durationSec: number;
   z2Hours: number;
   distanceM: number;

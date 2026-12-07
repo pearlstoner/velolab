@@ -487,7 +487,8 @@ export type MetricKey =
   | 'acwr'
   | 'ctl_ramp'
   | 'hrr_60s'
-  | 'recovery_time';
+  | 'recovery_time'
+  | 'calories';
 
 export interface MetricBenchmarkBand {
   label: string;
@@ -529,6 +530,12 @@ export interface MetricExplainerContext {
   hrrRecoveryHr?: number | null;
   recoveryHours?: number | null;
   recoveryFormula?: string | null;
+  kcalPerHour?: number | null;
+  fatPct?: number | null;
+  carbPct?: number | null;
+  deviceCalories?: number | null;
+  caloriesSource?: string | null;
+  caloriesFormula?: string | null;
   draftingPctOfRide?: number | null;
   avgPowerDrafting?: number | null;
   avgPowerSolo?: number | null;

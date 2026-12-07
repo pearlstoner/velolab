@@ -23,6 +23,7 @@ import {
   WORKOUT_TYPES,
   ageFromBirthYear,
   estimateVo2Max,
+  estimateWorkoutCalories,
   evaluateVo2Max,
   formatDistance,
   formatDuration,
@@ -863,6 +864,9 @@ export const DashboardPage: React.FC = () => {
   const cpModel = overview!.cpModel;
   const weeklyRowsDesc = [...(overview?.weeklyTrend ?? [])].reverse();
   const currentWeekZ2Hours = weeklyRowsDesc[0]?.z2Hours ?? 0;
+  const periodActiveKcal = workouts
+    .filter((w) => !w.isCroppedSubset)
+    .reduce((sum, w) => sum + (estimateWorkoutCalories(w, profile).kcal ?? 0), 0);
 
   const acwrBadge =
     latestPmc?.acwr == null
@@ -1029,6 +1033,13 @@ export const DashboardPage: React.FC = () => {
                 {formatKj(period.totalWorkKj)}
               </strong>
             </span>
+            {periodActiveKcal > 0 && (
+              <span>
+                <strong className="text-orange-600 dark:text-orange-400">
+                  {periodActiveKcal.toLocaleString('en-US')} kcal
+                </strong>
+              </span>
+            )}
           </div>
         </div>
 
@@ -1391,6 +1402,7 @@ export const DashboardPage: React.FC = () => {
                   <th className="px-2.5 py-2 text-right">Total Time</th>
                   <th className="px-2.5 py-2 text-right text-blue-600 dark:text-blue-400">Zone 2</th>
                   <th className="px-2.5 py-2 text-right">TSS</th>
+                  <th className="px-2.5 py-2 text-right">kcal</th>
                   <th className="px-2.5 py-2 text-right">Distance</th>
                   <th className="px-2.5 py-2 text-right">Climb</th>
                   <th className="px-2.5 py-2 text-right">Avg EF</th>
@@ -1420,6 +1432,9 @@ export const DashboardPage: React.FC = () => {
                     </td>
                     <td className="px-2.5 py-2 text-right font-bold text-orange-600 dark:text-orange-400">
                       {Math.round(w.tss)}
+                    </td>
+                    <td className="px-2.5 py-2 text-right font-semibold text-slate-700 dark:text-slate-200">
+                      {w.totalKcal > 0 ? w.totalKcal.toLocaleString('en-US') : '—'}
                     </td>
                     <td className="px-2.5 py-2 text-right text-slate-600 dark:text-slate-300">
                       {formatDistance(w.distanceM, units)}

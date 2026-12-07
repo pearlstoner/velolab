@@ -829,6 +829,48 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
       return `Deep accumulated load (~${(value / 24).toFixed(1)} days to neutral Form) — take 2–3 easy days so your body absorbs the training.`;
     },
   },
+
+  calories: {
+    key: 'calories',
+    title: 'Active Energy & Fueling (kcal)',
+    shortLabel: 'Calories',
+    category: 'ride',
+    shortTooltip:
+      'Weight-management-honest active calorie burn — exact 1:1 from power kJ on the bike, and resistance-corrected HR + lifts in the gym.',
+    whatItMeasures:
+      'Total active kilocalories (kcal) expended during the session, burn rate (kcal/hr), and (for cycling) estimated fat vs. carbohydrate fuel mix from Intensity Factor.',
+    whyItMatters:
+      'Power-meter cycling calories (1 kJ ≈ 1 kcal) are accurate within ~5–10%. In contrast, watches routinely overestimate strength-training calories by 20–40%, which can sabotage weight-loss goals if you eat those calories back.',
+    formulaText:
+      'Cycling: 1 kJ ≈ 1 kcal (23.9% efficiency)  |  Strength: 55% Keytel HR (×0.82) + 45% ACSM Lifts METs  |  Hike: Keytel (2005)',
+    benchmarks: [
+      { label: 'Light (<250 kcal)', min: 0, max: 250, color: '#64748b', summary: 'Short spin, mobility, or light gym work' },
+      { label: 'Moderate (250–500 kcal)', min: 250, max: 500, color: '#3b82f6', summary: 'Solid 45–60m Z2 ride or full strength session' },
+      { label: 'Substantial (500–900 kcal)', min: 500, max: 900, color: '#10b981', summary: 'Long endurance ride or steep hike' },
+      { label: 'Big Fuel Day (900+ kcal)', min: 900, max: null, color: '#f97316', summary: 'High energy demand — refuel carbs & protein' },
+    ],
+    buildLiveFormula: (ctx) => ctx.caloriesFormula ?? (ctx.value != null ? `Active energy ≈ ${Math.round(ctx.value)} kcal` : null),
+    getCoachingTakeaway: (value, ctx) => {
+      if (value == null) return 'Requires power, heart rate, or device calorie data.';
+      const watchNote =
+        ctx.deviceCalories != null && Math.abs(ctx.deviceCalories - value) >= 20
+          ? ` (Watch reported ${ctx.deviceCalories} kcal — VeloLab's estimate is ${
+              value < ctx.deviceCalories ? 'more conservative to avoid over-counting' : 'adjusted for your profile'
+            }.)`
+          : '';
+      const fuelNote =
+        ctx.fatPct != null && ctx.carbPct != null
+          ? ` Estimated fuel mix: ~${ctx.fatPct}% fat / ${ctx.carbPct}% carbs.`
+          : '';
+      const proteinTip =
+        ctx.age != null && ctx.age >= 55
+          ? ' For fat loss while protecting muscle, aim for 25–35g protein post-workout and avoid eating back 100% of active kcal.'
+          : ' When targeting weight loss, avoid eating back 100% of active kcal; focus on lean protein and hydration post-workout.';
+      return `Burned ~${Math.round(value)} active kcal${
+        ctx.kcalPerHour ? ` (${Math.round(ctx.kcalPerHour)} kcal/hr)` : ''
+      }.${fuelNote}${watchNote}${proteinTip}`;
+    },
+  },
 };
 
 export function getMetricExplainer(key: MetricKey): MetricExplainerDefinition {
