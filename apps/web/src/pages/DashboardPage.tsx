@@ -999,10 +999,14 @@ export const DashboardPage: React.FC = () => {
             Performance Overview · Click any metric for live formula &amp; coaching
           </h1>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-slate-500 dark:text-slate-400">
-            <span className="inline-flex items-center gap-1">
+            <a
+              href="#workout-feed"
+              className="inline-flex items-center gap-1 rounded-full bg-orange-500/10 px-2.5 py-0.5 font-semibold text-orange-600 transition hover:bg-orange-500/20 dark:text-orange-400"
+              title="Jump straight to your Workout Feed"
+            >
               <Flame className="h-3.5 w-3.5 text-orange-500" />
-              <strong className="text-slate-800 dark:text-slate-200">{period.rideCount}</strong> rides
-            </span>
+              <strong>{period.rideCount}</strong> rides ↓
+            </a>
             <span className="inline-flex items-center gap-1">
               <Timer className="h-3.5 w-3.5 text-cyan-500" />
               <strong className="text-slate-800 dark:text-slate-200">
@@ -1524,7 +1528,10 @@ export const DashboardPage: React.FC = () => {
       )}
 
       {/* Searchable / Filterable Workout Feed */}
-      <section className="rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+      <section
+        id="workout-feed"
+        className="scroll-mt-20 rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-slate-800">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
