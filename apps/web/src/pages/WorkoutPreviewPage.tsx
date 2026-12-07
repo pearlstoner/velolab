@@ -41,8 +41,10 @@ import {
   formatWatts,
   weightUnit,
   type MmpPoint,
+  type MonodCpModel,
   type PersonalRecord,
   type ProfileSnapshot,
+  type RideCpMetrics,
   type SegmentAnalytics,
   type StrengthExercise,
   type WorkoutLap,
@@ -117,6 +119,9 @@ export const WorkoutPreviewPage: React.FC = () => {
   const [laps, setLaps] = useState<WorkoutLap[]>([]);
   const [prs, setPrs] = useState<PersonalRecord[]>([]);
   const [allTimeMmp, setAllTimeMmp] = useState<MmpPoint[]>([]);
+  const [cpModel, setCpModel] = useState<MonodCpModel | null>(null);
+  const [cpMetrics, setCpMetrics] = useState<RideCpMetrics | null>(null);
+  const [wBalPct, setWBalPct] = useState<Array<number | null>>([]);
   const [streams, setStreams] = useState<WorkoutStreams | null>(null);
   const [pointMeta, setPointMeta] = useState<{ shown: number; total: number } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -127,6 +132,7 @@ export const WorkoutPreviewPage: React.FC = () => {
   const [showHr, setShowHr] = useState(true);
   const [showElevation, setShowElevation] = useState(true);
   const [showDraft, setShowDraft] = useState(true);
+  const [showWBal, setShowWBal] = useState(false);
   const [showCadence, setShowCadence] = useState(false);
 
   // MapLibre <-> ECharts cursor sync + Brush-to-Inspect
@@ -173,6 +179,11 @@ export const WorkoutPreviewPage: React.FC = () => {
         setLaps(detail.laps);
         setPrs(detail.prs);
         setAllTimeMmp(detail.allTimeMmp);
+        setCpModel(detail.cpModel ?? streamRes.cpModel ?? null);
+        setCpMetrics(detail.cpMetrics ?? streamRes.cpMetrics ?? null);
+        setWBalPct(streamRes.wBalPct ?? []);
+        const minWBal = detail.cpMetrics?.minWBalPct ?? streamRes.cpMetrics?.minWBalPct ?? null;
+        setShowWBal(minWBal != null && minWBal < 98);
         setStreams(streamRes.streams);
         setPointMeta({
           shown: streamRes.pointCount,
@@ -395,6 +406,20 @@ export const WorkoutPreviewPage: React.FC = () => {
       });
     }
 
+    if (showWBal && wBalPct.length > 0) {
+      series.push({
+        name: "W'bal (%)",
+        type: 'line',
+        yAxisIndex: 3,
+        showSymbol: false,
+        smooth: true,
+        itemStyle: { color: '#8b5cf6' },
+        lineStyle: { width: 1.8, color: '#8b5cf6' },
+        areaStyle: { color: 'rgba(139,92,246,0.14)' },
+        data: wBalPct,
+      });
+    }
+
     if (showCadence) {
       series.push({
         name: 'Cadence (rpm)',
@@ -491,7 +516,9 @@ export const WorkoutPreviewPage: React.FC = () => {
     showHr,
     showElevation,
     showDraft,
+    showWBal,
     showCadence,
+    wBalPct,
     brushMode,
     isDark,
     textColor,
@@ -1154,6 +1181,96 @@ export const WorkoutPreviewPage: React.FC = () => {
       </section>
       )}
 
+      {/* CP / Skiba Science & Heart-Rate Recovery Strip */}
+      {cpMetrics &&
+        (cpMetrics.bikeScore != null ||
+          cpMetrics.minWBalPct != null ||
+          cpMetrics.hrr60 != null) && (
+          <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+            {cpMetrics.bikeScore != null && (
+              <MetricCard
+                metricKey="bikescore"
+                label="BikeScore (Skiba)"
+                value={String(Math.round(cpMetrics.bikeScore))}
+                sublabel={
+                  cpMetrics.xPower != null && cpModel
+                    ? `xPower ${Math.round(cpMetrics.xPower)} W · CP ${cpModel.cpWatts} W${
+                        workout.tss != null ? ` (vs TSS ${Math.round(workout.tss)})` : ''
+                      }`
+                    : undefined
+                }
+                accentColor="#f97316"
+                context={{
+                  value: cpMetrics.bikeScore,
+                  xPower: cpMetrics.xPower,
+                  cpWatts: cpModel?.cpWatts ?? workout.ftpUsed,
+                  tss: workout.tss,
+                  durationSec: workout.durationSec,
+                  age: riderAge,
+                  sex: riderSex,
+                }}
+              />
+            )}
+            {cpMetrics.minWBalPct != null && cpModel && (
+              <MetricCard
+                metricKey="w_prime_bal"
+                label="W'bal Tank Min"
+                value={`${cpMetrics.minWBalPct.toFixed(0)}%`}
+                badge={
+                  cpMetrics.minWBalPct < 30
+                    ? { text: 'Deep Match Burn', color: '#f43f5e' }
+                    : cpMetrics.minWBalPct < 70
+                      ? { text: 'Hard Efforts', color: '#f59e0b' }
+                      : { text: 'Aerobic Steady', color: '#10b981' }
+                }
+                sublabel={
+                  cpMetrics.minWBalKj != null
+                    ? `${cpMetrics.minWBalKj.toFixed(1)} / ${(cpModel.wPrimeJoules / 1000).toFixed(1)} kJ left${
+                        cpMetrics.maxWPrimeDepletedKj != null && cpMetrics.maxWPrimeDepletedKj > 0.1
+                          ? ` · Burned ${cpMetrics.maxWPrimeDepletedKj.toFixed(1)} kJ`
+                          : ' · Stayed below CP'
+                      }`
+                    : undefined
+                }
+                accentColor="#8b5cf6"
+                context={{
+                  value: cpMetrics.minWBalPct,
+                  minWBalPct: cpMetrics.minWBalPct,
+                  cpWatts: cpModel.cpWatts,
+                  wPrimeKj: Number((cpModel.wPrimeJoules / 1000).toFixed(1)),
+                  age: riderAge,
+                  sex: riderSex,
+                }}
+              />
+            )}
+            {cpMetrics.hrr60 != null && (
+              <MetricCard
+                metricKey="hrr_60s"
+                label="HR Recovery (60s)"
+                value={`-${cpMetrics.hrr60.dropBpm} bpm`}
+                badge={
+                  cpMetrics.hrr60.dropBpm >= 30
+                    ? { text: 'Strong', color: '#10b981' }
+                    : cpMetrics.hrr60.dropBpm >= 20
+                      ? { text: 'Good', color: '#3b82f6' }
+                      : cpMetrics.hrr60.dropBpm >= 12
+                        ? { text: 'Moderate', color: '#f59e0b' }
+                        : { text: 'Low', color: '#f43f5e' }
+                }
+                sublabel={`${cpMetrics.hrr60.peakHr} → ${cpMetrics.hrr60.recoveryHr} bpm at ${formatClockDuration(cpMetrics.hrr60.peakAtSec)}`}
+                accentColor="#ec4899"
+                context={{
+                  value: cpMetrics.hrr60.dropBpm,
+                  hrrPeakHr: cpMetrics.hrr60.peakHr,
+                  hrrRecoveryHr: cpMetrics.hrr60.recoveryHr,
+                  age: riderAge,
+                  sex: riderSex,
+                }}
+              />
+            )}
+          </section>
+        )}
+
       {/* Strength Exercise Log (for Strength workouts) */}
       {workout.workoutType === 'strength' && (
         <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
@@ -1389,6 +1506,9 @@ export const WorkoutPreviewPage: React.FC = () => {
               { label: 'Elevation', active: showElevation, set: setShowElevation, color: '#64748b' },
               ...(workout.draftStats.hasDraft
                 ? [{ label: 'Draft %', active: showDraft, set: setShowDraft, color: '#22d3ee' }]
+                : []),
+              ...(wBalPct.length > 0
+                ? [{ label: "W'bal %", active: showWBal, set: setShowWBal, color: '#8b5cf6' }]
                 : []),
               { label: 'Cadence', active: showCadence, set: setShowCadence, color: '#a855f7' },
             ].map((ch) => (

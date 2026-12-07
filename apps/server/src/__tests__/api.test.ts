@@ -180,6 +180,22 @@ describe('VeloLab HTTP API', () => {
     const detailAfter = await app.inject({ method: 'GET', url: `/api/workouts/${workoutId}` });
     expect(detailAfter.json().workout.ftpUsed).toBe(300);
     expect(detailAfter.json().workout.intensityFactor).toBeCloseTo(250 / 300, 2);
+    expect(detailAfter.json().cpModel).toBeDefined();
+    expect(detailAfter.json().cpMetrics.bikeScore).toBeGreaterThan(0);
+
+    const overviewRes = await app.inject({ method: 'GET', url: '/api/analytics/overview?range=all' });
+    expect(overviewRes.statusCode).toBe(200);
+    const ov = overviewRes.json();
+    expect(ov.cpModel.cpWatts).toBeGreaterThan(0);
+    expect(ov.recovery).toBeDefined();
+    expect(typeof ov.recovery.hoursToZeroTsb).toBe('number');
+    expect(ov.weeklyTrend.length).toBeGreaterThan(0);
+    expect(typeof ov.weeklyTrend[0].z2Hours).toBe('number');
+
+    const streamCheck = await app.inject({ method: 'GET', url: `/api/workouts/${workoutId}/streams` });
+    expect(streamCheck.statusCode).toBe(200);
+    expect(Array.isArray(streamCheck.json().wBalPct)).toBe(true);
+    expect(streamCheck.json().wBalPct.length).toBe(streamCheck.json().streams.elapsedSec.length);
   });
 
   it('computes lower-than-default implied eFTP, re-classifies auto workoutType, preserves manual workoutType, and saves age/sex', async () => {

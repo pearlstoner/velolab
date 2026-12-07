@@ -13,7 +13,15 @@ import {
   computePeriodComparison,
   computePersonalRecords,
   computePmcSeries,
+  computeRecoveryEstimate,
 } from '../analytics/pmc.js';
+import {
+  computeBikeScore,
+  computeHeartRateRecovery60,
+  computeWPrimeBal1Hz,
+  computeXPower,
+  fitMonodCpModel,
+} from '../analytics/cp.js';
 import { createEmptyStreams } from '../db/streams.js';
 
 const TEST_PROFILE: ProfileSnapshot = {
@@ -217,5 +225,76 @@ describe('Power & Physiological Analytics', () => {
     expect(cmp.periodA.totalTss).toBe(80);
     expect(cmp.periodB.totalTss).toBe(200);
     expect(cmp.deltas.tss).toBe(-120);
+
+    // ACWR, CTL ramp rate & transparent recovery estimate
+    expect(pmc[pmc.length - 1].ctlRampRate).not.toBeNull();
+    const rec = computeRecoveryEstimate(pmc);
+    expect(rec).not.toBeNull();
+    expect(rec!.hoursToZeroTsb).toBeGreaterThanOrEqual(0);
+    expect(rec!.formulaSummary).toContain('CTL');
+  });
+
+  it('fits Monod CP/W\' cleanly on hyperbolic MMP data and falls back safely on steady rides', () => {
+    // True CP = 220 W, W' = 18,000 J -> P(t) = 220 + 18000 / t
+    const hyperbolicMmp = [180, 300, 480, 720, 1200].map((t) => ({
+      durationSec: t,
+      label: `${t / 60}m`,
+      watts: 220 + 18000 / t,
+      wPerKg: (220 + 18000 / t) / 75,
+      startSec: 0,
+    }));
+    const fitted = fitMonodCpModel(hyperbolicMmp, 200);
+    expect(fitted.source).toBe('monod_fit');
+    expect(fitted.cpWatts).toBeCloseTo(220, 0);
+    expect(fitted.wPrimeJoules).toBeCloseTo(18000, -1);
+    expect(fitted.rSquared).toBeGreaterThan(0.99);
+
+    // Flat/steady ride (no max efforts): must fall back cleanly to FTP + 15 kJ
+    const steadyMmp = [180, 300, 720, 1200].map((t) => ({
+      durationSec: t,
+      label: `${t / 60}m`,
+      watts: 150,
+      wPerKg: 2.0,
+      startSec: 0,
+    }));
+    const fallback = fitMonodCpModel(steadyMmp, 155);
+    expect(fallback.source).toBe('ftp_fallback');
+    expect(fallback.cpWatts).toBe(155);
+    expect(fallback.wPrimeJoules).toBe(15000);
+  });
+
+  it('computes Skiba xPower, BikeScore, W\'bal 1Hz drain/recharge, and 60s HR Recovery', () => {
+    // 600s steady at 200 W followed by 120s surge at 300 W, then 180s recovery at 100 W
+    const power = new Float64Array([
+      ...Array(600).fill(200),
+      ...Array(120).fill(300),
+      ...Array(180).fill(100),
+    ]);
+    const xPower = computeXPower(power);
+    expect(xPower).not.toBeNull();
+    expect(xPower!).toBeGreaterThan(200);
+
+    const bikeScore = computeBikeScore(power.length, xPower, 200);
+    expect(bikeScore).not.toBeNull();
+    expect(bikeScore!).toBeGreaterThan(20);
+
+    const wBal = computeWPrimeBal1Hz(power, 200, 15000);
+    expect(wBal.wBalPct).toHaveLength(power.length);
+    // During 120s at 300 W (100 W above CP = 12,000 J), tank drains to ~20% (3,000 J left)
+    expect(wBal.minWBalPct).not.toBeNull();
+    expect(wBal.minWBalPct!).toBeCloseTo(20, 0);
+    // After 180s recovery at 100 W, tank should recharge significantly above min
+    expect(wBal.wBalPct[wBal.wBalPct.length - 1]).toBeGreaterThan(wBal.minWBalPct! + 15);
+
+    // HR trace: ramps to 168 bpm at t=100, then drops to 132 bpm at t=160 (-36 bpm HRR60)
+    const hr = new Float64Array(200).fill(130);
+    for (let i = 0; i <= 100; i++) hr[i] = 120 + Math.round((48 * i) / 100);
+    for (let i = 101; i < 200; i++) {
+      hr[i] = Math.max(125, 168 - Math.round(((i - 100) * 36) / 60));
+    }
+    const hrr = computeHeartRateRecovery60(hr);
+    expect(hrr).not.toBeNull();
+    expect(hrr!.peakHr).toBe(168);
+    expect(hrr!.dropBpm).toBe(36);
   });
 });

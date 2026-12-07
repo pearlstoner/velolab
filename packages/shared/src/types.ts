@@ -341,7 +341,47 @@ export interface PmcPoint {
   ctl: number; // 42-day fitness
   atl: number; // 7-day fatigue
   tsb: number; // Form = CTL_prev - ATL_prev
+  acwr: number | null; // ATL / CTL (null when CTL < 10)
+  ctlRampRate: number | null; // CTL_today - CTL_7d_ago (pts/week)
   formZone: FormZone;
+}
+
+export interface MonodCpModel {
+  cpWatts: number;
+  wPrimeJoules: number;
+  rSquared: number | null;
+  source: 'monod_fit' | 'ftp_fallback';
+  pointsUsed: number;
+  note: string;
+}
+
+export interface HeartRateRecovery {
+  peakHr: number;
+  recoveryHr: number;
+  dropBpm: number;
+  peakAtSec: number;
+  windowSec: number;
+}
+
+export interface RecoveryEstimate {
+  hoursToZeroTsb: number;
+  daysToZeroTsb: number;
+  currentCtl: number;
+  currentAtl: number;
+  currentTsb: number;
+  status: 'fresh' | 'recovering' | 'heavy';
+  formulaSummary: string;
+}
+
+export interface RideCpMetrics {
+  xPower: number | null;
+  bikeScore: number | null;
+  cpUsed: number;
+  wPrimeUsedJ: number;
+  minWBalPct: number | null;
+  minWBalKj: number | null;
+  maxWPrimeDepletedKj: number | null;
+  hrr60: HeartRateRecovery | null;
 }
 
 export interface PersonalRecord {
@@ -416,7 +456,13 @@ export type MetricKey =
   | 'avg_cadence'
   | 'avg_speed'
   | 'elevation_gain'
-  | 'vo2max';
+  | 'vo2max'
+  | 'bikescore'
+  | 'w_prime_bal'
+  | 'acwr'
+  | 'ctl_ramp'
+  | 'hrr_60s'
+  | 'recovery_time';
 
 export interface MetricBenchmarkBand {
   label: string;
@@ -448,6 +494,16 @@ export interface MetricExplainerContext {
   best5mPower?: number | null;
   vo2MaxSource?: '5m_power' | 'ftp' | 'hr_ratio' | null;
   restingHr?: number | null;
+  xPower?: number | null;
+  cpWatts?: number | null;
+  wPrimeKj?: number | null;
+  minWBalPct?: number | null;
+  acwr?: number | null;
+  ctlRampRate?: number | null;
+  hrrPeakHr?: number | null;
+  hrrRecoveryHr?: number | null;
+  recoveryHours?: number | null;
+  recoveryFormula?: string | null;
   draftingPctOfRide?: number | null;
   avgPowerDrafting?: number | null;
   avgPowerSolo?: number | null;

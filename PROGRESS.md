@@ -14,6 +14,14 @@
     - **Global Ride Explorer World Map (`/map`):** Interactive MapLibre world map displaying all GPS rides (`GET /api/map/rides`) with workout-type color coding, searchable sidebar, and clickable route overlay cards linking to `/workouts/:id`.
     - **Period Comparison Lab (`/compare`):** Side-by-side comparison of any two date ranges (`GET /api/analytics/compare`) with quick presets, delta KPI cards, overlaid MMP curves (Watts / W/kg), and Power & HR zone distribution comparisons.
     - **Navigation & Verification:** Activated `World Map`, `Compare Lab`, and `Profile` links in `Layout.tsx`, built all 3 workspaces (`npm run build`), and passed 20/20 unit & HTTP integration tests (`npm test`).
+  - **Phase 5 (Current — Cycling Science & Load Intelligence):**
+    - **W'bal 1Hz Trace & Critical Power Model (`apps/server/src/analytics/cp.ts`):** Monod–Scherrer hyperbolic fit (`P(t) = CP + W'/t`) overlaid on the Dashboard MMP curve (with safe FTP + 15 kJ fallback when rides are steady) + Skiba differential 1Hz `W'bal (%)` anaerobic tank overlay on the Workout Detail telemetry chart and `W'bal Tank Min` KPI card.
+    - **Skiba xPower & BikeScore:** `(xPower / CP)² × hours × 100` computed per ride and displayed next to Coggan TSS on Workout Detail for CP vs. FTP comparison.
+    - **Training Load Intelligence:** Daily `ACWR = ATL / CTL`, 7-day `CTL Ramp Rate`, and transparent `Recovery Estimate` (exact 0-TSS PMC decay hours/days until `TSB ≥ 0` showing live math) surfaced on the Dashboard with full clickable explainers.
+    - **Weekly Totals Dashboard & Zone 2 Hours:** Weekly summary table highlighting **Zone 2 hours**, total time, TSS, distance, climbing, Avg EF, Avg Decoupling %, and Peak eFTP per week.
+    - **Aerobic Decoupling (Pa:Hr) & eFTP Trend Chart:** Per-ride cardiac drift (with 5% target line) overlaid with ride eFTP alongside the Estimated VO2 Max trend.
+    - **Heart-Rate Recovery (HRR 60s):** Automated 60-second post-peak HR drop detection on 1Hz HR streams surfaced on Workout Detail (cycling, strength, and hikes).
+    - **Verified:** All 3 workspaces build cleanly (`npm run build`) and 22/22 tests pass (`npm test`).
 - **Repo Path:** `/var/mnt/projects/velolab`
 - **npm Cache:** `/var/mnt/projects/.npm-cache` (configured globally via `npm config set cache` to keep the small main disk clear)
 - **Runtime:** Node.js v26.14.0 (Arch distrobox), `node:sqlite`, TypeScript end-to-end.

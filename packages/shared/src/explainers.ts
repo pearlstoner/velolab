@@ -641,6 +641,194 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
       return `Estimated VO2 max of ${value.toFixed(1)} mL/kg/min. Set your Birth Year & Sex in Profile for age-graded longevity percentiles.`;
     },
   },
+
+  bikescore: {
+    key: 'bikescore',
+    title: 'BikeScore (Skiba CP Stress)',
+    shortLabel: 'BikeScore',
+    category: 'load',
+    shortTooltip:
+      'Dr. Philip Skiba’s Critical Power stress score using exponentially weighted xPower — the CP-based sibling of Coggan TSS.',
+    whatItMeasures:
+      'Quantifies ride physiological load relative to your Critical Power (CP) instead of FTP, using xPower (25s exponential moving average, 4th-power weighted) to better track rapid metabolic responses.',
+    whyItMatters:
+      'Comparing BikeScore side-by-side with TSS reveals whether your FTP and Critical Power tell the same story — big divergences mean your CP or FTP needs calibration.',
+    formulaText: 'BikeScore = (xPower / CP)² × Hours × 100',
+    benchmarks: [
+      { label: 'Low (<100)', min: 0, max: 100, color: '#3b82f6', summary: 'Easy / recoverable load' },
+      { label: 'Medium (100–200)', min: 100, max: 200, color: '#10b981', summary: 'Solid aerobic stimulus' },
+      { label: 'High (200–300)', min: 200, max: 300, color: '#f59e0b', summary: 'Multi-day recovery load' },
+      { label: 'Epic (300+)', min: 300, max: null, color: '#ef4444', summary: 'Deep metabolic fatigue' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.xPower == null || ctx.cpWatts == null || ctx.cpWatts <= 0 || ctx.durationSec == null) {
+        return null;
+      }
+      const hrs = ctx.durationSec / 3600;
+      return `(${r(ctx.xPower)} W xPower / ${r(ctx.cpWatts)} W CP)² × ${hrs.toFixed(2)} hr × 100 = ${r(ctx.value, 1)}`;
+    },
+    getCoachingTakeaway: (value, ctx) => {
+      if (value == null) return 'Requires 1Hz power data to compute xPower and BikeScore.';
+      const tssDiff = ctx.tss != null ? Math.round(value - ctx.tss) : null;
+      const diffNote =
+        tssDiff != null && Math.abs(tssDiff) >= 5
+          ? ` BikeScore is ${tssDiff > 0 ? `+${tssDiff}` : tssDiff} vs. Coggan TSS (${Math.round(ctx.tss!)}), reflecting the difference between your CP (${Math.round(ctx.cpWatts ?? 0)} W) and FTP.`
+          : ' Closely tracks your Coggan TSS, confirming consistent CP & FTP calibration.';
+      return `BikeScore of ${Math.round(value)}.${diffNote}`;
+    },
+  },
+
+  w_prime_bal: {
+    key: 'w_prime_bal',
+    title: "W'bal (Anaerobic Battery)",
+    shortLabel: "W'bal",
+    category: 'pacing',
+    shortTooltip:
+      'Minimum remaining anaerobic energy reserve (W′) during the ride — shows how deeply you burned your matches above Critical Power.',
+    whatItMeasures:
+      'Tracks your finite anaerobic energy tank (W′, in kJ) second-by-second using Skiba’s differential model: every watt above CP drains the tank; easing below CP exponentially recharges it.',
+    whyItMatters:
+      'Explains why legs suddenly "blow up" on a steep climb even when average power looks modest — hitting <20% W′bal means you emptied your anaerobic matches.',
+    formulaText: "Drain (P > CP): W'bal − (P − CP)·Δt  |  Recharge: τ = 546·e^(−0.01·D_CP) + 316",
+    benchmarks: [
+      { label: 'Full Tank (80–100%)', min: 80, max: null, color: '#10b981', summary: 'Purely aerobic / steady ride' },
+      { label: 'Moderate Dip (50–80%)', min: 50, max: 80, color: '#3b82f6', summary: 'Controlled surges or climbs' },
+      { label: 'Deep Dig (20–50%)', min: 20, max: 50, color: '#f59e0b', summary: 'Hard threshold / VO2 efforts' },
+      { label: 'Empty (<20%)', min: 0, max: 20, color: '#ef4444', summary: 'Near-maximal anaerobic depletion' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.minWBalPct == null || ctx.wPrimeKj == null || ctx.cpWatts == null) return null;
+      return `Min W'bal = ${r(ctx.minWBalPct, 0)}% of ${r(ctx.wPrimeKj, 1)} kJ tank (CP = ${r(ctx.cpWatts)} W)`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'Requires 1Hz power data to simulate W′bal.';
+      if (value >= 80) return 'You stayed solidly aerobic — plenty of matches left in the tank!';
+      if (value >= 50) return 'Controlled anaerobic efforts — you burned a few matches and recharged smoothly.';
+      if (value >= 20) return 'Deep anaerobic dig — check the W′bal trace on the 1Hz chart to see which climb or kick drained the tank.';
+      return 'Near-total W′ depletion (<20%)! That was a true maximal effort — prioritize recovery before your next hard session.';
+    },
+  },
+
+  acwr: {
+    key: 'acwr',
+    title: 'Acute:Chronic Workload Ratio (ACWR)',
+    shortLabel: 'ACWR',
+    category: 'load',
+    shortTooltip:
+      'Ratio of 7-day Fatigue (ATL) to 42-day Fitness (CTL) — tracks whether your recent load spike is safe or injury-prone.',
+    whatItMeasures:
+      'Divides acute 7-day load (ATL) by chronic 42-day load (CTL). Values between 0.8 and 1.3 represent the proven "sweet spot" for progressive adaptation without overtraining.',
+    whyItMatters:
+      'Sports-injury research (Gabbett et al.) shows that spiking ACWR above 1.5 sharply raises the risk of soft-tissue injury, illness, and burnout.',
+    formulaText: 'ACWR = ATL (7-day) / CTL (42-day)',
+    benchmarks: [
+      { label: 'Undertraining (<0.8)', min: 0, max: 0.8, color: '#64748b', summary: 'Deload / recovery week or detraining' },
+      { label: 'Sweet Spot (0.8–1.3)', min: 0.8, max: 1.3, color: '#10b981', summary: 'Optimal progressive fitness building' },
+      { label: 'Caution (1.3–1.5)', min: 1.3, max: 1.5, color: '#f59e0b', summary: 'Steep overload — monitor sleep & HRV' },
+      { label: 'High Risk (1.5+)', min: 1.5, max: null, color: '#ef4444', summary: 'Elevated injury & overreaching risk' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.atl == null || ctx.ctl == null || ctx.ctl <= 0) return null;
+      return `${r(ctx.atl, 1)} ATL / ${r(ctx.ctl, 1)} CTL = ${r(ctx.atl / ctx.ctl, 2)}`;
+    },
+    getCoachingTakeaway: (value, ctx) => {
+      if (value == null) return 'Requires at least ~10 CTL of ride history (2–3 weeks) for a meaningful ratio.';
+      const mastersCap = ctx.age != null && ctx.age >= 60 ? 1.3 : 1.5;
+      if (value < 0.8) return 'Low acute-to-chronic ratio — normal during a recovery week, or a cue to build steady volume.';
+      if (value <= mastersCap) return 'Right inside the sweet spot! Your short-term load is well-supported by your chronic fitness base.';
+      if (value <= 1.5) return 'Moderately elevated load spike — keep your next 1–2 rides in easy Zone 2 and watch morning HRV.';
+      return 'ACWR above 1.5 signals a sharp training spike — back off for 2–3 days to protect joints and lock in fitness.';
+    },
+  },
+
+  ctl_ramp: {
+    key: 'ctl_ramp',
+    title: 'CTL Ramp Rate (Weekly Fitness Climb)',
+    shortLabel: 'Ramp Rate',
+    category: 'load',
+    shortTooltip:
+      'How many CTL points your 42-day Fitness gained (or lost) over the past 7 days.',
+    whatItMeasures:
+      'Measures the slope of your Fitness curve (CTL_today − CTL_7_days_ago). Sustainable build blocks typically climb +3 to +7 pts/week (+2 to +4 for Masters 60+).',
+    whyItMatters:
+      'Climbing faster than +8 pts/week for consecutive weeks is one of the earliest warning signs of impending fatigue or burnout.',
+    formulaText: 'Ramp Rate = CTL_today − CTL_(today − 7d)',
+    benchmarks: [
+      { label: 'Deload (<0)', min: null, max: 0, color: '#64748b', summary: 'Tapering or recovery week' },
+      { label: 'Steady Build (0–5)', min: 0, max: 5, color: '#10b981', summary: 'Sustainable aerobic progression' },
+      { label: 'Aggressive (5–8)', min: 5, max: 8, color: '#f59e0b', summary: 'Fast build — plan a recovery week soon' },
+      { label: 'Too Steep (8+)', min: 8, max: null, color: '#ef4444', summary: 'Overreaching risk — ease back' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.ctlRampRate == null) return null;
+      return `7-Day CTL Change = ${ctx.ctlRampRate >= 0 ? '+' : ''}${r(ctx.ctlRampRate, 1)} pts/wk`;
+    },
+    getCoachingTakeaway: (value, ctx) => {
+      if (value == null) return 'Log at least 7 days of training to measure weekly CTL ramp rate.';
+      const mastersLimit = ctx.age != null && ctx.age >= 60 ? 5 : 8;
+      if (value < 0) return 'Negative ramp — great during a planned recovery week or taper.';
+      if (value <= mastersLimit) return 'Healthy, sustainable weekly fitness climb.';
+      return `Ramping at +${value.toFixed(1)} pts/wk is aggressive${ctx.age != null && ctx.age >= 60 ? ' for Masters 60+' : ''} — schedule an easy week every 3rd week so adaptation catches up.`;
+    },
+  },
+
+  hrr_60s: {
+    key: 'hrr_60s',
+    title: 'Heart-Rate Recovery (HRR 60s)',
+    shortLabel: 'HRR 60s',
+    category: 'cardio',
+    shortTooltip:
+      'How many beats per minute your heart rate drops in the first 60 seconds after your hardest effort.',
+    whatItMeasures:
+      'Scans the 1Hz heart-rate trace for your largest 60-second recovery drop after an elevated effort (e.g., easing into a cool-down or cresting a climb).',
+    whyItMatters:
+      'Fast 1-minute HR recovery reflects strong parasympathetic ("vagal") reactivation — one of the strongest clinical markers of cardiovascular fitness and longevity.',
+    formulaText: 'HRR_60s = Peak_HR(t) − HR(t + 60s)',
+    benchmarks: [
+      { label: 'Slow (<12 bpm)', min: 0, max: 12, color: '#ef4444', summary: 'Fatigued, overheated, or no cool-down recorded' },
+      { label: 'Fair (12–20 bpm)', min: 12, max: 20, color: '#f59e0b', summary: 'Normal baseline recovery' },
+      { label: 'Good (20–30 bpm)', min: 20, max: 30, color: '#3b82f6', summary: 'Healthy aerobic vagal tone' },
+      { label: 'Strong (30+ bpm)', min: 30, max: null, color: '#10b981', summary: 'Fast, resilient cardiovascular recovery' },
+    ],
+    buildLiveFormula: (ctx) => {
+      if (ctx.hrrPeakHr == null || ctx.hrrRecoveryHr == null) return null;
+      return `${r(ctx.hrrPeakHr)} bpm → ${r(ctx.hrrRecoveryHr)} bpm in 60s = −${r(ctx.hrrPeakHr - ctx.hrrRecoveryHr)} bpm`;
+    },
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'Requires a 1Hz HR stream with at least 60s of recovery after a hard effort (add a 3–5 min spin-down!).';
+      if (value >= 30) return `−${Math.round(value)} bpm in 60 seconds is strong parasympathetic recovery — a great sign of heart fitness and freshness.`;
+      if (value >= 20) return `−${Math.round(value)} bpm in 60 seconds — solid, healthy recovery rate.`;
+      return `−${Math.round(value)} bpm in 60s. Note: if you stopped recording immediately at the finish without a 3–5 min easy spin-down, HRR will look artificially small.`;
+    },
+  },
+
+  recovery_time: {
+    key: 'recovery_time',
+    title: 'Transparent Recovery Time',
+    shortLabel: 'Recovery',
+    category: 'load',
+    shortTooltip:
+      'Exact rest days/hours until your Form (TSB = CTL − ATL) returns to 0, showing the exact PMC decay math.',
+    whatItMeasures:
+      'Projects your current CTL (42-day decay) and ATL (7-day decay) forward with 0 TSS rest days until ATL falls back down to CTL (TSB ≥ 0).',
+    whyItMatters:
+      'Unlike black-box watch "recovery timers," this shows you the exact mathematical working from your own TSS, CTL, and ATL — and reminds you to cross-check with morning HRV and leg-lifting days.',
+    formulaText: 'Simulate 0 TSS/day: CTL_{d+1} = CTL_d·(41/42), ATL_{d+1} = ATL_d·(6/7) until CTL ≥ ATL',
+    benchmarks: [
+      { label: 'Ready Now (0h)', min: 0, max: 1, color: '#10b981', summary: 'Form (TSB) is already ≥ 0' },
+      { label: 'Light Recovery (1–24h)', min: 1, max: 25, color: '#3b82f6', summary: 'Fresh by tomorrow' },
+      { label: 'Moderate (24–72h)', min: 25, max: 73, color: '#f59e0b', summary: '1–3 easy days to clear fatigue' },
+      { label: 'Deep Fatigue (72h+)', min: 73, max: null, color: '#ef4444', summary: 'Multi-day recovery block recommended' },
+    ],
+    buildLiveFormula: (ctx) => ctx.recoveryFormula ?? null,
+    getCoachingTakeaway: (value) => {
+      if (value == null) return 'Import rides to compute recovery time.';
+      if (value <= 0) return 'Your Form (TSB) is already at or above zero — ready for a quality session (cross-check with sleep & HRV!).';
+      if (value <= 24) return 'Light residual fatigue — an easy Zone 2 spin or rest day puts you back at neutral Form by tomorrow.';
+      if (value <= 72) return `~${Math.round(value)} hours (~${(value / 24).toFixed(1)} days) of rest to reach neutral Form. Great window for a woods hike or gentle Zone 2 flush.`;
+      return `Deep accumulated load (~${(value / 24).toFixed(1)} days to neutral Form) — take 2–3 easy days so your body absorbs the training.`;
+    },
+  },
 };
 
 export function getMetricExplainer(key: MetricKey): MetricExplainerDefinition {

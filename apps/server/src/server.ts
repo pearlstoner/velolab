@@ -26,6 +26,7 @@ import {
   computeWorkoutAnalytics,
 } from './analytics/metrics.js';
 import { computeCoachingReport } from './analytics/coaching.js';
+import { computeRideCpAndWBal, fitMonodCpModel } from './analytics/cp.js';
 import { computeImpliedProfileMetrics } from './analytics/implied.js';
 import { mergeMmpCurves } from './analytics/mmp.js';
 import {
@@ -33,6 +34,7 @@ import {
   computePeriodSummary,
   computePersonalRecords,
   computePmcSeries,
+  computeRecoveryEstimate,
 } from './analytics/pmc.js';
 import {
   VeloDatabase,
@@ -55,10 +57,12 @@ export interface WeeklyTrendPoint {
   rideCount: number;
   tss: number;
   durationSec: number;
+  z2Hours: number;
   distanceM: number;
   elevationGainM: number;
   avgEf: number | null;
   avgDecoupling: number | null;
+  peakEftp: number | null;
   zoneSeconds: number[];
 }
 
@@ -92,6 +96,7 @@ function buildWeeklyTrend(workouts: WorkoutSummary[]): WeeklyTrendPoint[] {
       efCnt: number;
       decSum: number;
       decCnt: number;
+      peakEftp: number | null;
       zoneSeconds: number[];
     }
   >();
@@ -111,6 +116,7 @@ function buildWeeklyTrend(workouts: WorkoutSummary[]): WeeklyTrendPoint[] {
         efCnt: 0,
         decSum: 0,
         decCnt: 0,
+        peakEftp: null,
         zoneSeconds: [0, 0, 0, 0, 0, 0, 0],
       };
       byWeek.set(wk, bucket);
@@ -128,6 +134,9 @@ function buildWeeklyTrend(workouts: WorkoutSummary[]): WeeklyTrendPoint[] {
       bucket.decSum += w.aerobicDecouplingPct;
       bucket.decCnt++;
     }
+    if (w.eftpWatts !== null && (bucket.peakEftp === null || w.eftpWatts > bucket.peakEftp)) {
+      bucket.peakEftp = w.eftpWatts;
+    }
     for (const z of w.powerZones) {
       if (z.zone >= 1 && z.zone <= 7) {
         bucket.zoneSeconds[z.zone - 1] += z.seconds;
@@ -142,10 +151,12 @@ function buildWeeklyTrend(workouts: WorkoutSummary[]): WeeklyTrendPoint[] {
       rideCount: b.rideCount,
       tss: Math.round(b.tss * 10) / 10,
       durationSec: Math.round(b.durationSec),
+      z2Hours: Math.round((b.zoneSeconds[1] / 3600) * 100) / 100,
       distanceM: Math.round(b.distanceM),
       elevationGainM: Math.round(b.elevationGainM),
       avgEf: b.efCnt > 0 ? Math.round((b.efSum / b.efCnt) * 1000) / 1000 : null,
       avgDecoupling: b.decCnt > 0 ? Math.round((b.decSum / b.decCnt) * 100) / 100 : null,
+      peakEftp: b.peakEftp,
       zoneSeconds: b.zoneSeconds,
     }));
 }
@@ -470,6 +481,9 @@ export async function buildServer(
     const { byWorkoutId } = computePersonalRecords(allWorkouts);
     const allTimeMmp = mergeMmpCurves(allWorkouts.map((w) => w.mmp));
     const profile = db.getProfileForDate(workout.startedAt);
+    const cpModel = fitMonodCpModel(allTimeMmp, profile.ftpWatts);
+    const streams = db.getWorkoutStreams(id);
+    const cpMetrics = streams ? computeRideCpAndWBal(streams, cpModel).metrics : null;
 
     return {
       workout,
@@ -477,6 +491,8 @@ export async function buildServer(
       prs: byWorkoutId[id] ?? [],
       allTimeMmp,
       profile,
+      cpModel,
+      cpMetrics,
     };
   });
 
@@ -488,16 +504,37 @@ export async function buildServer(
     if (!Number.isInteger(id)) {
       return reply.code(400).send({ error: 'Invalid workout ID' });
     }
+    const workout = db.getWorkoutById(id);
     const streams = db.getWorkoutStreams(id);
-    if (!streams) {
+    if (!workout || !streams) {
       return reply.code(404).send({ error: 'Streams not found' });
     }
+    const allWorkouts = db.listWorkouts();
+    const allTimeMmp = mergeMmpCurves(allWorkouts.map((w) => w.mmp));
+    const profile = db.getProfileForDate(workout.startedAt);
+    const cpModel = fitMonodCpModel(allTimeMmp, profile.ftpWatts);
+    const { metrics: cpMetrics, wBalPctAligned } = computeRideCpAndWBal(streams, cpModel);
+
     const maxPoints = request.query.maxPoints ? Number(request.query.maxPoints) : 0;
     const out = maxPoints > 0 ? downsampleStreams(streams, maxPoints) : streams;
+
+    let outWBalPct = wBalPctAligned;
+    if (maxPoints > 0 && wBalPctAligned.length > maxPoints && maxPoints >= 10) {
+      const n = wBalPctAligned.length;
+      const stride = (n - 1) / (maxPoints - 1);
+      outWBalPct = new Array(maxPoints);
+      for (let i = 0; i < maxPoints; i++) {
+        outWBalPct[i] = wBalPctAligned[Math.min(n - 1, Math.round(i * stride))];
+      }
+    }
+
     return {
       pointCount: out.elapsedSec.length,
       originalPointCount: streams.elapsedSec.length,
       streams: out,
+      wBalPct: outWBalPct,
+      cpModel,
+      cpMetrics,
     };
   });
 
@@ -734,6 +771,8 @@ export async function buildServer(
     const currentProfile = db.getProfileForDate(today);
     const eftpSuggestions = findEftpSuggestions(allWorkouts, currentProfile);
     const impliedProfile = computeImpliedProfileMetrics(allWorkouts, currentProfile);
+    const cpModel = fitMonodCpModel(allTimeMmp, currentProfile.ftpWatts);
+    const recovery = computeRecoveryEstimate(pmc);
     const coaching = computeCoachingReport({
       periodWorkouts,
       allWorkouts,
@@ -752,6 +791,8 @@ export async function buildServer(
       weeklyTrend,
       eftpSuggestions,
       impliedProfile,
+      cpModel,
+      recovery,
       coaching,
       currentProfile,
     };

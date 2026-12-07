@@ -3,11 +3,14 @@ import type {
   ImpliedProfileMetrics,
   MapRideSummary,
   MmpPoint,
+  MonodCpModel,
   PeriodComparison,
   PeriodSummary,
   PersonalRecord,
   PmcPoint,
   ProfileSnapshot,
+  RecoveryEstimate,
+  RideCpMetrics,
   RiderSex,
   SegmentAnalytics,
   StrengthExercise,
@@ -29,10 +32,12 @@ export interface WeeklyTrendPoint {
   rideCount: number;
   tss: number;
   durationSec: number;
+  z2Hours: number;
   distanceM: number;
   elevationGainM: number;
   avgEf: number | null;
   avgDecoupling: number | null;
+  peakEftp: number | null;
   zoneSeconds: number[];
 }
 
@@ -55,6 +60,8 @@ export interface OverviewResponse {
   weeklyTrend: WeeklyTrendPoint[];
   eftpSuggestions: EftpSuggestion[];
   impliedProfile: ImpliedProfileMetrics;
+  cpModel: MonodCpModel;
+  recovery: RecoveryEstimate | null;
   coaching: CoachingReport;
   currentProfile: ProfileSnapshot;
 }
@@ -203,6 +210,8 @@ export const api = {
       prs: PersonalRecord[];
       allTimeMmp: MmpPoint[];
       profile: ProfileSnapshot;
+      cpModel: MonodCpModel;
+      cpMetrics: RideCpMetrics | null;
     }>(`/api/workouts/${id}`),
 
   getWorkoutStreams: (id: number, maxPoints = 1800) =>
@@ -210,6 +219,9 @@ export const api = {
       pointCount: number;
       originalPointCount: number;
       streams: WorkoutStreams;
+      wBalPct: (number | null)[];
+      cpModel: MonodCpModel;
+      cpMetrics: RideCpMetrics | null;
     }>(`/api/workouts/${id}/streams?maxPoints=${maxPoints}`),
 
   inspectWorkoutSegment: (id: number, startSec: number, endSec: number) =>

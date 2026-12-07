@@ -4,6 +4,7 @@ import type {
   PeriodSummary,
   PersonalRecord,
   PmcPoint,
+  RecoveryEstimate,
   WorkoutSummary,
   ZoneDistributionEntry,
 } from '@velolab/shared';
@@ -67,12 +68,18 @@ export function computePmcSeries(
     ctl = ctl + (tss - ctl) / 42;
     atl = atl + (tss - atl) / 7;
 
+    const acwr = ctl >= 10 ? round(atl / ctl, 2) : null;
+    const prev7 = series.length >= 7 ? series[series.length - 7] : null;
+    const ctlRampRate = prev7 ? round(ctl - prev7.ctl, 1) : null;
+
     series.push({
       date: cursor,
       tss,
       ctl: round(ctl, 1),
       atl: round(atl, 1),
       tsb: round(tsb, 1),
+      acwr,
+      ctlRampRate,
       formZone: classifyFormZone(tsb),
     });
 
@@ -84,6 +91,63 @@ export function computePmcSeries(
     if (endDate && p.date > endDate) return false;
     return true;
   });
+}
+
+/**
+ * Transparent Recovery Time Estimate:
+ * Projects current CTL (42d) & ATL (7d) forward with 0 TSS rest days
+ * until Form (TSB = CTL - ATL) returns to >= 0.
+ */
+export function computeRecoveryEstimate(pmc: PmcPoint[]): RecoveryEstimate | null {
+  if (pmc.length === 0) return null;
+  const latest = pmc[pmc.length - 1];
+  const currentCtl = latest.ctl;
+  const currentAtl = latest.atl;
+  const currentTsb = round(currentCtl - currentAtl, 1);
+
+  if (currentTsb >= 0 || currentAtl <= 0.1) {
+    return {
+      hoursToZeroTsb: 0,
+      daysToZeroTsb: 0,
+      currentCtl,
+      currentAtl,
+      currentTsb,
+      status: 'fresh',
+      formulaSummary: `CTL ${currentCtl.toFixed(1)} − ATL ${currentAtl.toFixed(1)} = ${currentTsb >= 0 ? '+' : ''}${currentTsb.toFixed(1)} TSB (already ≥ 0 → Fresh)`,
+    };
+  }
+
+  let c = currentCtl;
+  let a = currentAtl;
+  let days = 0;
+  const maxDays = 30;
+
+  while (days < maxDays && c - a < 0) {
+    const prevDiff = a - c;
+    c = c * (41 / 42);
+    a = a * (6 / 7);
+    const nextDiff = a - c;
+    if (nextDiff <= 0) {
+      const frac = prevDiff > nextDiff ? prevDiff / (prevDiff - nextDiff) : 1;
+      days += Math.min(1, Math.max(0, frac));
+      break;
+    }
+    days += 1;
+  }
+
+  const daysRounded = round(days, 1);
+  const hoursRounded = Math.round(days * 24);
+  const status = hoursRounded <= 48 ? 'recovering' : 'heavy';
+
+  return {
+    hoursToZeroTsb: hoursRounded,
+    daysToZeroTsb: daysRounded,
+    currentCtl,
+    currentAtl,
+    currentTsb,
+    status,
+    formulaSummary: `CTL ${currentCtl.toFixed(1)} (42d) vs ATL ${currentAtl.toFixed(1)} (7d) → TSB ${currentTsb.toFixed(1)} reaches 0 in ~${hoursRounded}h (${daysRounded}d at 0 TSS)`,
+  };
 }
 
 const PR_POWER_DURATIONS: readonly { sec: number; key: string; label: string }[] = [

@@ -325,18 +325,77 @@ export const DashboardPage: React.FC = () => {
     };
   }, [overview?.pmc, isDark, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
 
-  // MMP Power Curve ECharts Option
+  // MMP Power Curve ECharts Option (with Monod-Scherrer CP + W'/t overlay)
   const mmpOption = useMemo<EChartsOption>(() => {
     const periodMmp = overview?.period.mmp ?? [];
     const allTimeMmp = overview?.allTimeMmp ?? [];
-    const labels = (allTimeMmp.length >= periodMmp.length ? allTimeMmp : periodMmp).map((p) => p.label);
+    const basePoints = allTimeMmp.length >= periodMmp.length ? allTimeMmp : periodMmp;
+    const labels = basePoints.map((p) => p.label);
     const periodMap = new Map(periodMmp.map((p) => [p.label, p]));
     const allTimeMap = new Map(allTimeMmp.map((p) => [p.label, p]));
+    const cpModel = overview?.cpModel ?? null;
+    const weightKg = overview?.currentProfile.weightKg ?? 75;
 
     const val = (pt?: { watts: number; wPerKg: number | null }) => {
       if (!pt) return null;
       return mmpMode === 'wkg' ? (pt.wPerKg != null ? Number(pt.wPerKg.toFixed(2)) : null) : Math.round(pt.watts);
     };
+
+    const monodData = cpModel
+      ? basePoints.map((p) => {
+          if (p.durationSec < 60) return null;
+          const predictedW = cpModel.cpWatts + cpModel.wPrimeJoules / p.durationSec;
+          return mmpMode === 'wkg' && weightKg > 0
+            ? Number((predictedW / weightKg).toFixed(2))
+            : Math.round(predictedW);
+        })
+      : [];
+
+    const series: EChartsOption['series'] = [
+      {
+        name: 'Selected Period',
+        type: 'line',
+        smooth: 0.25,
+        symbolSize: 7,
+        itemStyle: { color: '#f97316' },
+        lineStyle: { width: 3, color: '#f97316' },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: 'rgba(249,115,22,0.28)' },
+              { offset: 1, color: 'rgba(249,115,22,0.02)' },
+            ],
+          },
+        },
+        data: labels.map((l) => val(periodMap.get(l))),
+      },
+      {
+        name: 'All-Time Best',
+        type: 'line',
+        smooth: 0.25,
+        symbolSize: 5,
+        itemStyle: { color: '#94a3b8' },
+        lineStyle: { width: 2, type: 'dashed', color: '#94a3b8' },
+        data: labels.map((l) => val(allTimeMap.get(l))),
+      },
+    ];
+
+    if (cpModel && monodData.some((v) => v != null)) {
+      series.push({
+        name: cpModel.source === 'monod_fit' ? "Monod CP + W'/t" : "CP/W' Model",
+        type: 'line',
+        smooth: 0.25,
+        showSymbol: false,
+        itemStyle: { color: '#8b5cf6' },
+        lineStyle: { width: 2, type: 'dotted', color: '#8b5cf6' },
+        data: monodData,
+      });
+    }
 
     return {
       backgroundColor: 'transparent',
@@ -364,41 +423,20 @@ export const DashboardPage: React.FC = () => {
         splitLine: { lineStyle: { color: splitLineColor } },
         axisLabel: { color: textColor, fontSize: 11 },
       },
-      series: [
-        {
-          name: 'Selected Period',
-          type: 'line',
-          smooth: 0.25,
-          symbolSize: 7,
-          itemStyle: { color: '#f97316' },
-          lineStyle: { width: 3, color: '#f97316' },
-          areaStyle: {
-            color: {
-              type: 'linear',
-              x: 0,
-              y: 0,
-              x2: 0,
-              y2: 1,
-              colorStops: [
-                { offset: 0, color: 'rgba(249,115,22,0.28)' },
-                { offset: 1, color: 'rgba(249,115,22,0.02)' },
-              ],
-            },
-          },
-          data: labels.map((l) => val(periodMap.get(l))),
-        },
-        {
-          name: 'All-Time Best',
-          type: 'line',
-          smooth: 0.25,
-          symbolSize: 5,
-          itemStyle: { color: '#94a3b8' },
-          lineStyle: { width: 2, type: 'dashed', color: '#94a3b8' },
-          data: labels.map((l) => val(allTimeMap.get(l))),
-        },
-      ],
+      series,
     };
-  }, [overview?.period.mmp, overview?.allTimeMmp, mmpMode, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
+  }, [
+    overview?.period.mmp,
+    overview?.allTimeMmp,
+    overview?.cpModel,
+    overview?.currentProfile.weightKg,
+    mmpMode,
+    textColor,
+    splitLineColor,
+    tooltipBg,
+    tooltipBorder,
+    tooltipText,
+  ]);
 
   // Weekly Zones & EF Trend Option
   const weeklyOption = useMemo<EChartsOption>(() => {
@@ -605,6 +643,131 @@ export const DashboardPage: React.FC = () => {
     tooltipText,
   ]);
 
+  // Aerobic Decoupling (Pa:Hr) & eFTP Trend Over Time
+  const decouplingEftpPoints = useMemo(() => {
+    return [...workouts]
+      .filter(
+        (w) =>
+          !w.isCroppedSubset &&
+          (w.aerobicDecouplingPct != null || w.eftpWatts != null)
+      )
+      .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1))
+      .map((w) => ({
+        date: w.startedAt.slice(0, 10),
+        title: w.title,
+        decoupling: w.aerobicDecouplingPct != null ? Number(w.aerobicDecouplingPct.toFixed(1)) : null,
+        eftp: w.eftpWatts != null ? Math.round(w.eftpWatts) : null,
+        ef: w.efficiencyFactor != null ? Number(w.efficiencyFactor.toFixed(2)) : null,
+      }));
+  }, [workouts]);
+
+  const decouplingEftpOption = useMemo<EChartsOption>(() => {
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: tooltipBg,
+        borderColor: tooltipBorder,
+        textStyle: { color: tooltipText, fontSize: 12 },
+        formatter: (params: unknown) => {
+          const arr = Array.isArray(params) ? params : [params];
+          const idx = (arr[0] as { dataIndex?: number } | undefined)?.dataIndex ?? 0;
+          const pt = decouplingEftpPoints[idx];
+          if (!pt) return '';
+          return [
+            `<div style="font-weight:700;margin-bottom:2px;">${pt.title}</div>`,
+            `<div style="font-size:11px;opacity:0.75;margin-bottom:4px;">${pt.date}${pt.ef != null ? ` · EF ${pt.ef}` : ''}</div>`,
+            pt.decoupling != null
+              ? `<div style="color:${pt.decoupling <= 5 ? '#10b981' : pt.decoupling <= 8 ? '#f59e0b' : '#f43f5e'};">Aerobic Drift: <strong>${pt.decoupling.toFixed(1)}%</strong></div>`
+              : '',
+            pt.eftp != null
+              ? `<div style="color:#f97316;">Ride eFTP: <strong>${pt.eftp} W</strong></div>`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('');
+        },
+      },
+      legend: { top: 0, textStyle: { color: textColor, fontSize: 11 } },
+      grid: { left: 48, right: 54, top: 38, bottom: 30 },
+      xAxis: {
+        type: 'category',
+        data: decouplingEftpPoints.map((p) => p.date),
+        axisLine: { lineStyle: { color: splitLineColor } },
+        axisLabel: { color: textColor, fontSize: 11 },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: 'Drift %',
+          nameTextStyle: { color: textColor, fontSize: 10 },
+          splitLine: { lineStyle: { color: splitLineColor } },
+          axisLabel: { color: textColor, fontSize: 11, formatter: '{value}%' },
+        },
+        {
+          type: 'value',
+          name: 'eFTP (W)',
+          scale: true,
+          nameTextStyle: { color: '#f97316', fontSize: 10 },
+          splitLine: { show: false },
+          axisLabel: { color: '#f97316', fontSize: 11 },
+        },
+      ],
+      series: [
+        {
+          name: 'Aerobic Decoupling (%)',
+          type: 'bar',
+          barMaxWidth: 26,
+          data: decouplingEftpPoints.map((p) =>
+            p.decoupling != null
+              ? {
+                  value: p.decoupling,
+                  itemStyle: {
+                    color:
+                      p.decoupling <= 5
+                        ? 'rgba(16, 185, 129, 0.78)'
+                        : p.decoupling <= 8
+                          ? 'rgba(245, 158, 11, 0.78)'
+                          : 'rgba(244, 63, 94, 0.78)',
+                    borderRadius: [4, 4, 0, 0],
+                  },
+                }
+              : null
+          ),
+          markLine: {
+            symbol: ['none', 'none'],
+            silent: true,
+            data: [
+              {
+                yAxis: 5,
+                name: '5% Coupled Target',
+                lineStyle: { color: '#10b981', type: 'dashed', width: 1.4 },
+                label: { formatter: '5% target', color: '#10b981', fontSize: 10 },
+              },
+            ],
+          },
+        },
+        {
+          name: 'Ride eFTP (W)',
+          type: 'line',
+          yAxisIndex: 1,
+          smooth: 0.25,
+          symbolSize: 7,
+          itemStyle: { color: '#f97316' },
+          lineStyle: { width: 2.5, color: '#f97316' },
+          data: decouplingEftpPoints.map((p) => p.eftp),
+        },
+      ],
+    };
+  }, [
+    decouplingEftpPoints,
+    textColor,
+    splitLineColor,
+    tooltipBg,
+    tooltipBorder,
+    tooltipText,
+  ]);
+
   if (loading && !overview) {
     return (
       <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
@@ -694,6 +857,43 @@ export const DashboardPage: React.FC = () => {
     restingHr: profile.restingHr,
   });
   const vo2Rating = evaluateVo2Max(vo2Est?.value ?? null, riderAge, profile.sex);
+  const latestPmc = overview!.pmc.length > 0 ? overview!.pmc[overview!.pmc.length - 1] : null;
+  const recovery = overview!.recovery;
+  const cpModel = overview!.cpModel;
+  const weeklyRowsDesc = [...(overview?.weeklyTrend ?? [])].reverse();
+  const currentWeekZ2Hours = weeklyRowsDesc[0]?.z2Hours ?? 0;
+
+  const acwrBadge =
+    latestPmc?.acwr == null
+      ? undefined
+      : latestPmc.acwr > 1.5
+        ? { text: 'Injury Risk', color: '#f43f5e' }
+        : latestPmc.acwr > 1.3
+          ? { text: 'Caution', color: '#f59e0b' }
+          : latestPmc.acwr >= 0.8
+            ? { text: 'Sweet Spot', color: '#10b981' }
+            : { text: 'Under-loaded', color: '#64748b' };
+
+  const rampLimit = riderAge != null && riderAge >= 60 ? 5 : 8;
+  const rampBadge =
+    latestPmc?.ctlRampRate == null
+      ? undefined
+      : latestPmc.ctlRampRate > rampLimit
+        ? { text: 'Fast Ramp', color: '#f59e0b' }
+        : latestPmc.ctlRampRate >= 1
+          ? { text: 'Building', color: '#10b981' }
+          : latestPmc.ctlRampRate <= -3
+            ? { text: 'Tapering', color: '#06b6d4' }
+            : { text: 'Steady', color: '#64748b' };
+
+  const recoveryBadge =
+    !recovery
+      ? undefined
+      : recovery.status === 'fresh'
+        ? { text: 'Ready', color: '#10b981' }
+        : recovery.status === 'recovering'
+          ? { text: 'Recovering', color: '#f59e0b' }
+          : { text: 'Deep Load', color: '#f43f5e' };
 
   return (
     <div className="space-y-6">
@@ -963,6 +1163,101 @@ export const DashboardPage: React.FC = () => {
             }}
           />
         </div>
+
+        {/* Training Load Intelligence & Critical Power Strip */}
+        <div className="mt-3.5 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+          <MetricCard
+            metricKey="acwr"
+            label="ACWR (ATL ÷ CTL)"
+            value={latestPmc?.acwr != null ? latestPmc.acwr.toFixed(2) : '—'}
+            badge={acwrBadge}
+            sublabel={
+              latestPmc?.acwr != null
+                ? 'Sweet spot 0.80–1.30 · Risk > 1.50'
+                : 'Needs CTL ≥ 10 for stable ratio'
+            }
+            accentColor="#06b6d4"
+            context={{
+              value: latestPmc?.acwr ?? null,
+              acwr: latestPmc?.acwr ?? null,
+              ctl: latestPmc?.ctl ?? null,
+              atl: latestPmc?.atl ?? null,
+              age: riderAge,
+              sex: profile.sex,
+            }}
+          />
+          <MetricCard
+            metricKey="ctl_ramp"
+            label="CTL Ramp Rate"
+            value={
+              latestPmc?.ctlRampRate != null
+                ? `${latestPmc.ctlRampRate > 0 ? '+' : ''}${latestPmc.ctlRampRate.toFixed(1)}`
+                : '—'
+            }
+            badge={rampBadge}
+            sublabel={`pts / wk (7-day ΔCTL · Cap ≤ ${rampLimit})`}
+            accentColor="#3b82f6"
+            context={{
+              value: latestPmc?.ctlRampRate ?? null,
+              ctlRampRate: latestPmc?.ctlRampRate ?? null,
+              ctl: latestPmc?.ctl ?? null,
+              age: riderAge,
+              sex: profile.sex,
+            }}
+          />
+          <MetricCard
+            metricKey="recovery_time"
+            label="Recovery Estimate"
+            value={
+              !recovery
+                ? '—'
+                : recovery.hoursToZeroTsb === 0
+                  ? 'Fresh (0h)'
+                  : `~${recovery.hoursToZeroTsb}h`
+            }
+            badge={recoveryBadge}
+            sublabel={
+              !recovery
+                ? 'Needs PMC history'
+                : recovery.hoursToZeroTsb === 0
+                  ? `TSB ${recovery.currentTsb >= 0 ? '+' : ''}${recovery.currentTsb.toFixed(1)} · Ready to train`
+                  : `~${recovery.daysToZeroTsb.toFixed(1)}d to TSB ≥ 0 (click for math)`
+            }
+            accentColor="#10b981"
+            context={{
+              value: recovery?.hoursToZeroTsb ?? null,
+              recoveryHours: recovery?.hoursToZeroTsb ?? null,
+              recoveryFormula: recovery?.formulaSummary ?? null,
+              ctl: recovery?.currentCtl ?? null,
+              atl: recovery?.currentAtl ?? null,
+              tsb: recovery?.currentTsb ?? null,
+              age: riderAge,
+              sex: profile.sex,
+            }}
+          />
+          <MetricCard
+            metricKey="w_prime_bal"
+            label="Critical Power & W'"
+            value={`${cpModel.cpWatts} W`}
+            badge={
+              cpModel.source === 'monod_fit'
+                ? { text: `Monod R² ${cpModel.rSquared?.toFixed(2) ?? ''}`, color: '#8b5cf6' }
+                : { text: 'FTP Fallback', color: '#64748b' }
+            }
+            sublabel={`W' ${(cpModel.wPrimeJoules / 1000).toFixed(1)} kJ tank · ${
+              cpModel.source === 'monod_fit' ? `${cpModel.pointsUsed} MMP pts` : 'Needs max efforts'
+            }`}
+            accentColor="#8b5cf6"
+            context={{
+              value: 100,
+              cpWatts: cpModel.cpWatts,
+              wPrimeKj: Number((cpModel.wPrimeJoules / 1000).toFixed(1)),
+              ftpWatts: profile.ftpWatts,
+              age: riderAge,
+              sex: profile.sex,
+            }}
+          />
+        </div>
       </section>
 
       {/* Personal Trend Coach ("How You're Doing", "Do More Of", "Do Less Of") */}
@@ -1002,10 +1297,11 @@ export const DashboardPage: React.FC = () => {
           <div className="mb-2 flex items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Mean Maximal Power (MMP)
+                Mean Maximal Power (MMP) &amp; Monod CP Fit
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Period peak power curve vs. All-Time bests
+                5s–3h peak curve · CP {cpModel.cpWatts} W, W&apos; {(cpModel.wPrimeJoules / 1000).toFixed(1)} kJ (
+                {cpModel.source === 'monod_fit' ? `Monod R² ${cpModel.rSquared?.toFixed(2)}` : 'FTP fallback'})
               </p>
             </div>
             <div className="flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs dark:border-slate-700 dark:bg-slate-950">
@@ -1035,47 +1331,152 @@ export const DashboardPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Weekly Zones & EF Trend */}
+      {/* Weekly Zones, EF Trend & Weekly Totals Dashboard */}
       <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Weekly Power Zones &amp; Aerobic Efficiency Trend
+              Weekly Totals, Zone 2 Hours &amp; Aerobic Efficiency
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Hours per week in Coggan Z1–Z7 overlaid with weekly average Efficiency Factor (EF)
             </p>
           </div>
+          {weeklyRowsDesc.length > 0 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-500/15 px-3 py-1 text-xs font-bold text-blue-600 dark:text-blue-300">
+              Latest Week Z2: {currentWeekZ2Hours.toFixed(2)} hrs
+            </span>
+          )}
         </div>
         <EChart option={weeklyOption} className="h-[280px] w-full" />
+
+        {weeklyRowsDesc.length > 0 && (
+          <div className="mt-4 overflow-x-auto border-t border-slate-200/80 pt-4 dark:border-slate-800">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <th className="py-2 pr-3">Week Of</th>
+                  <th className="px-2.5 py-2 text-right">Rides</th>
+                  <th className="px-2.5 py-2 text-right">Total Time</th>
+                  <th className="px-2.5 py-2 text-right text-blue-600 dark:text-blue-400">Zone 2</th>
+                  <th className="px-2.5 py-2 text-right">TSS</th>
+                  <th className="px-2.5 py-2 text-right">Distance</th>
+                  <th className="px-2.5 py-2 text-right">Climb</th>
+                  <th className="px-2.5 py-2 text-right">Avg EF</th>
+                  <th className="px-2.5 py-2 text-right">Avg Drift</th>
+                  <th className="py-2 pl-2.5 text-right">Peak eFTP</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-slate-800/70">
+                {weeklyRowsDesc.slice(0, 12).map((w) => (
+                  <tr
+                    key={w.weekStart}
+                    className="transition hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                  >
+                    <td className="py-2 pr-3 font-semibold text-slate-900 dark:text-white">
+                      {w.weekStart}
+                    </td>
+                    <td className="px-2.5 py-2 text-right text-slate-600 dark:text-slate-300">
+                      {w.rideCount}
+                    </td>
+                    <td className="px-2.5 py-2 text-right font-medium text-slate-800 dark:text-slate-200">
+                      {formatDuration(w.durationSec)}
+                    </td>
+                    <td className="px-2.5 py-2 text-right">
+                      <span className="inline-block rounded-md bg-blue-500/15 px-2 py-0.5 font-bold text-blue-600 dark:text-blue-300">
+                        {w.z2Hours.toFixed(2)}h
+                      </span>
+                    </td>
+                    <td className="px-2.5 py-2 text-right font-bold text-orange-600 dark:text-orange-400">
+                      {Math.round(w.tss)}
+                    </td>
+                    <td className="px-2.5 py-2 text-right text-slate-600 dark:text-slate-300">
+                      {formatDistance(w.distanceM, units)}
+                    </td>
+                    <td className="px-2.5 py-2 text-right text-slate-600 dark:text-slate-300">
+                      {formatElevation(w.elevationGainM, units)}
+                    </td>
+                    <td className="px-2.5 py-2 text-right font-medium text-cyan-600 dark:text-cyan-400">
+                      {w.avgEf != null ? w.avgEf.toFixed(2) : '—'}
+                    </td>
+                    <td className="px-2.5 py-2 text-right">
+                      {w.avgDecoupling != null ? (
+                        <span
+                          className={
+                            w.avgDecoupling <= 5
+                              ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                              : w.avgDecoupling <= 8
+                                ? 'font-semibold text-amber-600 dark:text-amber-400'
+                                : 'font-semibold text-rose-600 dark:text-rose-400'
+                          }
+                        >
+                          {formatPercent(w.avgDecoupling)}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="py-2 pl-2.5 text-right font-semibold text-emerald-600 dark:text-emerald-400">
+                      {w.peakEftp != null ? formatWatts(w.peakEftp) : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
-      {/* VO2 Max Trend Over Time */}
-      {vo2TrendPoints.length > 0 && (
-        <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Estimated VO2 Max Trend Over Time
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                42-day rolling peak aerobic ceiling (purple) vs. per-ride 5-min power estimates (blue)
-                {vo2Rating ? ` · Reference lines for ${vo2Rating.ageGroupLabel}` : ''}
-              </p>
+      {/* Aerobic Decoupling & eFTP Trend + Estimated VO2 Max Trend */}
+      {(decouplingEftpPoints.length > 0 || vo2TrendPoints.length > 0) && (
+        <section
+          className={`grid grid-cols-1 gap-6 ${
+            decouplingEftpPoints.length > 0 && vo2TrendPoints.length > 0 ? 'lg:grid-cols-2' : ''
+          }`}
+        >
+          {decouplingEftpPoints.length > 0 && (
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    Aerobic Decoupling (Pa:Hr) &amp; eFTP Trend
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Cardiac drift per ride (&le; 5% green = strong aerobic base) overlaid with ride eFTP (W)
+                  </p>
+                </div>
+              </div>
+              <EChart option={decouplingEftpOption} className="h-[260px] w-full" />
             </div>
-            {vo2Rating && vo2Est && (
-              <span
-                className="rounded-full px-2.5 py-0.5 text-xs font-bold"
-                style={{
-                  backgroundColor: `${vo2Rating.color}22`,
-                  color: vo2Rating.color,
-                }}
-              >
-                Current: {vo2Est.value.toFixed(1)} mL/kg/min ({vo2Rating.tierLabel})
-              </span>
-            )}
-          </div>
-          <EChart option={vo2TrendOption} className="h-[260px] w-full" />
+          )}
+
+          {vo2TrendPoints.length > 0 && (
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    Estimated VO2 Max Trend Over Time
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    42-day rolling peak aerobic ceiling (purple) vs. per-ride 5-min power estimates (blue)
+                    {vo2Rating ? ` · ${vo2Rating.ageGroupLabel}` : ''}
+                  </p>
+                </div>
+                {vo2Rating && vo2Est && (
+                  <span
+                    className="rounded-full px-2.5 py-0.5 text-xs font-bold"
+                    style={{
+                      backgroundColor: `${vo2Rating.color}22`,
+                      color: vo2Rating.color,
+                    }}
+                  >
+                    {vo2Est.value.toFixed(1)} ({vo2Rating.tierLabel})
+                  </span>
+                )}
+              </div>
+              <EChart option={vo2TrendOption} className="h-[260px] w-full" />
+            </div>
+          )}
         </section>
       )}
 
