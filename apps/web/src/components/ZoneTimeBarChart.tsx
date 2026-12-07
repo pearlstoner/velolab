@@ -9,6 +9,7 @@ import {
 } from '@velolab/shared';
 import { useApp } from '../context/AppContext';
 import { EChart } from './EChart';
+import { ChartInfoButton } from './ChartInfoButton';
 
 interface ZoneTimeBarChartProps {
   powerZones: ZoneDistributionEntry[];
@@ -164,7 +165,15 @@ export const ZoneTimeBarChart: React.FC<ZoneTimeBarChartProps> = ({
     <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">{title}</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">{title}</h2>
+            <ChartInfoButton
+              title="Time in Zone (Power & Heart Rate)"
+              whatItShows="Exact minutes/hours spent in each Coggan Power Zone (Z1–Z7 based on FTP) and Friel Heart Rate Zone (Z1–Z5 based on LTHR)."
+              howToRead="Hover any bar to see the exact watt or bpm range and percentage of total time. Compare Power Z2 vs. HR Z2 — if HR sits a zone higher than Power, you may be warming up, fatigued, or overheating."
+              target="For sustainable aerobic progress, keep ~75–80% of total weekly riding time in Z1–Z2 and save Z4–Z6 for dedicated hard efforts."
+            />
+          </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>
         </div>
 

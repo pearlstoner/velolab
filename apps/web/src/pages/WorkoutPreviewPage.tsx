@@ -45,6 +45,7 @@ import {
   type PersonalRecord,
   type ProfileSnapshot,
   type RideCpMetrics,
+  type RideReport,
   type SegmentAnalytics,
   type StrengthExercise,
   type WorkoutLap,
@@ -53,8 +54,10 @@ import {
   type WorkoutType,
 } from '@velolab/shared';
 import { api } from '../api';
+import { ChartInfoButton } from '../components/ChartInfoButton';
 import { EChart } from '../components/EChart';
 import { MetricCard } from '../components/MetricCard';
+import { RideReportPanel } from '../components/RideReportPanel';
 import {
   MUSCLE_GROUP_COLORS,
   MUSCLE_GROUP_LABELS,
@@ -121,6 +124,7 @@ export const WorkoutPreviewPage: React.FC = () => {
   const [allTimeMmp, setAllTimeMmp] = useState<MmpPoint[]>([]);
   const [cpModel, setCpModel] = useState<MonodCpModel | null>(null);
   const [cpMetrics, setCpMetrics] = useState<RideCpMetrics | null>(null);
+  const [rideReport, setRideReport] = useState<RideReport | null>(null);
   const [wBalPct, setWBalPct] = useState<Array<number | null>>([]);
   const [streams, setStreams] = useState<WorkoutStreams | null>(null);
   const [pointMeta, setPointMeta] = useState<{ shown: number; total: number } | null>(null);
@@ -181,6 +185,7 @@ export const WorkoutPreviewPage: React.FC = () => {
         setAllTimeMmp(detail.allTimeMmp);
         setCpModel(detail.cpModel ?? streamRes.cpModel ?? null);
         setCpMetrics(detail.cpMetrics ?? streamRes.cpMetrics ?? null);
+        setRideReport(detail.rideReport ?? null);
         setWBalPct(streamRes.wBalPct ?? []);
         const minWBal = detail.cpMetrics?.minWBalPct ?? streamRes.cpMetrics?.minWBalPct ?? null;
         setShowWBal(minWBal != null && minWBal < 98);
@@ -1271,6 +1276,9 @@ export const WorkoutPreviewPage: React.FC = () => {
           </section>
         )}
 
+      {/* Per-Ride Performance & Journey Coaching Report */}
+      <RideReportPanel report={rideReport} />
+
       {/* Strength Exercise Log (for Strength workouts) */}
       {workout.workoutType === 'strength' && (
         <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
@@ -1463,9 +1471,17 @@ export const WorkoutPreviewPage: React.FC = () => {
       <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              1Hz Telemetry Explorer
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                1Hz Telemetry Explorer
+              </h2>
+              <ChartInfoButton
+                title="1Hz Telemetry Explorer & W'bal"
+                whatItShows="Second-by-second Power (orange), Heart Rate (red), Elevation (gray), Draft % (cyan), Cadence (purple dotted), and Skiba W'bal % (violet — your anaerobic tank remaining above Critical Power)."
+                howToRead="Toggle channels with the pills on the right, zoom with your mouse wheel or bottom slider, or click 'Brush Segment' and drag across any climb/interval to inspect its exact power, HR, and grade."
+                target="On steady Zone 2 rides, W'bal stays near 100% and HR tracks smoothly alongside power. On hard climbs/intervals, watch W'bal dip when power exceeds CP and recharge when you ease off."
+              />
+            </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {brushMode
                 ? 'Drag horizontally across the chart to inspect any climb or interval'
@@ -1660,9 +1676,17 @@ export const WorkoutPreviewPage: React.FC = () => {
       {/* Ride MMP vs All-Time Best (cycling / power workouts only) */}
       {workout.mmp.length > 0 && (
         <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            Ride Power Curve vs. All-Time Best
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Ride Power Curve vs. All-Time Best
+            </h2>
+            <ChartInfoButton
+              title="Ride Power Curve (MMP) vs. All-Time Best"
+              whatItShows="Compares the highest average power you held on THIS ride across durations (5s to 60m+) against your dashed All-Time Best curve."
+              howToRead="Wherever the orange line touches or exceeds the gray dashed line, you matched or broke an All-Time Personal Record for that duration."
+              target="Steady endurance rides will sit comfortably below your all-time curve on the left (short sprints) and closer on the right (30–60m)."
+            />
+          </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             Peak mean maximal watts across standard durations
           </p>

@@ -35,6 +35,7 @@ import {
   type WorkoutType,
 } from '@velolab/shared';
 import { api, type HealthResponse, type OverviewResponse } from '../api';
+import { ChartInfoButton } from '../components/ChartInfoButton';
 import { CoachingInsightsPanel } from '../components/CoachingInsightsPanel';
 import { EChart } from '../components/EChart';
 import { MetricCard } from '../components/MetricCard';
@@ -1221,7 +1222,9 @@ export const DashboardPage: React.FC = () => {
                 ? 'Needs PMC history'
                 : recovery.hoursToZeroTsb === 0
                   ? `TSB ${recovery.currentTsb >= 0 ? '+' : ''}${recovery.currentTsb.toFixed(1)} · Ready to train`
-                  : `~${recovery.daysToZeroTsb.toFixed(1)}d to TSB ≥ 0 (click for math)`
+                  : recovery.currentCtl < 15
+                    ? `Acute ride recovery · click ? for math`
+                    : `~${recovery.daysToZeroTsb.toFixed(1)}d to TSB ≥ 0 (click ? for math)`
             }
             accentColor="#10b981"
             context={{
@@ -1281,9 +1284,17 @@ export const DashboardPage: React.FC = () => {
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 xl:col-span-7">
           <div className="mb-2 flex items-center justify-between">
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Performance Management Chart (PMC)
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Performance Management Chart (PMC)
+                </h2>
+                <ChartInfoButton
+                  title="Performance Management Chart (PMC)"
+                  whatItShows="Tracks long-term Fitness (CTL, 42-day average TSS), short-term Fatigue (ATL, 7-day average TSS), Form (TSB = CTL − ATL), and daily ride TSS bars."
+                  howToRead="Blue rising = fitness building. Red spiking = recent hard training. Green (Form) above 0 means fresh; −5 to −20 is the productive build zone."
+                  target="Build CTL steadily (≤ 5 pts/week for Masters 60+, ≤ 8 pts/week otherwise) and schedule an easy recovery week every 3–4 weeks."
+                />
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Fitness (CTL), Fatigue (ATL), Form (TSB) &amp; Daily TSS
               </p>
@@ -1296,9 +1307,17 @@ export const DashboardPage: React.FC = () => {
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 xl:col-span-5">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Mean Maximal Power (MMP) &amp; Monod CP Fit
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Mean Maximal Power (MMP) &amp; Monod CP Fit
+                </h2>
+                <ChartInfoButton
+                  title="Mean Maximal Power (MMP) & Monod CP Fit"
+                  whatItShows="Your highest average power at every duration from 5 seconds to 3 hours, overlaid with the purple dotted Monod–Scherrer hyperbolic model: P(t) = CP + W′/t."
+                  howToRead="Left side = sprint & anaerobic punch; middle (3m–20m) = VO2 max and threshold; right side = endurance durability. CP is your sustainable aerobic ceiling; W′ (kJ) is your finite anaerobic 'matchbook' above CP."
+                  target="Include an occasional maximal 3–5m climb and 12–20m effort so the Monod curve locks onto your true CP & W′ instead of falling back to FTP."
+                />
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 5s–3h peak curve · CP {cpModel.cpWatts} W, W&apos; {(cpModel.wPrimeJoules / 1000).toFixed(1)} kJ (
                 {cpModel.source === 'monod_fit' ? `Monod R² ${cpModel.rSquared?.toFixed(2)}` : 'FTP fallback'})
@@ -1335,9 +1354,17 @@ export const DashboardPage: React.FC = () => {
       <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Weekly Totals, Zone 2 Hours &amp; Aerobic Efficiency
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Weekly Totals, Zone 2 Hours &amp; Aerobic Efficiency
+              </h2>
+              <ChartInfoButton
+                title="Weekly Totals, Zone 2 Hours & EF"
+                whatItShows="Stacks your weekly riding hours by Coggan Power Zone (Z1–Z7), overlays weekly average Efficiency Factor (cyan line), and summarizes weekly Zone 2 hours, TSS, distance, climbing, drift, and peak eFTP below."
+                howToRead="Tall blue bars (Z2) with a gradually rising cyan EF line mean your aerobic engine is getting stronger at the same heart rate."
+                target="Aim for 70–80% of weekly cycling time in easy Z1/Z2, steadily building weekly Zone 2 hours before adding more intensity."
+              />
+            </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Hours per week in Coggan Z1–Z7 overlaid with weekly average Efficiency Factor (EF)
             </p>
@@ -1438,9 +1465,17 @@ export const DashboardPage: React.FC = () => {
             <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                    Aerobic Decoupling (Pa:Hr) &amp; eFTP Trend
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      Aerobic Decoupling (Pa:Hr) &amp; eFTP Trend
+                    </h2>
+                    <ChartInfoButton
+                      title="Aerobic Decoupling (Pa:Hr) & eFTP Trend"
+                      whatItShows="Compares first-half vs. second-half Efficiency Factor on each ride (bars, % cardiac drift) alongside your per-ride estimated FTP (orange line)."
+                      howToRead="Lower bars mean your heart rate stayed steadier for the same watts in the second half. Green bars (≤ 5%) indicate strong aerobic endurance; amber/red bars mean HR drifted upward from fatigue, heat, or starting too fast."
+                      target="Keep steady endurance rides ≤ 5% decoupling while watching the orange eFTP line trend upward over months."
+                    />
+                  </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Cardiac drift per ride (&le; 5% green = strong aerobic base) overlaid with ride eFTP (W)
                   </p>
@@ -1454,9 +1489,17 @@ export const DashboardPage: React.FC = () => {
             <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                    Estimated VO2 Max Trend Over Time
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      Estimated VO2 Max Trend Over Time
+                    </h2>
+                    <ChartInfoButton
+                      title="Estimated VO2 Max Trend Over Time"
+                      whatItShows="Plots your 42-day rolling peak estimated cycling VO2 max (purple line, mL/kg/min) derived from your best 5-minute power, alongside individual ride estimates (blue dots) and age- & sex-graded reference lines."
+                      howToRead="Easy Zone 2 rides naturally produce lower blue dots because you aren't riding all-out for 5 minutes — the purple 42-day peak line tracks your true aerobic ceiling."
+                      target="Maintain or gradually lift the purple line with consistent Zone 2 volume plus one brisk 3–5 minute effort every 7–10 days."
+                    />
+                  </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     42-day rolling peak aerobic ceiling (purple) vs. per-ride 5-min power estimates (blue)
                     {vo2Rating ? ` · ${vo2Rating.ageGroupLabel}` : ''}

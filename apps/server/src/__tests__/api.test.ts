@@ -182,6 +182,9 @@ describe('VeloLab HTTP API', () => {
     expect(detailAfter.json().workout.intensityFactor).toBeCloseTo(250 / 300, 2);
     expect(detailAfter.json().cpModel).toBeDefined();
     expect(detailAfter.json().cpMetrics.bikeScore).toBeGreaterThan(0);
+    expect(detailAfter.json().rideReport).toBeDefined();
+    expect(detailAfter.json().rideReport.strengths.length).toBeGreaterThan(0);
+    expect(detailAfter.json().rideReport.improvements.length).toBeGreaterThan(0);
 
     const overviewRes = await app.inject({ method: 'GET', url: '/api/analytics/overview?range=all' });
     expect(overviewRes.statusCode).toBe(200);
@@ -189,6 +192,7 @@ describe('VeloLab HTTP API', () => {
     expect(ov.cpModel.cpWatts).toBeGreaterThan(0);
     expect(ov.recovery).toBeDefined();
     expect(typeof ov.recovery.hoursToZeroTsb).toBe('number');
+    expect(ov.recovery.hoursToZeroTsb).toBeLessThanOrEqual(72);
     expect(ov.weeklyTrend.length).toBeGreaterThan(0);
     expect(typeof ov.weeklyTrend[0].z2Hours).toBe('number');
 

@@ -27,6 +27,7 @@ import {
 } from './analytics/metrics.js';
 import { computeCoachingReport } from './analytics/coaching.js';
 import { computeRideCpAndWBal, fitMonodCpModel } from './analytics/cp.js';
+import { computeRideReport } from './analytics/rideReport.js';
 import { computeImpliedProfileMetrics } from './analytics/implied.js';
 import { mergeMmpCurves } from './analytics/mmp.js';
 import {
@@ -485,14 +486,27 @@ export async function buildServer(
     const streams = db.getWorkoutStreams(id);
     const cpMetrics = streams ? computeRideCpAndWBal(streams, cpModel).metrics : null;
 
+    const prsForWorkout = byWorkoutId[id] ?? [];
+    const pmcAll = computePmcSeries(allWorkouts);
+    const rideReport = computeRideReport({
+      workout,
+      allWorkouts,
+      profile,
+      pmc: pmcAll,
+      prs: prsForWorkout,
+      cpModel,
+      cpMetrics,
+    });
+
     return {
       workout,
       laps,
-      prs: byWorkoutId[id] ?? [],
+      prs: prsForWorkout,
       allTimeMmp,
       profile,
       cpModel,
       cpMetrics,
+      rideReport,
     };
   });
 

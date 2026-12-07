@@ -95,8 +95,13 @@ export function computePmcSeries(
 
 /**
  * Transparent Recovery Time Estimate:
- * Projects current CTL (42d) & ATL (7d) forward with 0 TSS rest days
- * until Form (TSB = CTL - ATL) returns to >= 0.
+ * - When CTL >= 15 (established PMC history): projects CTL (42d) & ATL (7d)
+ *   forward with 0 TSS rest days until Form (TSB = CTL - ATL) returns to >= 0,
+ *   capped at 96h (4 days) for practical training guidance.
+ * - When CTL < 15 (early history / cold-start PMC): Banister's TSB has an
+ *   artificial deficit because CTL starts at 0, so we use acute ride-TSS
+ *   recovery (~0.45h per TSS point from recent sessions minus elapsed rest)
+ *   and clearly explain why in formulaSummary.
  */
 export function computeRecoveryEstimate(pmc: PmcPoint[]): RecoveryEstimate | null {
   if (pmc.length === 0) return null;
@@ -117,10 +122,60 @@ export function computeRecoveryEstimate(pmc: PmcPoint[]): RecoveryEstimate | nul
     };
   }
 
+  // Cold-start PMC guard: when CTL < 15, Banister decay exaggerates recovery (e.g. 200+ hours)
+  // because CTL hasn't had 6 weeks to build yet. Use realistic acute ride-TSS recovery instead.
+  if (currentCtl < 15) {
+    let lastActiveIdx = -1;
+    for (let i = pmc.length - 1; i >= 0; i--) {
+      if (pmc[i].tss > 0) {
+        lastActiveIdx = i;
+        break;
+      }
+    }
+    if (lastActiveIdx === -1) {
+      return {
+        hoursToZeroTsb: 0,
+        daysToZeroTsb: 0,
+        currentCtl,
+        currentAtl,
+        currentTsb,
+        status: 'fresh',
+        formulaSummary: `No recent TSS logged — Fresh (0h).`,
+      };
+    }
+
+    const lastTss = pmc[lastActiveIdx].tss;
+    const daysSinceLast = pmc.length - 1 - lastActiveIdx;
+    const recentStart = Math.max(0, pmc.length - 3);
+    let tss3d = 0;
+    for (let i = recentStart; i < pmc.length; i++) {
+      tss3d += pmc[i].tss;
+    }
+
+    const baseHours = Math.min(
+      72,
+      Math.round(lastTss * 0.45 + Math.max(0, tss3d - lastTss) * 0.15)
+    );
+    const remainingHours = Math.max(0, baseHours - daysSinceLast * 24);
+    const daysRounded = round(remainingHours / 24, 1);
+    const status =
+      remainingHours === 0 ? 'fresh' : remainingHours <= 36 ? 'recovering' : 'heavy';
+
+    return {
+      hoursToZeroTsb: remainingHours,
+      daysToZeroTsb: daysRounded,
+      currentCtl,
+      currentAtl,
+      currentTsb,
+      status,
+      formulaSummary: `Early history (CTL ${currentCtl.toFixed(1)} < 15): acute recovery from ${Math.round(lastTss)} TSS (${daysSinceLast === 0 ? 'today' : `${daysSinceLast}d ago`}) ≈ ${remainingHours}h (switches to full Banister TSB decay once CTL ≥ 15)`,
+    };
+  }
+
   let c = currentCtl;
   let a = currentAtl;
   let days = 0;
-  const maxDays = 30;
+  const maxDays = 14;
 
   while (days < maxDays && c - a < 0) {
     const prevDiff = a - c;
@@ -135,8 +190,9 @@ export function computeRecoveryEstimate(pmc: PmcPoint[]): RecoveryEstimate | nul
     days += 1;
   }
 
-  const daysRounded = round(days, 1);
-  const hoursRounded = Math.round(days * 24);
+  const rawHours = Math.round(days * 24);
+  const hoursRounded = Math.min(96, rawHours);
+  const daysRounded = round(hoursRounded / 24, 1);
   const status = hoursRounded <= 48 ? 'recovering' : 'heavy';
 
   return {
@@ -146,7 +202,7 @@ export function computeRecoveryEstimate(pmc: PmcPoint[]): RecoveryEstimate | nul
     currentAtl,
     currentTsb,
     status,
-    formulaSummary: `CTL ${currentCtl.toFixed(1)} (42d) vs ATL ${currentAtl.toFixed(1)} (7d) → TSB ${currentTsb.toFixed(1)} reaches 0 in ~${hoursRounded}h (${daysRounded}d at 0 TSS)`,
+    formulaSummary: `CTL ${currentCtl.toFixed(1)} (42d) vs ATL ${currentAtl.toFixed(1)} (7d) → TSB ${currentTsb.toFixed(1)} recovers in ~${hoursRounded}h (${daysRounded}d at 0 TSS${rawHours > 96 ? `, capped at 96h from ${rawHours}h full taper` : ''})`,
   };
 }
 

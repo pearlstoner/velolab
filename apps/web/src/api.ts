@@ -11,6 +11,7 @@ import type {
   ProfileSnapshot,
   RecoveryEstimate,
   RideCpMetrics,
+  RideReport,
   RiderSex,
   SegmentAnalytics,
   StrengthExercise,
@@ -212,6 +213,7 @@ export const api = {
       profile: ProfileSnapshot;
       cpModel: MonodCpModel;
       cpMetrics: RideCpMetrics | null;
+      rideReport: RideReport;
     }>(`/api/workouts/${id}`),
 
   getWorkoutStreams: (id: number, maxPoints = 1800) =>

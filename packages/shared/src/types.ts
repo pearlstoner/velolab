@@ -384,6 +384,31 @@ export interface RideCpMetrics {
   hrr60: HeartRateRecovery | null;
 }
 
+export interface RideReportMetricChip {
+  label: string;
+  value: string;
+  deltaText?: string;
+  tone: 'positive' | 'neutral' | 'caution';
+}
+
+export interface RideReportItem {
+  title: string;
+  detail: string;
+  badge?: string;
+}
+
+export interface RideReport {
+  headline: string;
+  journeyContext: string;
+  rideNumber: number;
+  totalRidesInLog: number;
+  readinessSummary: string | null;
+  chips: RideReportMetricChip[];
+  strengths: RideReportItem[];
+  improvements: RideReportItem[];
+  nextStep: string;
+}
+
 export interface PersonalRecord {
   key: string;
   label: string;
