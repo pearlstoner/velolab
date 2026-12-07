@@ -138,16 +138,20 @@ export function estimateWorkoutCalories(
     };
   }
 
-  // 2) Strength training: conservative resistance-damped Keytel HR + ACSM METs from lifts/RPE
+  // Resting BMR during this workout (1.0 MET = 3.5 mL O2/kg/min) so non-power
+  // sports match cycling's 1 kJ ≈ 1 kcal (which is already net active work above resting).
+  const restingBmrKcal = durationMin > 0 ? ((1.0 * 3.5 * weightKg) / 200) * durationMin : 0;
+
+  // 2) Strength training: NET active calories (damped Keytel HR + ACSM net METs above resting)
   if (workout.workoutType === 'strength' && durationMin > 0) {
     const totalSets = (workout.strengthExercises ?? []).reduce(
       (s, ex) => s + (ex.setDetails?.length ?? ex.sets ?? 0),
       0
     );
-    const rpeBonus = workout.rpe != null && workout.rpe >= 7 ? 0.35 : 0;
-    const setBonus = Math.min(1.2, (totalSets / 10) * 0.35);
-    const met = Math.min(5.5, 3.5 + setBonus + rpeBonus);
-    const metKcal = (met * 3.5 * weightKg) / 200 * durationMin;
+    const rpeBonus = workout.rpe != null && workout.rpe >= 7 ? 0.3 : 0;
+    const setBonus = Math.min(0.85, (totalSets / 10) * 0.25);
+    const netMet = Math.min(3.8, 2.2 + setBonus + rpeBonus);
+    const netMetKcal = ((netMet * 3.5 * weightKg) / 200) * durationMin;
 
     if (workout.avgHr != null && workout.avgHr >= 70) {
       const rawKeytel = keytelKcal({
@@ -157,62 +161,62 @@ export function estimateWorkoutCalories(
         sex,
         durationMin,
       });
-      // Resistance training elevates HR slightly higher per unit VO2 than steady cardio -> 0.82 damping
-      const dampedKeytel = rawKeytel * 0.82;
-      const blended = Math.round(0.55 * dampedKeytel + 0.45 * metKcal);
+      // Resistance training elevates HR higher per unit VO2 than steady cardio (×0.82),
+      // then subtract resting BMR so the result is net active kcal.
+      const netDampedKeytel = Math.max(0, rawKeytel * 0.82 - restingBmrKcal);
+      const blended = Math.round(0.45 * netDampedKeytel + 0.55 * netMetKcal);
       const kcalPerHour = durationHours > 0 ? Math.round(blended / durationHours) : null;
       return {
         kcal: blended,
         kcalPerHour,
         source: 'strength_hr_lifts',
-        sourceLabel: 'HR + Lifts',
+        sourceLabel: 'Net HR + Lifts',
         fatPct: null,
         carbPct: null,
         deviceCalories,
-        formulaText: `55% × Keytel HR (${Math.round(rawKeytel)} × 0.82 resistance factor) + 45% × ACSM ${met.toFixed(1)} METs (${Math.round(metKcal)} kcal) = ${blended} kcal${
-          deviceCalories != null ? ` (watch reported ${deviceCalories} kcal)` : ''
+        formulaText: `Net active (minus ${Math.round(restingBmrKcal)} kcal resting): 45% × damped Keytel HR (${Math.round(netDampedKeytel)}) + 55% × ${netMet.toFixed(1)} net METs (${Math.round(netMetKcal)}) = ${blended} kcal${
+          deviceCalories != null ? ` (watch: ${deviceCalories} kcal)` : ''
         }`,
       };
     }
 
-    const kcal = Math.round(metKcal);
+    const kcal = Math.round(netMetKcal);
     const kcalPerHour = durationHours > 0 ? Math.round(kcal / durationHours) : null;
     return {
       kcal,
       kcalPerHour,
       source: 'strength_lifts',
-      sourceLabel: 'Lifts Est.',
+      sourceLabel: 'Net Lifts Est.',
       fatPct: null,
       carbPct: null,
       deviceCalories,
-      formulaText: `ACSM resistance training ${met.toFixed(1)} METs × ${weightKg.toFixed(1)} kg × ${Math.round(durationMin)}m = ${kcal} kcal${
-        deviceCalories != null ? ` (watch reported ${deviceCalories} kcal)` : ''
+      formulaText: `Net active ACSM resistance ${netMet.toFixed(1)} net METs × ${weightKg.toFixed(1)} kg × ${Math.round(durationMin)}m = ${kcal} kcal${
+        deviceCalories != null ? ` (watch: ${deviceCalories} kcal)` : ''
       }`,
     };
   }
 
-  // 3) Hikes & HR-only cardio: Keytel (2005) HR equation
+  // 3) Hikes & HR-only cardio: Net Keytel (2005) HR equation above resting BMR
   if (workout.avgHr != null && workout.avgHr >= 70 && durationMin > 0) {
-    const kcal = Math.round(
-      keytelKcal({
-        avgHr: workout.avgHr,
-        weightKg,
-        age,
-        sex,
-        durationMin,
-      })
-    );
+    const rawKeytel = keytelKcal({
+      avgHr: workout.avgHr,
+      weightKg,
+      age,
+      sex,
+      durationMin,
+    });
+    const kcal = Math.round(Math.max(0, rawKeytel - restingBmrKcal));
     const kcalPerHour = durationHours > 0 ? Math.round(kcal / durationHours) : null;
     return {
       kcal,
       kcalPerHour,
       source: 'hr_keytel',
-      sourceLabel: 'HR Est.',
+      sourceLabel: 'Net HR Est.',
       fatPct: null,
       carbPct: null,
       deviceCalories,
-      formulaText: `Keytel (2005) HR equation (${Math.round(workout.avgHr)} bpm, ${weightKg.toFixed(1)} kg, age ${age}, ${Math.round(durationMin)}m) = ${kcal} kcal${
-        deviceCalories != null ? ` (watch reported ${deviceCalories} kcal)` : ''
+      formulaText: `Net Keytel (2005) HR (${Math.round(rawKeytel)} gross − ${Math.round(restingBmrKcal)} resting BMR) = ${kcal} kcal${
+        deviceCalories != null ? ` (watch: ${deviceCalories} kcal)` : ''
       }`,
     };
   }
