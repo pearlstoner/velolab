@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
-  Activity,
   Calendar,
   FileUp,
   Moon,
@@ -120,9 +119,48 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           {/* Brand + Nav */}
           <div className="flex items-center gap-6">
             <Link to="/" className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-amber-500 text-white shadow-sm shadow-orange-500/30">
-                <Activity className="h-5 w-5" />
-              </div>
+              <svg
+                width="36"
+                height="36"
+                viewBox="0 0 64 64"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                aria-hidden="true"
+                className="h-9 w-9 shrink-0 rounded-xl shadow-sm shadow-slate-950/30"
+              >
+                <defs>
+                  <linearGradient
+                    id="vlNavSineGrad"
+                    x1="10"
+                    y1="32"
+                    x2="55"
+                    y2="32"
+                    gradientUnits="userSpaceOnUse"
+                  >
+                    <stop stopColor="#22d3ee" />
+                    <stop offset="0.52" stopColor="#f97316" />
+                    <stop offset="1" stopColor="#fbbf24" />
+                  </linearGradient>
+                </defs>
+                <rect width="64" height="64" rx="15" fill="#0f172a" />
+                <rect
+                  x="1.5"
+                  y="1.5"
+                  width="61"
+                  height="61"
+                  rx="13.5"
+                  stroke="#334155"
+                  strokeWidth="1.5"
+                />
+                <path
+                  d="M10 21 C14 21, 18 48, 23 48 C28 48, 30 17, 35 17 C39 17, 39 46, 43 46 L55 46"
+                  stroke="url(#vlNavSineGrad)"
+                  strokeWidth="6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <circle cx="35" cy="17" r="3.8" fill="#fbbf24" />
+              </svg>
               <div>
                 <div className="text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
                   Velo<span className="text-orange-500">Lab</span>

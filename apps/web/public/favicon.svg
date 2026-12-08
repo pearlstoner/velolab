@@ -1,0 +1,19 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="vlSineGrad" x1="10" y1="32" x2="55" y2="32" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#22d3ee" />
+      <stop offset="0.52" stop-color="#f97316" />
+      <stop offset="1" stop-color="#fbbf24" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="#0f172a" />
+  <rect x="1.5" y="1.5" width="61" height="61" rx="13.5" stroke="#1e293b" stroke-width="1.5" />
+  <path
+    d="M10 21 C14 21, 18 48, 23 48 C28 48, 30 17, 35 17 C39 17, 39 46, 43 46 L55 46"
+    stroke="url(#vlSineGrad)"
+    stroke-width="6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <circle cx="35" cy="17" r="3.8" fill="#fbbf24" />
+</svg>
