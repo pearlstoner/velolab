@@ -1392,7 +1392,7 @@ export const DashboardPage: React.FC = () => {
                 wellnessBaseline.hrvStatus === 'normal'
                   ? { text: 'Normal Band', color: '#10b981' }
                   : wellnessBaseline.hrvStatus === 'above'
-                    ? { text: 'Elevated', color: '#3b82f6' }
+                    ? { text: 'Above Normal', color: '#3b82f6' }
                     : wellnessBaseline.hrvStatus === 'below'
                       ? { text: 'Below Band', color: '#f59e0b' }
                       : undefined
@@ -1425,22 +1425,27 @@ export const DashboardPage: React.FC = () => {
                   : '—'
               }
               badge={
-                wellnessBaseline.latestSleepScore != null
+                wellnessBaseline.sleepAvg7d != null
                   ? {
-                      text: `Score ${Math.round(wellnessBaseline.latestSleepScore)}`,
+                      text: `7d Avg ${wellnessBaseline.sleepAvg7d.toFixed(1)}h`,
                       color:
-                        wellnessBaseline.latestSleepScore >= 80
+                        wellnessBaseline.sleepAvg7d >= 7.0
                           ? '#10b981'
-                          : wellnessBaseline.latestSleepScore >= 65
+                          : wellnessBaseline.sleepAvg7d >= 6.2
                             ? '#3b82f6'
                             : '#f59e0b',
                     }
                   : undefined
               }
               sublabel={
-                wellnessBaseline.sleepAvg7d != null
-                  ? `7-day avg ${wellnessBaseline.sleepAvg7d.toFixed(1)} hrs · ${wellnessBaseline.latestDate ?? ''}`
-                  : wellnessBaseline.latestDate ?? 'Synced via Intervals.icu'
+                [
+                  wellnessBaseline.latestDate ?? null,
+                  wellnessBaseline.latestSleepScore != null
+                    ? `Watch est. score ${Math.round(wellnessBaseline.latestSleepScore)}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || 'Synced via Intervals.icu'
               }
               accentColor="#6366f1"
               context={{
@@ -1730,9 +1735,9 @@ export const DashboardPage: React.FC = () => {
                 </h2>
                 <ChartInfoButton
                   title="Overnight Sleep & HRV Recovery Trend"
-                  whatItShows="Plots your nightly sleep duration (indigo bars, hours) alongside Suunto overnight HRV rMSSD (green line, ms) and your shaded personal 30-day normal HRV band."
-                  howToRead="Green dots inside or above the shaded band indicate good nervous-system readiness. Two or more mornings below the band — especially paired with <6.5h sleep — signal real recovery stress."
-                  target="Aim for 7–8 hours of sleep and watch for HRV staying steady inside your personal normal band."
+                  whatItShows="Plots watch-estimated sleep duration (indigo bars, hours) alongside overnight HRV rMSSD (green line, ms) and your shaded personal 30-day normal HRV band."
+                  howToRead="Higher HRV (inside or above your personal shaded band) generally reflects favorable parasympathetic recovery. Multi-day trends matter far more than any single morning — and how you actually feel always outranks a watch estimate."
+                  target="Watch for steady 7-day sleep averages (~7–8h) and HRV staying consistent within or above your personal normal band."
                 />
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">

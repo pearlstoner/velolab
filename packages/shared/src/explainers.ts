@@ -878,16 +878,16 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
     shortLabel: 'HRV',
     category: 'cardio',
     shortTooltip:
-      'Overnight heart-rate variability (ms) synced from Suunto via Intervals.icu — your autonomic nervous system recovery gauge.',
+      'Overnight heart-rate variability (rMSSD, ms) — a supporting indicator of autonomic (parasympathetic) recovery alongside how you feel.',
     whatItMeasures:
-      'Millisecond-level variation between consecutive heartbeats during sleep (rMSSD). Higher parasympathetic tone produces higher HRV.',
+      'Root mean square of successive beat-to-beat interval differences (rMSSD) during sleep, reflecting parasympathetic (vagal) nervous system tone.',
     whyItMatters:
-      'PMC (CTL/ATL/TSB) only sees workout watts; HRV sees sleep quality, life stress, illness, and true nervous system readiness.',
+      'Workout load (TSS/PMC) only tracks external mechanical work. Multi-day HRV trends (7-day vs. your 30-day normal band) add an objective check on systemic recovery, sleep stress, or creeping illness — always best interpreted alongside subjective feel and resting HR.',
     formulaText: 'Personal Normal Band = 30-day Rolling Mean ± 1 SD (ms)',
     benchmarks: [
-      { label: 'Below Band', min: 0, max: 30, color: '#f59e0b', summary: 'Elevated autonomic stress — ease up' },
-      { label: 'Normal Band', min: 30, max: 60, color: '#10b981', summary: 'Balanced readiness — train as planned' },
-      { label: 'Elevated', min: 60, max: null, color: '#3b82f6', summary: 'Strong parasympathetic recovery' },
+      { label: 'Below Normal Band', min: 0, max: 30, color: '#f59e0b', summary: 'Lower vagal tone — watch for multi-day dips' },
+      { label: 'Normal Band', min: 30, max: 60, color: '#10b981', summary: 'Typical baseline autonomic balance' },
+      { label: 'Above Normal Band', min: 60, max: null, color: '#3b82f6', summary: 'Higher vagal tone — generally favorable recovery' },
     ],
     buildLiveFormula: (ctx) => {
       if (ctx.value == null) return null;
@@ -899,16 +899,16 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
     getCoachingTakeaway: (value, ctx) => {
       if (value == null) return 'Connect Intervals.icu in Profile Settings to sync overnight HRV from your Suunto watch.';
       if (ctx.hrvBandLow != null && value < ctx.hrvBandLow) {
-        return `At ${Math.round(value)} ms, HRV is below your personal normal band (${Math.round(ctx.hrvBandLow)}–${Math.round(ctx.hrvBandHigh ?? value)} ms). If this persists for 2+ mornings, swap hard intervals for easy Zone 2 or rest.`;
+        return `At ${Math.round(value)} ms, HRV is below your 30-day normal band (${Math.round(ctx.hrvBandLow)}–${Math.round(ctx.hrvBandHigh ?? value)} ms). A single morning dip is often noise; if it stays low for 2–3+ mornings AND you feel flat or resting HR is up, favor easy Zone 2 or rest.`;
       }
       if (ctx.hrvBandHigh != null && value > ctx.hrvBandHigh) {
-        return `At ${Math.round(value)} ms, HRV is above your normal band — strong parasympathetic recovery and a green light for quality training.`;
+        return `At ${Math.round(value)} ms, HRV is above your 30-day normal band — a favorable sign of strong parasympathetic (vagal) recovery. Paired with feeling rested, this supports normal or quality training.`;
       }
-      return `At ${Math.round(value)} ms, HRV sits squarely inside your personal normal band${
+      return `At ${Math.round(value)} ms, HRV sits inside your personal 30-day normal band${
         ctx.hrvBandLow != null && ctx.hrvBandHigh != null
           ? ` (${Math.round(ctx.hrvBandLow)}–${Math.round(ctx.hrvBandHigh)} ms)`
           : ''
-      } — green light to train as planned.`;
+      } — consistent with stable baseline recovery.`;
     },
   },
 
@@ -918,34 +918,34 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
     shortLabel: 'Sleep',
     category: 'load',
     shortTooltip:
-      'Total sleep duration (hours) synced from Suunto via Intervals.icu — the foundation of aerobic and muscular adaptation.',
+      'Watch-estimated overnight sleep duration (hours) — useful for spotting multi-day sleep debt, though how you actually feel always comes first.',
     whatItMeasures:
-      'Total hours slept overnight (plus Suunto sleep quality score when available) compared against your 7-day rolling average.',
+      'Total sleep time estimated by wrist accelerometry and heart rate (plus the watch’s proprietary score for reference). Wrist watches estimate duration reasonably well unless split by awakenings, whereas "sleep scores" are rough approximations.',
     whyItMatters:
-      'Fitness is built during sleep, not during the ride. Sleeping < 6.5 hours raises resting HR, increases cardiac drift, and blunts recovery.',
+      'Chronic sleep restriction (< 6.5 hrs over multiple nights) impairs glycogen restoration, elevates resting HR, and blunts aerobic adaptation. Use the 7-day trend as a supporting cue — never let a watch score override how rested you actually feel.',
     formulaText: 'Sleep Hours = sleepSecs ÷ 3600  (7-day rolling mean tracked)',
     benchmarks: [
-      { label: 'Short (<6.0h)', min: 0, max: 6.0, color: '#ef4444', summary: 'Recovery deficit — keep rides easy' },
-      { label: 'Borderline (6.0–7.0h)', min: 6.0, max: 7.0, color: '#f59e0b', summary: 'Manageable occasionally, avoid stacking' },
-      { label: 'Optimal (7.0–8.5h)', min: 7.0, max: 8.5, color: '#10b981', summary: 'Ideal for Masters adaptation & hormone health' },
-      { label: 'Extended (8.5h+)', min: 8.5, max: null, color: '#3b82f6', summary: 'Deep recovery / catching up on rest' },
+      { label: 'Short (<6.0h)', min: 0, max: 6.0, color: '#ef4444', summary: 'Watch logged short sleep — cross-check with how you feel' },
+      { label: 'Moderate (6.0–7.0h)', min: 6.0, max: 7.0, color: '#f59e0b', summary: 'Borderline if repeated over several nights' },
+      { label: 'Solid (7.0–8.5h)', min: 7.0, max: 8.5, color: '#10b981', summary: 'Supports aerobic adaptation & recovery' },
+      { label: 'Extended (8.5h+)', min: 8.5, max: null, color: '#3b82f6', summary: 'Extra restorative sleep' },
     ],
     buildLiveFormula: (ctx) => {
       if (ctx.value == null) return null;
-      const parts = [`Last night: ${ctx.value.toFixed(1)} hrs`];
-      if (ctx.sleepScore != null) parts.push(`Sleep Score ${Math.round(ctx.sleepScore)}/100`);
+      const parts = [`Watch logged: ${ctx.value.toFixed(1)} hrs`];
       if (ctx.sleepAvg7d != null) parts.push(`7-day avg ${ctx.sleepAvg7d.toFixed(1)} hrs`);
+      if (ctx.sleepScore != null) parts.push(`Watch score ${Math.round(ctx.sleepScore)} (est.)`);
       return parts.join(' · ');
     },
     getCoachingTakeaway: (value, ctx) => {
       if (value == null) return 'Connect Intervals.icu in Profile Settings to sync overnight sleep from Suunto.';
       if (value < 6.0) {
-        return `Short sleep (${value.toFixed(1)} hrs) — expect slightly higher heart rate and RPE today. Stick to easy Zone 2 or a rest day and prioritize an early night.`;
+        return `Watch logged ${value.toFixed(1)} hrs — if you actually feel tired or sluggish, keep today’s ride easy (Zone 2) or rest. If the watch simply missed part of a split night and you feel sharp, trust how you feel.`;
       }
       if (value < 7.0) {
-        return `${value.toFixed(1)} hrs sleep${ctx.sleepAvg7d != null ? ` (7d avg ${ctx.sleepAvg7d.toFixed(1)}h)` : ''} — decent, though aiming for 7–8 hours helps lock in aerobic gains and keep appetite/weight steady.`;
+        return `Watch logged ${value.toFixed(1)} hrs${ctx.sleepAvg7d != null ? ` (7d avg ${ctx.sleepAvg7d.toFixed(1)}h)` : ''}. One 6–7h night rarely hurts performance on its own; focus on keeping your 7-day average near 7–8 hours.`;
       }
-      return `Solid ${value.toFixed(1)} hrs of sleep${ctx.sleepScore != null ? ` (Score ${Math.round(ctx.sleepScore)})` : ''} — great recovery foundation for today's training.`;
+      return `Watch logged ${value.toFixed(1)} hrs${ctx.sleepAvg7d != null ? ` (7d avg ${ctx.sleepAvg7d.toFixed(1)}h)` : ''} — solid objective sleep duration to support recovery.`;
     },
   },
 };

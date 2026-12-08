@@ -145,21 +145,21 @@ export function computeRideReport(params: {
       dayWellness.hrv < wellnessBaseline.hrvBandLow;
     if (sleepHrs != null && sleepHrs < 6.0) {
       improvements.push({
-        title: `Short Sleep Before This Session (${sleepHrs.toFixed(1)} hrs)`,
-        badge: 'Recovery Context',
-        detail: `You came in on under 6 hours of sleep — which naturally elevates heart rate and RPE. Keep expectations kind on short-sleep days and prioritize an earlier bedtime tonight.`,
+        title: `Watch Logged Short Sleep (${sleepHrs.toFixed(1)} hrs)`,
+        badge: 'Supporting Context',
+        detail: `Your watch recorded under 6 hours of sleep before this session. If you also felt flat or noticed higher HR/RPE, recovery debt may have contributed; if you felt sharp and the watch simply missed part of a split night, trust how you felt.`,
       });
     } else if (hrvLow) {
       improvements.push({
-        title: `Below-Normal Overnight HRV (${Math.round(dayWellness.hrv!)} ms)`,
+        title: `Overnight HRV Below Normal Band (${Math.round(dayWellness.hrv!)} ms)`,
         badge: `Normal ${Math.round(wellnessBaseline!.hrvBandLow!)}–${Math.round(wellnessBaseline!.hrvBandHigh!)} ms`,
-        detail: `Your nervous system was slightly stressed entering this session. If HRV stays below your normal band for 2+ mornings, dial intensity back to easy Zone 2 or rest.`,
+        detail: `Overnight HRV dipped below your 30-day normal band that morning. Single-day dips can be noise, but if HRV stays low for 2–3+ mornings alongside sluggishness or elevated resting HR, favor easy Zone 2 or rest.`,
       });
-    } else if (sleepHrs != null && sleepHrs >= 7.5 && dayWellness.hrv != null) {
+    } else if (sleepHrs != null && sleepHrs >= 7.2 && dayWellness.hrv != null) {
       strengths.push({
-        title: `Well-Rested Entering Session (${sleepHrs.toFixed(1)}h Sleep · ${Math.round(dayWellness.hrv)} ms HRV)`,
-        badge: 'Good Readiness',
-        detail: `Strong overnight sleep and steady HRV gave your cardiovascular system a clean foundation to absorb this workout.`,
+        title: `Solid Overnight Recovery Signals (${sleepHrs.toFixed(1)}h Sleep · ${Math.round(dayWellness.hrv)} ms HRV)`,
+        badge: 'Favorable Baseline',
+        detail: `Objective sleep duration and overnight parasympathetic tone (HRV) were both in a favorable range entering this workout.`,
       });
     }
   }
