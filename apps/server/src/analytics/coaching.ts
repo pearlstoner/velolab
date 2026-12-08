@@ -5,9 +5,11 @@ import {
   getAgeBracket,
   type CoachingInsight,
   type CoachingReport,
+  type DailyWellness,
   type PeriodSummary,
   type PmcPoint,
   type ProfileSnapshot,
+  type WellnessBaseline,
   type WorkoutSummary,
 } from '@velolab/shared';
 
@@ -18,7 +20,8 @@ function avg(nums: number[]): number | null {
 
 /**
  * Generates deterministic, physiology-grounded, Masters-aware coaching advice
- * ("How you're doing", "Do more of", "Do less of") from the selected timeline's rides.
+ * ("How you're doing", "Do more of", "Do less of") from the selected timeline's rides
+ * and optional overnight Sleep/HRV wellness baseline.
  */
 export function computeCoachingReport(params: {
   periodWorkouts: WorkoutSummary[];
@@ -26,12 +29,47 @@ export function computeCoachingReport(params: {
   period: PeriodSummary;
   pmc: PmcPoint[];
   profile: ProfileSnapshot;
+  wellnessEntries?: DailyWellness[];
+  wellnessBaseline?: WellnessBaseline | null;
 }): CoachingReport {
-  const { periodWorkouts, allWorkouts, period, pmc, profile } = params;
+  const {
+    periodWorkouts,
+    allWorkouts,
+    period,
+    pmc,
+    profile,
+    wellnessEntries = [],
+    wellnessBaseline = null,
+  } = params;
   const age = ageFromBirthYear(profile.birthYear);
   const isMasters60 = age != null && age >= 60;
   const isMasters50 = age != null && age >= 50;
   const bracket = getAgeBracket(age);
+
+  // Derive multi-day overnight recovery signals (avoiding single-night watch noise)
+  const sleepAvg7d = wellnessBaseline?.sleepAvg7d ?? null;
+  const hrvStatus = wellnessBaseline?.hrvStatus ?? 'unknown';
+  const latestHrv = wellnessBaseline?.latestHrv ?? null;
+  const hrvBandLow = wellnessBaseline?.hrvBandLow ?? null;
+  const rhrElevated =
+    wellnessBaseline?.latestRestingHr != null &&
+    wellnessBaseline?.rhrAvg30d != null &&
+    wellnessBaseline.latestRestingHr >= wellnessBaseline.rhrAvg30d + 3;
+
+  const recentHrvEntries = [...wellnessEntries]
+    .filter((w) => w.hrv != null)
+    .sort((a, b) => (a.date < b.date ? -1 : 1))
+    .slice(-3);
+  const recentLowHrvDays =
+    hrvBandLow != null
+      ? recentHrvEntries.filter((w) => w.hrv! < hrvBandLow).length
+      : 0;
+
+  const sleepShort7d = sleepAvg7d != null && sleepAvg7d < 6.5;
+  const sleepVeryShort7d = sleepAvg7d != null && sleepAvg7d < 6.2;
+  const recoveryStrain =
+    recentLowHrvDays >= 2 ||
+    (hrvStatus === 'below' && (sleepShort7d || rhrElevated));
 
   const rides = periodWorkouts
     .filter((w) => !w.isCroppedSubset)
@@ -93,13 +131,22 @@ export function computeCoachingReport(params: {
           action: 'Keep stacking steady Zone 2 endurance rides; your cardiovascular system is adapting well.',
         });
       } else if (pctChange <= -3.5) {
+        const sleepHrvNote =
+          recoveryStrain || sleepShort7d
+            ? ` Recent overnight data (${[
+                sleepAvg7d != null ? `${sleepAvg7d.toFixed(1)}h 7d sleep avg` : null,
+                hrvStatus === 'below' && latestHrv != null ? `HRV ${Math.round(latestHrv)} ms` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}) also points toward accumulated recovery debt.`
+            : '';
         insights.push({
           id: 'ef_dipping',
           category: 'do_less',
           tone: 'caution',
           title: 'Aerobic Efficiency Slightly Dipping',
           metricBadge: `${pctChange.toFixed(1)}% EF`,
-          summary: `Recent rides averaged ${lateEf.toFixed(2)} W/bpm vs. ${earlyEf.toFixed(2)} earlier. This often signals accumulated fatigue, indoor heat, or dehydration.`,
+          summary: `Recent rides averaged ${lateEf.toFixed(2)} W/bpm vs. ${earlyEf.toFixed(2)} earlier. This often signals accumulated fatigue, indoor heat, or dehydration.${sleepHrvNote}`,
           action: 'Back off intensity for 2–3 days, boost indoor fan cooling, and prioritize sleep before pushing hard again.',
         });
       }
@@ -196,27 +243,147 @@ export function computeCoachingReport(params: {
   const latestPmc = pmc[pmc.length - 1] ?? null;
   if (latestPmc) {
     const tsbLimit = isMasters60 ? -20 : -30;
+    const nonCroppedAll = allWorkouts.filter((w) => !w.isCroppedSubset);
+    let historySpanDays = 0;
+    if (nonCroppedAll.length >= 2) {
+      const timestamps = nonCroppedAll.map((w) =>
+        new Date(w.startedAt.slice(0, 10)).getTime()
+      );
+      historySpanDays = Math.round(
+        (Math.max(...timestamps) - Math.min(...timestamps)) / 86400000
+      );
+    }
+    const isPmcWarmingUp = latestPmc.ctl < 15 || historySpanDays < 21;
+
     if (latestPmc.tsb < tsbLimit) {
+      if (isPmcWarmingUp) {
+        const wellnessNote =
+          sleepAvg7d != null || latestHrv != null
+            ? ` Your overnight signals (${[
+                sleepAvg7d != null ? `${sleepAvg7d.toFixed(1)}h 7d sleep` : null,
+                latestHrv != null ? `HRV ${Math.round(latestHrv)} ms` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}) are a more reliable recovery guide right now.`
+            : '';
+        insights.push({
+          id: 'pmc_calibrating',
+          category: 'do_more',
+          tone: 'focus',
+          title: 'PMC Baseline Still Calibrating',
+          metricBadge: `CTL ${latestPmc.ctl.toFixed(1)} · TSB ${latestPmc.tsb.toFixed(1)}`,
+          summary: `Form (TSB ${latestPmc.tsb.toFixed(1)}) looks artificially deep because Fitness (CTL) starts at 0 and takes 3–4 weeks of logged rides to catch up to your true baseline.${wellnessNote}`,
+          action:
+            'Keep logging rides and tag RPE in the Workout Journal; guide recovery by overnight HRV, sleep, and how your legs feel until CTL stabilizes.',
+        });
+      } else {
+        const wellnessCorroboration =
+          recoveryStrain || sleepShort7d
+            ? ` Overnight wellness (${[
+                sleepAvg7d != null ? `${sleepAvg7d.toFixed(1)}h 7d sleep` : null,
+                hrvStatus === 'below' && latestHrv != null ? `HRV ${Math.round(latestHrv)} ms` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}) backs this up.`
+            : '';
+        insights.push({
+          id: 'fatigue_high',
+          category: 'do_less',
+          tone: 'caution',
+          title: 'Back Off — Fatigue Is Running High',
+          metricBadge: `TSB ${latestPmc.tsb.toFixed(1)}`,
+          summary:
+            (isMasters60
+              ? `Your Form (TSB ${latestPmc.tsb.toFixed(1)}) has dipped below the −20 guideline for ${bracket.label} riders. Deep fatigue blunts adaptation.`
+              : `Your Form (TSB ${latestPmc.tsb.toFixed(1)}) is in the high-risk overreaching zone.`) +
+            wellnessCorroboration,
+          action: 'Take 1–2 rest days or a gentle 30-min Z1 spin so your body absorbs the recent work.',
+        });
+      }
+    } else if (latestPmc.tsb >= 5 && latestPmc.tsb <= 25 && allWorkouts.length >= 5) {
+      if (recoveryStrain || (hrvStatus === 'below' && sleepShort7d)) {
+        insights.push({
+          id: 'form_fresh_mixed',
+          category: 'do_less',
+          tone: 'focus',
+          title: 'Training Load Light — Check How You Feel',
+          metricBadge: `TSB +${latestPmc.tsb.toFixed(1)} · Recovery Dip`,
+          summary: `Your training Form (TSB +${latestPmc.tsb.toFixed(1)}) looks rested on paper, but recent overnight signals (${[
+            sleepAvg7d != null ? `${sleepAvg7d.toFixed(1)}h 7d sleep` : null,
+            latestHrv != null ? `HRV ${Math.round(latestHrv)} ms` : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')}) are below baseline.`,
+          action: 'Start with a 10–15 min warm-up: if legs and HR feel snappy, proceed; if you feel flat, keep today easy Zone 2.',
+        });
+      } else {
+        insights.push({
+          id: 'form_fresh',
+          category: 'how_youre_doing',
+          tone: 'positive',
+          title: 'Fresh & Primed for a Strong Effort',
+          metricBadge: `TSB +${latestPmc.tsb.toFixed(1)}`,
+          summary: 'Your fatigue has cleared while fitness remains intact — an ideal readiness window.',
+          action: 'Great time for a fast Biketerra group ride, a target climb PR, or a hard 12–20 min effort.',
+        });
+      }
+    }
+  }
+
+  // 4b) Multi-Day Overnight Sleep & HRV Recovery Trend (only with >= 3 synced days)
+  if (wellnessBaseline && wellnessBaseline.daysCount >= 3) {
+    if (recoveryStrain || (sleepVeryShort7d && (hrvStatus === 'below' || rhrElevated))) {
+      const badgeParts = [
+        sleepAvg7d != null ? `${sleepAvg7d.toFixed(1)}h 7d` : null,
+        latestHrv != null ? `HRV ${Math.round(latestHrv)} ms` : null,
+      ].filter(Boolean);
       insights.push({
-        id: 'fatigue_high',
+        id: 'wellness_recovery_strain',
         category: 'do_less',
         tone: 'caution',
-        title: 'Back Off — Fatigue Is Running High',
-        metricBadge: `TSB ${latestPmc.tsb.toFixed(1)}`,
-        summary: isMasters60
-          ? `Your Form (TSB ${latestPmc.tsb.toFixed(1)}) has dipped below the −20 guideline for ${bracket.label} riders. Deep fatigue blunts adaptation.`
-          : `Your Form (TSB ${latestPmc.tsb.toFixed(1)}) is in the high-risk overreaching zone.`,
-        action: 'Take 1–2 rest days or a gentle 30-min Z1 spin so your body absorbs the recent work.',
+        title: 'Overnight Recovery Signals Trending Low',
+        metricBadge: badgeParts.join(' · ') || 'Recovery Watch',
+        summary: `Multi-day overnight markers show signs of strain${
+          sleepAvg7d != null ? ` (${sleepAvg7d.toFixed(1)}h 7-day sleep avg` : ''
+        }${
+          latestHrv != null
+            ? `${sleepAvg7d != null ? ', ' : ' ('}HRV ${Math.round(latestHrv)} ms`
+            : ''
+        }${
+          rhrElevated && wellnessBaseline.latestRestingHr != null
+            ? `, RHR ${Math.round(wellnessBaseline.latestRestingHr)} bpm`
+            : ''
+        }${sleepAvg7d != null || latestHrv != null ? ')' : ''}.`,
+        action:
+          'If you also feel sluggish or notice elevated HR/RPE on the bike, favor easy Zone 2 or rest; if you feel sharp and your watch simply missed split sleep, trust how you feel.',
       });
-    } else if (latestPmc.tsb >= 5 && latestPmc.tsb <= 25 && allWorkouts.length >= 5) {
+    } else if (sleepVeryShort7d) {
       insights.push({
-        id: 'form_fresh',
+        id: 'wellness_sleep_short',
+        category: 'do_more',
+        tone: 'focus',
+        title: 'Watch Logged Shorter 7-Day Sleep',
+        metricBadge: `${sleepAvg7d!.toFixed(1)}h 7d avg`,
+        summary: `Your watch averaged ${sleepAvg7d!.toFixed(1)} hours/night over the past week, though overnight HRV has stayed steady.`,
+        action:
+          'If you feel well-rested and the watch simply undercounted split nights, no worry — otherwise adding 30–45 minutes of sleep helps Masters aerobic adaptation and weight goals.',
+      });
+    } else if (
+      sleepAvg7d != null &&
+      sleepAvg7d >= 7.0 &&
+      (hrvStatus === 'normal' || hrvStatus === 'above') &&
+      !rhrElevated
+    ) {
+      insights.push({
+        id: 'wellness_recovery_strong',
         category: 'how_youre_doing',
         tone: 'positive',
-        title: 'Fresh & Primed for a Strong Effort',
-        metricBadge: `TSB +${latestPmc.tsb.toFixed(1)}`,
-        summary: 'Your fatigue has cleared while fitness remains intact — an ideal readiness window.',
-        action: 'Great time for a fast Biketerra group ride, a target climb PR, or a hard 12–20 min effort.',
+        title: 'Strong Overnight Sleep & HRV Recovery',
+        metricBadge: `${sleepAvg7d.toFixed(1)}h 7d${latestHrv != null ? ` · ${Math.round(latestHrv)} ms` : ''}`,
+        summary: `Your 7-day sleep average (${sleepAvg7d.toFixed(1)}h) and overnight HRV (${
+          hrvStatus === 'above' ? 'above normal baseline' : 'steady inside baseline'
+        }) show your body is absorbing training well.`,
+        action: 'Great recovery foundation — stay consistent with your current sleep routine as you build Zone 2 volume.',
       });
     }
   }

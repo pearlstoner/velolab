@@ -438,10 +438,29 @@ export interface WellnessBaseline {
   hrvBandLow: number | null;
   /** Personal normal HRV band high (mean + 1 SD) */
   hrvBandHigh: number | null;
+  /** 30-day rolling overnight resting HR average (bpm) */
+  rhrAvg30d: number | null;
   /** 7-day rolling average sleep hours */
   sleepAvg7d: number | null;
   hrvStatus: 'above' | 'normal' | 'below' | 'unknown';
   daysCount: number;
+}
+
+export interface RecoveryPerformanceBucket {
+  rideCount: number;
+  avgSleepHours: number | null;
+  avgHrv: number | null;
+  avgEf: number | null;
+  avgDecouplingPct: number | null;
+  avgRpe: number | null;
+}
+
+export interface RecoveryPerformanceComparison {
+  pairedRideCount: number;
+  ready: boolean;
+  wellRested: RecoveryPerformanceBucket;
+  lowerRecovery: RecoveryPerformanceBucket;
+  takeaway: string | null;
 }
 
 export interface IntervalsSyncConfig {

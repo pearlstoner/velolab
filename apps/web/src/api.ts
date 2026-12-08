@@ -12,6 +12,7 @@ import type {
   PmcPoint,
   ProfileSnapshot,
   RecoveryEstimate,
+  RecoveryPerformanceComparison,
   RideCpMetrics,
   RideReport,
   RiderSex,
@@ -71,6 +72,7 @@ export interface OverviewResponse {
   wellness: {
     entries: DailyWellness[];
     baseline: WellnessBaseline;
+    performanceComparison: RecoveryPerformanceComparison;
   };
   currentProfile: ProfileSnapshot;
 }

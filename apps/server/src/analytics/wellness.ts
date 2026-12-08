@@ -1,4 +1,10 @@
-import type { DailyWellness, WellnessBaseline } from '@velolab/shared';
+import type {
+  DailyWellness,
+  RecoveryPerformanceBucket,
+  RecoveryPerformanceComparison,
+  WellnessBaseline,
+  WorkoutSummary,
+} from '@velolab/shared';
 
 function round(n: number, decimals = 1): number {
   const f = 10 ** decimals;
@@ -10,9 +16,14 @@ function asNum(v: unknown): number | null {
   return null;
 }
 
+function meanOrNull(nums: number[], decimals = 2): number | null {
+  if (nums.length === 0) return null;
+  return round(nums.reduce((a, b) => a + b, 0) / nums.length, decimals);
+}
+
 /**
- * Computes personal 30-day HRV baseline band (mean ± 1 SD) and 7-day sleep average
- * from stored DailyWellness entries (sorted ascending by date).
+ * Computes personal 30-day HRV baseline band (mean ± 1 SD), 30-day RHR average,
+ * and 7-day sleep average from stored DailyWellness entries (sorted ascending by date).
  */
 export function computeWellnessBaseline(entries: DailyWellness[]): WellnessBaseline {
   if (entries.length === 0) {
@@ -25,6 +36,7 @@ export function computeWellnessBaseline(entries: DailyWellness[]): WellnessBasel
       hrvAvg30d: null,
       hrvBandLow: null,
       hrvBandHigh: null,
+      rhrAvg30d: null,
       sleepAvg7d: null,
       hrvStatus: 'unknown',
       daysCount: 0,
@@ -69,6 +81,21 @@ export function computeWellnessBaseline(entries: DailyWellness[]): WellnessBasel
     hrvAvg30d = round(hrvValues30d.reduce((a, b) => a + b, 0) / hrvValues30d.length, 1);
   }
 
+  // 30-day rolling overnight RHR average
+  const rhrValues30d: number[] = [];
+  if (latestRhrEntry) {
+    const endTs = new Date(`${latestRhrEntry.date}T00:00:00Z`).getTime();
+    const startTs = endTs - 30 * 86400 * 1000;
+    for (const e of sorted) {
+      if (e.restingHr == null) continue;
+      const ts = new Date(`${e.date}T00:00:00Z`).getTime();
+      if (ts >= startTs && ts <= endTs) {
+        rhrValues30d.push(e.restingHr);
+      }
+    }
+  }
+  const rhrAvg30d = meanOrNull(rhrValues30d, 1);
+
   // 7-day rolling sleep average
   const sleepValues7d: number[] = [];
   if (latestSleepEntry) {
@@ -105,9 +132,118 @@ export function computeWellnessBaseline(entries: DailyWellness[]): WellnessBasel
     hrvAvg30d,
     hrvBandLow,
     hrvBandHigh,
+    rhrAvg30d,
     sleepAvg7d,
     hrvStatus,
     daysCount: sorted.length,
+  };
+}
+
+/**
+ * Compares cycling ride efficiency, cardiac drift, and RPE on well-rested mornings
+ * versus shorter-sleep or below-baseline-HRV mornings.
+ */
+export function computeRecoveryPerformanceComparison(
+  workouts: WorkoutSummary[],
+  wellnessEntries: DailyWellness[],
+  baseline: WellnessBaseline
+): RecoveryPerformanceComparison {
+  const byDate = new Map<string, DailyWellness>();
+  for (const e of wellnessEntries) {
+    byDate.set(e.date, e);
+  }
+
+  type Paired = { workout: WorkoutSummary; sleepHrs: number | null; hrv: number | null };
+  const wellRestedItems: Paired[] = [];
+  const lowerRecoveryItems: Paired[] = [];
+
+  for (const w of workouts) {
+    if (w.isCroppedSubset || w.workoutType === 'strength' || w.workoutType === 'hike') continue;
+    const dateKey = w.startedAt.slice(0, 10);
+    const day = byDate.get(dateKey);
+    if (!day) continue;
+    const sleepHrs = day.sleepSecs != null && day.sleepSecs > 0 ? day.sleepSecs / 3600 : null;
+    const hrv = day.hrv;
+    if (sleepHrs == null && hrv == null) continue;
+
+    const shortSleep = sleepHrs != null && sleepHrs < 6.5;
+    const lowHrv = hrv != null && baseline.hrvBandLow != null && hrv < baseline.hrvBandLow;
+
+    if (shortSleep || lowHrv) {
+      lowerRecoveryItems.push({ workout: w, sleepHrs, hrv });
+    } else {
+      wellRestedItems.push({ workout: w, sleepHrs, hrv });
+    }
+  }
+
+  const summarize = (items: Paired[]): RecoveryPerformanceBucket => ({
+    rideCount: items.length,
+    avgSleepHours: meanOrNull(
+      items.map((i) => i.sleepHrs).filter((v): v is number => v != null),
+      2
+    ),
+    avgHrv: meanOrNull(
+      items.map((i) => i.hrv).filter((v): v is number => v != null),
+      1
+    ),
+    avgEf: meanOrNull(
+      items.map((i) => i.workout.efficiencyFactor).filter((v): v is number => v != null),
+      2
+    ),
+    avgDecouplingPct: meanOrNull(
+      items.map((i) => i.workout.aerobicDecouplingPct).filter((v): v is number => v != null),
+      1
+    ),
+    avgRpe: meanOrNull(
+      items.map((i) => i.workout.rpe).filter((v): v is number => v != null),
+      1
+    ),
+  });
+
+  const wellRested = summarize(wellRestedItems);
+  const lowerRecovery = summarize(lowerRecoveryItems);
+  const pairedRideCount = wellRested.rideCount + lowerRecovery.rideCount;
+  const ready = wellRested.rideCount >= 2 && lowerRecovery.rideCount >= 2;
+
+  let takeaway: string | null = null;
+  if (ready) {
+    const notes: string[] = [];
+    if (wellRested.avgEf != null && lowerRecovery.avgEf != null && lowerRecovery.avgEf > 0) {
+      const efDiffPct = ((wellRested.avgEf - lowerRecovery.avgEf) / lowerRecovery.avgEf) * 100;
+      if (efDiffPct >= 2.5) {
+        notes.push(
+          `Aerobic efficiency averages ${efDiffPct.toFixed(1)}% higher on well-rested mornings (${wellRested.avgEf.toFixed(2)} vs. ${lowerRecovery.avgEf.toFixed(2)} W/bpm).`
+        );
+      } else if (efDiffPct <= -2.5) {
+        notes.push(
+          `Your bike efficiency has held steady even on shorter-sleep mornings (${lowerRecovery.avgEf.toFixed(2)} vs. ${wellRested.avgEf.toFixed(2)} W/bpm) — trust how you feel over watch estimates alone.`
+        );
+      } else {
+        notes.push(
+          `Aerobic efficiency is nearly identical across both groups (${wellRested.avgEf.toFixed(2)} vs. ${lowerRecovery.avgEf.toFixed(2)} W/bpm).`
+        );
+      }
+    }
+    if (wellRested.avgDecouplingPct != null && lowerRecovery.avgDecouplingPct != null) {
+      const driftDelta = lowerRecovery.avgDecouplingPct - wellRested.avgDecouplingPct;
+      if (driftDelta >= 1.5) {
+        notes.push(
+          `Late-ride cardiac drift runs +${driftDelta.toFixed(1)}% higher after lower-recovery mornings.`
+        );
+      }
+    }
+    takeaway =
+      notes.length > 0
+        ? notes.join(' ')
+        : 'Keep logging rides and RPE to sharpen how overnight recovery tracks with your on-bike output.';
+  }
+
+  return {
+    pairedRideCount,
+    ready,
+    wellRested,
+    lowerRecovery,
+    takeaway,
   };
 }
 

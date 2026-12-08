@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_HR_ZONES, DEFAULT_POWER_ZONES, type ProfileSnapshot } from '@velolab/shared';
+import {
+  DEFAULT_HR_ZONES,
+  DEFAULT_POWER_ZONES,
+  type DailyWellness,
+  type PeriodSummary,
+  type ProfileSnapshot,
+  type WorkoutSummary,
+} from '@velolab/shared';
+import { computeCoachingReport } from '../analytics/coaching.js';
+import {
+  computeRecoveryPerformanceComparison,
+  computeWellnessBaseline,
+} from '../analytics/wellness.js';
 import {
   computeDraftStats,
   computeHrTss,
@@ -296,5 +308,323 @@ describe('Power & Physiological Analytics', () => {
     expect(hrr).not.toBeNull();
     expect(hrr!.peakHr).toBe(168);
     expect(hrr!.dropBpm).toBe(36);
+  });
+
+  it('compares well-rested vs. lower-recovery ride output and computes 30d RHR baseline', () => {
+    const mkWell = (date: string, sleepHrs: number, hrv: number, rhr: number): DailyWellness => ({
+      date,
+      sleepSecs: Math.round(sleepHrs * 3600),
+      sleepScore: 80,
+      sleepQuality: null,
+      hrv,
+      hrvSdnn: null,
+      restingHr: rhr,
+      weightKg: null,
+      steps: null,
+      readiness: null,
+      source: 'intervals',
+      updatedAt: `${date}T07:00:00Z`,
+    });
+
+    const wellness: DailyWellness[] = [
+      mkWell('2026-02-01', 7.5, 46, 48),
+      mkWell('2026-02-02', 7.8, 48, 47),
+      mkWell('2026-02-03', 7.2, 44, 49),
+      mkWell('2026-02-04', 5.4, 34, 53),
+      mkWell('2026-02-05', 5.8, 36, 52),
+    ];
+
+    const baseline = computeWellnessBaseline(wellness);
+    expect(baseline.rhrAvg30d).toBeCloseTo(49.8, 1);
+    expect(baseline.hrvBandLow).not.toBeNull();
+
+    const mkRide = (
+      id: number,
+      date: string,
+      ef: number,
+      drift: number,
+      rpe: number
+    ): WorkoutSummary => ({
+      id,
+      fileHash: `hr${id}`,
+      sourceFilename: `r${id}.fit`,
+      startedAt: `${date}T10:00:00Z`,
+      endedAt: `${date}T11:00:00Z`,
+      title: `Ride ${id}`,
+      routeName: null,
+      workoutType: 'endurance',
+      workoutTypeManual: false,
+      rpe,
+      notes: '',
+      isDemo: false,
+      durationSec: 3600,
+      movingSec: 3600,
+      distanceM: 30000,
+      elevationGainM: 300,
+      elevationLossM: 300,
+      avgPower: 150,
+      maxPower: 250,
+      normalizedPower: 155,
+      intensityFactor: 0.72,
+      tss: 55,
+      tssSource: 'power',
+      variabilityIndex: 1.03,
+      workKj: 540,
+      wPerKg: 1.85,
+      eftpWatts: 155,
+      avgHr: 125,
+      maxHr: 145,
+      efficiencyFactor: ef,
+      aerobicDecouplingPct: drift,
+      avgCadence: 85,
+      maxCadence: 98,
+      avgSpeedMps: 8.3,
+      maxSpeedMps: 12.0,
+      draftStats: {
+        hasDraft: false,
+        avgDraftPct: null,
+        maxDraftPct: null,
+        draftingTimeSec: 0,
+        draftingPctOfRide: null,
+        avgPowerDrafting: null,
+        avgPowerSolo: null,
+      },
+      firstHalf: null,
+      secondHalf: null,
+      calories: 540,
+      hasPower2: false,
+      hasLrBalance: false,
+      hasCoreTemp: false,
+      hasGps: false,
+      startLat: null,
+      startLng: null,
+      bounds: null,
+      ftpUsed: 155,
+      weightUsedKg: 83.5,
+      lthrUsed: 150,
+      mmp: [],
+      powerZones: [],
+      hrZones: [],
+      isCroppedSubset: false,
+      parentWorkoutId: null,
+      strengthExercises: [],
+      createdAt: `${date}T11:30:00Z`,
+    });
+
+    const rides = [
+      mkRide(1, '2026-02-01', 1.32, 2.4, 5),
+      mkRide(2, '2026-02-02', 1.36, 3.0, 5),
+      mkRide(3, '2026-02-04', 1.20, 6.2, 7),
+      mkRide(4, '2026-02-05', 1.22, 5.8, 7),
+    ];
+
+    const cmp = computeRecoveryPerformanceComparison(rides, wellness, baseline);
+    expect(cmp.ready).toBe(true);
+    expect(cmp.pairedRideCount).toBe(4);
+    expect(cmp.wellRested.rideCount).toBe(2);
+    expect(cmp.lowerRecovery.rideCount).toBe(2);
+    expect(cmp.wellRested.avgEf).toBeCloseTo(1.34, 2);
+    expect(cmp.lowerRecovery.avgEf).toBeCloseTo(1.21, 2);
+    expect(cmp.wellRested.avgRpe).toBe(5);
+    expect(cmp.lowerRecovery.avgRpe).toBe(7);
+    expect(cmp.takeaway).toContain('higher on well-rested mornings');
+  });
+
+  it('incorporates multi-day sleep & HRV into Dashboard Trend Coach narratives', () => {
+    const mkWell = (date: string, sleepHrs: number, hrv: number, rhr: number): DailyWellness => ({
+      date,
+      sleepSecs: Math.round(sleepHrs * 3600),
+      sleepScore: 70,
+      sleepQuality: null,
+      hrv,
+      hrvSdnn: null,
+      restingHr: rhr,
+      weightKg: null,
+      steps: null,
+      readiness: null,
+      source: 'intervals',
+      updatedAt: `${date}T07:00:00Z`,
+    });
+
+    const strainedWellness: DailyWellness[] = [
+      mkWell('2026-03-01', 7.5, 48, 48),
+      mkWell('2026-03-02', 7.4, 47, 48),
+      mkWell('2026-03-03', 7.6, 49, 47),
+      mkWell('2026-03-04', 5.6, 33, 52),
+      mkWell('2026-03-05', 5.5, 32, 53),
+    ];
+    const strainedBaseline = computeWellnessBaseline(strainedWellness);
+
+    const periodSummary: PeriodSummary = {
+      startDate: '2026-03-01',
+      endDate: '2026-03-05',
+      rideCount: 5,
+      totalDurationSec: 18000,
+      totalDistanceM: 150000,
+      totalElevationGainM: 1500,
+      totalTss: 250,
+      totalWorkKj: 2500,
+      avgPower: 150,
+      avgNormalizedPower: 155,
+      avgHr: 125,
+      avgEfficiencyFactor: 1.25,
+      avgDecouplingPct: 3.5,
+      avgDraftPct: null,
+      avgIntensityFactor: 0.72,
+      peakEftp: 155,
+      endCtl: 30,
+      endAtl: 20,
+      endTsb: 10,
+      mmp: [],
+      powerZones: [],
+      hrZones: [],
+    };
+
+    const dummyRide = (id: number, date: string): WorkoutSummary => ({
+      id,
+      fileHash: `hc${id}`,
+      sourceFilename: `c${id}.fit`,
+      startedAt: `${date}T10:00:00Z`,
+      endedAt: `${date}T11:00:00Z`,
+      title: `Ride ${id}`,
+      routeName: null,
+      workoutType: 'endurance',
+      workoutTypeManual: false,
+      rpe: 6,
+      notes: '',
+      isDemo: false,
+      durationSec: 3600,
+      movingSec: 3600,
+      distanceM: 30000,
+      elevationGainM: 300,
+      elevationLossM: 300,
+      avgPower: 150,
+      maxPower: 220,
+      normalizedPower: 155,
+      intensityFactor: 0.72,
+      tss: 50,
+      tssSource: 'power',
+      variabilityIndex: 1.03,
+      workKj: 540,
+      wPerKg: 1.85,
+      eftpWatts: 155,
+      avgHr: 125,
+      maxHr: 145,
+      efficiencyFactor: 1.24,
+      aerobicDecouplingPct: 3.5,
+      avgCadence: 85,
+      maxCadence: 98,
+      avgSpeedMps: 8.3,
+      maxSpeedMps: 11.5,
+      draftStats: {
+        hasDraft: false,
+        avgDraftPct: null,
+        maxDraftPct: null,
+        draftingTimeSec: 0,
+        draftingPctOfRide: null,
+        avgPowerDrafting: null,
+        avgPowerSolo: null,
+      },
+      firstHalf: null,
+      secondHalf: null,
+      calories: 540,
+      hasPower2: false,
+      hasLrBalance: false,
+      hasCoreTemp: false,
+      hasGps: false,
+      startLat: null,
+      startLng: null,
+      bounds: null,
+      ftpUsed: 155,
+      weightUsedKg: 83.5,
+      lthrUsed: 150,
+      mmp: [],
+      powerZones: [],
+      hrZones: [],
+      isCroppedSubset: false,
+      parentWorkoutId: null,
+      strengthExercises: [],
+      createdAt: `${date}T11:30:00Z`,
+    });
+
+    const rides = [
+      dummyRide(1, '2026-03-01'),
+      dummyRide(2, '2026-03-02'),
+      dummyRide(3, '2026-03-03'),
+      dummyRide(4, '2026-03-04'),
+      dummyRide(5, '2026-03-05'),
+    ];
+
+    const pmcFresh = [
+      {
+        date: '2026-03-05',
+        tss: 0,
+        ctl: 30,
+        atl: 20,
+        tsb: 10,
+        formZone: 'fresh' as const,
+        acwr: 0.67,
+        ctlRampRate: 2.0,
+      },
+    ];
+
+    // With strained overnight recovery, TSB +10 should warn to check feel instead of "Fresh & Primed"
+    const strainedReport = computeCoachingReport({
+      periodWorkouts: rides,
+      allWorkouts: rides,
+      period: periodSummary,
+      pmc: pmcFresh,
+      profile: { ...TEST_PROFILE, birthYear: 1958, sex: 'male' },
+      wellnessEntries: strainedWellness,
+      wellnessBaseline: strainedBaseline,
+    });
+    expect(strainedReport.insights.some((i) => i.id === 'form_fresh_mixed')).toBe(true);
+    expect(strainedReport.insights.some((i) => i.id === 'wellness_recovery_strain')).toBe(true);
+
+    // With strong sleep & HRV, it should emit positive recovery & Fresh & Primed
+    const restedWellness: DailyWellness[] = [
+      mkWell('2026-03-01', 7.4, 46, 48),
+      mkWell('2026-03-02', 7.6, 47, 48),
+      mkWell('2026-03-03', 7.8, 48, 47),
+      mkWell('2026-03-04', 7.5, 49, 47),
+      mkWell('2026-03-05', 7.7, 50, 47),
+    ];
+    const restedBaseline = computeWellnessBaseline(restedWellness);
+    const restedReport = computeCoachingReport({
+      periodWorkouts: rides,
+      allWorkouts: rides,
+      period: periodSummary,
+      pmc: pmcFresh,
+      profile: { ...TEST_PROFILE, birthYear: 1958, sex: 'male' },
+      wellnessEntries: restedWellness,
+      wellnessBaseline: restedBaseline,
+    });
+    expect(restedReport.insights.some((i) => i.id === 'form_fresh')).toBe(true);
+    expect(restedReport.insights.some((i) => i.id === 'wellness_recovery_strong')).toBe(true);
+
+    // Cold-start PMC (CTL < 15 / < 21d history): TSB < -20 should show calibration note, not deep fatigue alarm
+    const pmcColdStart = [
+      {
+        date: '2026-03-05',
+        tss: 100,
+        ctl: 7.2,
+        atl: 35.0,
+        tsb: -27.8,
+        formZone: 'high_risk' as const,
+        acwr: 4.86,
+        ctlRampRate: 7.2,
+      },
+    ];
+    const coldStartReport = computeCoachingReport({
+      periodWorkouts: rides,
+      allWorkouts: rides,
+      period: periodSummary,
+      pmc: pmcColdStart,
+      profile: { ...TEST_PROFILE, birthYear: 1958, sex: 'male' },
+      wellnessEntries: restedWellness,
+      wellnessBaseline: restedBaseline,
+    });
+    expect(coldStartReport.insights.some((i) => i.id === 'pmc_calibrating')).toBe(true);
+    expect(coldStartReport.insights.some((i) => i.id === 'fatigue_high')).toBe(false);
   });
 });

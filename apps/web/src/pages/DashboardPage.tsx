@@ -37,6 +37,10 @@ import {
 } from '@velolab/shared';
 import { api, type HealthResponse, type OverviewResponse } from '../api';
 import { ChartInfoButton } from '../components/ChartInfoButton';
+import {
+  ChartSeriesToggleBar,
+  type ChartSeriesToggleItem,
+} from '../components/ChartSeriesToggleBar';
 import { CoachingInsightsPanel } from '../components/CoachingInsightsPanel';
 import { EChart } from '../components/EChart';
 import { MetricCard } from '../components/MetricCard';
@@ -85,6 +89,82 @@ function formatShortDate(iso: string): string {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+const DEFAULT_PMC_VIS: Record<string, boolean> = {
+  tss: true,
+  ctl: true,
+  atl: true,
+  tsb: true,
+};
+
+const DEFAULT_MMP_VIS: Record<string, boolean> = {
+  period: true,
+  allTime: true,
+  monod: true,
+};
+
+const DEFAULT_WEEKLY_VIS: Record<string, boolean> = {
+  zones: true,
+  ef: true,
+};
+
+const DEFAULT_DECOUPLING_VIS: Record<string, boolean> = {
+  drift: true,
+  target5: true,
+  eftp: true,
+};
+
+const DEFAULT_VO2_VIS: Record<string, boolean> = {
+  peak42: true,
+  perRide: true,
+  bands: true,
+};
+
+const DEFAULT_WELLNESS_VIS: Record<string, boolean> = {
+  sleep: true,
+  hrv: true,
+  hrvBand: true,
+  rhr: false,
+  tss: false,
+  tsb: false,
+};
+
+const PMC_TOGGLE_ITEMS: ChartSeriesToggleItem[] = [
+  { key: 'ctl', label: 'Fitness (CTL)', color: '#38bdf8' },
+  { key: 'atl', label: 'Fatigue (ATL)', color: '#f43f5e' },
+  { key: 'tsb', label: 'Form (TSB)', color: '#10b981', variant: 'dashed' },
+  { key: 'tss', label: 'Daily TSS', color: '#94a3b8' },
+];
+
+const WEEKLY_TOGGLE_ITEMS: ChartSeriesToggleItem[] = [
+  { key: 'zones', label: 'Power Zones (Z1–Z7)', color: '#3b82f6' },
+  { key: 'ef', label: 'Efficiency Factor (EF)', color: '#22d3ee' },
+];
+
+const DECOUPLING_TOGGLE_ITEMS: ChartSeriesToggleItem[] = [
+  { key: 'drift', label: 'Aerobic Drift %', color: '#10b981' },
+  { key: 'target5', label: '5% Target', color: '#10b981', variant: 'dashed' },
+  { key: 'eftp', label: 'Ride eFTP (W)', color: '#f97316' },
+];
+
+const VO2_TOGGLE_ITEMS: ChartSeriesToggleItem[] = [
+  { key: 'peak42', label: '42d Peak VO2', color: '#a855f7' },
+  { key: 'perRide', label: 'Per-Ride Est.', color: '#38bdf8' },
+  { key: 'bands', label: 'Age-Group Tiers', color: '#10b981', variant: 'dashed' },
+];
+
+const WELLNESS_TOGGLE_ITEMS: ChartSeriesToggleItem[] = [
+  { key: 'sleep', label: 'Sleep (hrs)', color: '#6366f1' },
+  { key: 'hrv', label: 'Overnight HRV', color: '#10b981' },
+  { key: 'hrvBand', label: '30d HRV Band', color: '#10b981', variant: 'band' },
+  { key: 'rhr', label: 'Overnight RHR', color: '#f43f5e', variant: 'dashed' },
+  { key: 'tss', label: 'Daily TSS', color: '#f97316' },
+  { key: 'tsb', label: 'Form (TSB)', color: '#06b6d4', variant: 'dashed' },
+];
+
+function isVisCustomized(curr: Record<string, boolean>, def: Record<string, boolean>): boolean {
+  return Object.keys(def).some((k) => Boolean(curr[k]) !== Boolean(def[k]));
+}
+
 export const DashboardPage: React.FC = () => {
   const { dateRange, units, theme, dataVersion, refreshData, setImportModalOpen } = useApp();
 
@@ -106,6 +186,21 @@ export const DashboardPage: React.FC = () => {
 
   // MMP unit mode
   const [mmpMode, setMmpMode] = useState<'watts' | 'wkg'>('watts');
+
+  // Optional chart element visibility toggles (for decluttering & comparison views)
+  const [pmcVis, setPmcVis] = useState<Record<string, boolean>>(DEFAULT_PMC_VIS);
+  const [mmpVis, setMmpVis] = useState<Record<string, boolean>>(DEFAULT_MMP_VIS);
+  const [weeklyVis, setWeeklyVis] = useState<Record<string, boolean>>(DEFAULT_WEEKLY_VIS);
+  const [decouplingVis, setDecouplingVis] = useState<Record<string, boolean>>(DEFAULT_DECOUPLING_VIS);
+  const [vo2Vis, setVo2Vis] = useState<Record<string, boolean>>(DEFAULT_VO2_VIS);
+  const [wellnessVis, setWellnessVis] = useState<Record<string, boolean>>(DEFAULT_WELLNESS_VIS);
+
+  const toggleVis = (
+    setter: React.Dispatch<React.SetStateAction<Record<string, boolean>>>,
+    key: string
+  ) => {
+    setter((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search.trim()), 200);
@@ -225,6 +320,70 @@ export const DashboardPage: React.FC = () => {
   // PMC ECharts Option
   const pmcOption = useMemo<EChartsOption>(() => {
     const pts = overview?.pmc ?? [];
+    const showLines = Boolean(pmcVis.ctl || pmcVis.atl || pmcVis.tsb);
+    const showTss = Boolean(pmcVis.tss);
+    const series: NonNullable<EChartsOption['series']> = [];
+
+    if (showTss) {
+      series.push({
+        name: 'Daily TSS',
+        type: 'bar',
+        yAxisIndex: 1,
+        barMaxWidth: 10,
+        itemStyle: {
+          color: isDark ? 'rgba(148,163,184,0.22)' : 'rgba(100,116,139,0.2)',
+          borderRadius: [3, 3, 0, 0],
+        },
+        data: pts.map((p) => Math.round(p.tss)),
+      });
+    }
+    if (pmcVis.ctl) {
+      series.push({
+        name: 'Fitness (CTL)',
+        type: 'line',
+        smooth: true,
+        showSymbol: false,
+        itemStyle: { color: '#38bdf8' },
+        lineStyle: { width: 2.5, color: '#38bdf8' },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: 'rgba(56,189,248,0.25)' },
+              { offset: 1, color: 'rgba(56,189,248,0.01)' },
+            ],
+          },
+        },
+        data: pts.map((p) => Number(p.ctl.toFixed(1))),
+      });
+    }
+    if (pmcVis.atl) {
+      series.push({
+        name: 'Fatigue (ATL)',
+        type: 'line',
+        smooth: true,
+        showSymbol: false,
+        itemStyle: { color: '#f43f5e' },
+        lineStyle: { width: 2, color: '#f43f5e' },
+        data: pts.map((p) => Number(p.atl.toFixed(1))),
+      });
+    }
+    if (pmcVis.tsb) {
+      series.push({
+        name: 'Form (TSB)',
+        type: 'line',
+        smooth: true,
+        showSymbol: false,
+        itemStyle: { color: '#10b981' },
+        lineStyle: { width: 2, type: 'dashed', color: '#10b981' },
+        data: pts.map((p) => Number(p.tsb.toFixed(1))),
+      });
+    }
+
     return {
       backgroundColor: 'transparent',
       tooltip: {
@@ -233,12 +392,7 @@ export const DashboardPage: React.FC = () => {
         borderColor: tooltipBorder,
         textStyle: { color: tooltipText, fontSize: 12 },
       },
-      legend: {
-        type: 'scroll',
-        top: 0,
-        textStyle: { color: textColor, fontSize: 11 },
-      },
-      grid: { left: 46, right: 46, top: 44, bottom: 48 },
+      grid: { left: showLines ? 46 : 16, right: showTss ? 46 : 16, top: 24, bottom: 48 },
       dataZoom: [
         { type: 'inside' },
         {
@@ -261,6 +415,7 @@ export const DashboardPage: React.FC = () => {
       yAxis: [
         {
           type: 'value',
+          show: showLines,
           name: 'CTL / ATL / TSB',
           nameTextStyle: { color: textColor, fontSize: 10 },
           splitLine: { lineStyle: { color: splitLineColor } },
@@ -268,64 +423,16 @@ export const DashboardPage: React.FC = () => {
         },
         {
           type: 'value',
+          show: showTss,
           name: 'Daily TSS',
           nameTextStyle: { color: textColor, fontSize: 10 },
-          splitLine: { show: false },
+          splitLine: { show: !showLines, lineStyle: { color: splitLineColor } },
           axisLabel: { color: textColor, fontSize: 11 },
         },
       ],
-      series: [
-        {
-          name: 'Daily TSS',
-          type: 'bar',
-          yAxisIndex: 1,
-          barMaxWidth: 10,
-          itemStyle: { color: isDark ? 'rgba(148,163,184,0.22)' : 'rgba(100,116,139,0.2)', borderRadius: [3, 3, 0, 0] },
-          data: pts.map((p) => Math.round(p.tss)),
-        },
-        {
-          name: 'Fitness (CTL)',
-          type: 'line',
-          smooth: true,
-          showSymbol: false,
-          itemStyle: { color: '#38bdf8' },
-          lineStyle: { width: 2.5, color: '#38bdf8' },
-          areaStyle: {
-            color: {
-              type: 'linear',
-              x: 0,
-              y: 0,
-              x2: 0,
-              y2: 1,
-              colorStops: [
-                { offset: 0, color: 'rgba(56,189,248,0.25)' },
-                { offset: 1, color: 'rgba(56,189,248,0.01)' },
-              ],
-            },
-          },
-          data: pts.map((p) => Number(p.ctl.toFixed(1))),
-        },
-        {
-          name: 'Fatigue (ATL)',
-          type: 'line',
-          smooth: true,
-          showSymbol: false,
-          itemStyle: { color: '#f43f5e' },
-          lineStyle: { width: 2, color: '#f43f5e' },
-          data: pts.map((p) => Number(p.atl.toFixed(1))),
-        },
-        {
-          name: 'Form (TSB)',
-          type: 'line',
-          smooth: true,
-          showSymbol: false,
-          itemStyle: { color: '#10b981' },
-          lineStyle: { width: 2, type: 'dashed', color: '#10b981' },
-          data: pts.map((p) => Number(p.tsb.toFixed(1))),
-        },
-      ],
+      series,
     };
-  }, [overview?.pmc, isDark, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
+  }, [overview?.pmc, pmcVis, isDark, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
 
   // MMP Power Curve ECharts Option (with Monod-Scherrer CP + W'/t overlay)
   const mmpOption = useMemo<EChartsOption>(() => {
@@ -353,8 +460,10 @@ export const DashboardPage: React.FC = () => {
         })
       : [];
 
-    const series: EChartsOption['series'] = [
-      {
+    const series: NonNullable<EChartsOption['series']> = [];
+
+    if (mmpVis.period) {
+      series.push({
         name: 'Selected Period',
         type: 'line',
         smooth: 0.25,
@@ -375,8 +484,10 @@ export const DashboardPage: React.FC = () => {
           },
         },
         data: labels.map((l) => val(periodMap.get(l))),
-      },
-      {
+      });
+    }
+    if (mmpVis.allTime) {
+      series.push({
         name: 'All-Time Best',
         type: 'line',
         smooth: 0.25,
@@ -384,10 +495,9 @@ export const DashboardPage: React.FC = () => {
         itemStyle: { color: '#94a3b8' },
         lineStyle: { width: 2, type: 'dashed', color: '#94a3b8' },
         data: labels.map((l) => val(allTimeMap.get(l))),
-      },
-    ];
-
-    if (cpModel && monodData.some((v) => v != null)) {
+      });
+    }
+    if (mmpVis.monod && cpModel && monodData.some((v) => v != null)) {
       series.push({
         name: cpModel.source === 'monod_fit' ? "Monod CP + W'/t" : "CP/W' Model",
         type: 'line',
@@ -407,11 +517,7 @@ export const DashboardPage: React.FC = () => {
         borderColor: tooltipBorder,
         textStyle: { color: tooltipText, fontSize: 12 },
       },
-      legend: {
-        top: 0,
-        textStyle: { color: textColor, fontSize: 11 },
-      },
-      grid: { left: 48, right: 20, top: 36, bottom: 28 },
+      grid: { left: 48, right: 20, top: 20, bottom: 28 },
       xAxis: {
         type: 'category',
         data: labels,
@@ -433,6 +539,7 @@ export const DashboardPage: React.FC = () => {
     overview?.cpModel,
     overview?.currentProfile.weightKg,
     mmpMode,
+    mmpVis,
     textColor,
     splitLineColor,
     tooltipBg,
@@ -443,14 +550,32 @@ export const DashboardPage: React.FC = () => {
   // Weekly Zones & EF Trend Option
   const weeklyOption = useMemo<EChartsOption>(() => {
     const weeks = overview?.weeklyTrend ?? [];
-    const zoneSeries = DEFAULT_POWER_ZONES.map((z, idx) => ({
-      name: z.shortName,
-      type: 'bar' as const,
-      stack: 'zones',
-      barMaxWidth: 28,
-      itemStyle: { color: z.color },
-      data: weeks.map((w) => Number(((w.zoneSeconds[idx] ?? 0) / 3600).toFixed(2))),
-    }));
+    const showZones = Boolean(weeklyVis.zones);
+    const showEf = Boolean(weeklyVis.ef);
+    const zoneSeries = showZones
+      ? DEFAULT_POWER_ZONES.map((z, idx) => ({
+          name: z.shortName,
+          type: 'bar' as const,
+          stack: 'zones',
+          barMaxWidth: 28,
+          itemStyle: { color: z.color },
+          data: weeks.map((w) => Number(((w.zoneSeconds[idx] ?? 0) / 3600).toFixed(2))),
+        }))
+      : [];
+
+    const series: NonNullable<EChartsOption['series']> = [...zoneSeries];
+    if (showEf) {
+      series.push({
+        name: 'Efficiency Factor',
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: true,
+        symbolSize: 7,
+        itemStyle: { color: '#22d3ee' },
+        lineStyle: { width: 2.5, color: '#22d3ee' },
+        data: weeks.map((w) => (w.avgEf != null ? Number(w.avgEf.toFixed(2)) : null)),
+      });
+    }
 
     return {
       backgroundColor: 'transparent',
@@ -460,11 +585,18 @@ export const DashboardPage: React.FC = () => {
         borderColor: tooltipBorder,
         textStyle: { color: tooltipText, fontSize: 12 },
       },
-      legend: {
-        top: 0,
-        textStyle: { color: textColor, fontSize: 11 },
+      legend: showZones
+        ? {
+            top: 0,
+            textStyle: { color: textColor, fontSize: 11 },
+          }
+        : undefined,
+      grid: {
+        left: showZones ? 46 : 16,
+        right: showEf ? 48 : 16,
+        top: showZones ? 38 : 20,
+        bottom: 28,
       },
-      grid: { left: 46, right: 48, top: 38, bottom: 28 },
       xAxis: {
         type: 'category',
         data: weeks.map((w) => w.weekStart.slice(5)),
@@ -474,6 +606,7 @@ export const DashboardPage: React.FC = () => {
       yAxis: [
         {
           type: 'value',
+          show: showZones,
           name: 'Hours',
           nameTextStyle: { color: textColor, fontSize: 10 },
           splitLine: { lineStyle: { color: splitLineColor } },
@@ -481,28 +614,17 @@ export const DashboardPage: React.FC = () => {
         },
         {
           type: 'value',
+          show: showEf,
           name: 'Avg EF',
           min: (v) => Math.max(0.5, Number((v.min - 0.15).toFixed(2))),
           nameTextStyle: { color: textColor, fontSize: 10 },
-          splitLine: { show: false },
+          splitLine: { show: !showZones, lineStyle: { color: splitLineColor } },
           axisLabel: { color: '#22d3ee', fontSize: 11 },
         },
       ],
-      series: [
-        ...zoneSeries,
-        {
-          name: 'Efficiency Factor',
-          type: 'line',
-          yAxisIndex: 1,
-          smooth: true,
-          symbolSize: 7,
-          itemStyle: { color: '#22d3ee' },
-          lineStyle: { width: 2.5, color: '#22d3ee' },
-          data: weeks.map((w) => (w.avgEf != null ? Number(w.avgEf.toFixed(2)) : null)),
-        },
-      ],
+      series,
     };
-  }, [overview?.weeklyTrend, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
+  }, [overview?.weeklyTrend, weeklyVis, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
 
   // VO2 Max Trend Over Time (per-ride 5m power estimate + 42-day rolling peak + age-group reference bands)
   const vo2TrendPoints = useMemo(() => {
@@ -548,28 +670,63 @@ export const DashboardPage: React.FC = () => {
     const profileSnap = overview?.currentProfile;
     const age = ageFromBirthYear(profileSnap?.birthYear);
     const refRating = evaluateVo2Max(35, age, profileSnap?.sex);
-    const markLines = refRating
-      ? [
-          {
-            yAxis: refRating.thresholds[1],
-            name: `Good (${refRating.thresholds[1]})`,
-            lineStyle: { color: '#3b82f6', type: 'dotted' as const, width: 1.2 },
-            label: { formatter: `Good (${refRating.thresholds[1]})`, color: '#3b82f6', fontSize: 10 },
-          },
-          {
-            yAxis: refRating.thresholds[2],
-            name: `Excellent (${refRating.thresholds[2]})`,
-            lineStyle: { color: '#10b981', type: 'dashed' as const, width: 1.2 },
-            label: { formatter: `Excellent (${refRating.thresholds[2]})`, color: '#10b981', fontSize: 10 },
-          },
-          {
-            yAxis: refRating.thresholds[3],
-            name: `Superior (${refRating.thresholds[3]})`,
-            lineStyle: { color: '#a855f7', type: 'dashed' as const, width: 1.2 },
-            label: { formatter: `Superior (${refRating.thresholds[3]})`, color: '#a855f7', fontSize: 10 },
-          },
-        ]
-      : [];
+    const markLines =
+      vo2Vis.bands && refRating
+        ? [
+            {
+              yAxis: refRating.thresholds[1],
+              name: `Good (${refRating.thresholds[1]})`,
+              lineStyle: { color: '#3b82f6', type: 'dotted' as const, width: 1.2 },
+              label: { formatter: `Good (${refRating.thresholds[1]})`, color: '#3b82f6', fontSize: 10 },
+            },
+            {
+              yAxis: refRating.thresholds[2],
+              name: `Excellent (${refRating.thresholds[2]})`,
+              lineStyle: { color: '#10b981', type: 'dashed' as const, width: 1.2 },
+              label: { formatter: `Excellent (${refRating.thresholds[2]})`, color: '#10b981', fontSize: 10 },
+            },
+            {
+              yAxis: refRating.thresholds[3],
+              name: `Superior (${refRating.thresholds[3]})`,
+              lineStyle: { color: '#a855f7', type: 'dashed' as const, width: 1.2 },
+              label: { formatter: `Superior (${refRating.thresholds[3]})`, color: '#a855f7', fontSize: 10 },
+            },
+          ]
+        : [];
+
+    const markLineObj =
+      markLines.length > 0
+        ? {
+            symbol: ['none', 'none'] as [string, string],
+            silent: true,
+            data: markLines,
+          }
+        : undefined;
+
+    const series: NonNullable<EChartsOption['series']> = [];
+    if (vo2Vis.peak42) {
+      series.push({
+        name: '42-Day Peak VO2 Max',
+        type: 'line',
+        smooth: 0.25,
+        symbolSize: 6,
+        itemStyle: { color: '#a855f7' },
+        lineStyle: { width: 2.5, color: '#a855f7' },
+        areaStyle: { color: 'rgba(168, 85, 247, 0.12)' },
+        data: vo2TrendPoints.map((p) => p.rollingPeakVo2),
+        markLine: markLineObj,
+      });
+    }
+    if (vo2Vis.perRide) {
+      series.push({
+        name: 'Per-Ride Est. VO2 Max',
+        type: 'scatter',
+        symbolSize: 8,
+        itemStyle: { color: '#38bdf8', opacity: 0.85 },
+        data: vo2TrendPoints.map((p) => p.rideVo2),
+        markLine: !vo2Vis.peak42 ? markLineObj : undefined,
+      });
+    }
 
     return {
       backgroundColor: 'transparent',
@@ -586,13 +743,18 @@ export const DashboardPage: React.FC = () => {
           return [
             `<div style="font-weight:700;margin-bottom:2px;">${pt.title}</div>`,
             `<div style="font-size:11px;opacity:0.75;margin-bottom:4px;">${pt.date} · Best 5m: ${pt.best5mW} W</div>`,
-            `<div style="color:#a855f7;">42-Day Peak VO2 Max: <strong>${pt.rollingPeakVo2.toFixed(1)}</strong> mL/kg/min</div>`,
-            `<div style="color:#38bdf8;">This Ride VO2 Max: <strong>${pt.rideVo2.toFixed(1)}</strong> mL/kg/min</div>`,
-          ].join('');
+            vo2Vis.peak42
+              ? `<div style="color:#a855f7;">42-Day Peak VO2 Max: <strong>${pt.rollingPeakVo2.toFixed(1)}</strong> mL/kg/min</div>`
+              : '',
+            vo2Vis.perRide
+              ? `<div style="color:#38bdf8;">This Ride VO2 Max: <strong>${pt.rideVo2.toFixed(1)}</strong> mL/kg/min</div>`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('');
         },
       },
-      legend: { top: 0, textStyle: { color: textColor, fontSize: 11 } },
-      grid: { left: 48, right: 86, top: 38, bottom: 30 },
+      grid: { left: 48, right: vo2Vis.bands ? 86 : 20, top: 20, bottom: 30 },
       xAxis: {
         type: 'category',
         data: vo2TrendPoints.map((p) => p.date),
@@ -607,37 +769,12 @@ export const DashboardPage: React.FC = () => {
         splitLine: { lineStyle: { color: splitLineColor } },
         axisLabel: { color: textColor, fontSize: 11 },
       },
-      series: [
-        {
-          name: '42-Day Peak VO2 Max',
-          type: 'line',
-          smooth: 0.25,
-          symbolSize: 6,
-          itemStyle: { color: '#a855f7' },
-          lineStyle: { width: 2.5, color: '#a855f7' },
-          areaStyle: { color: 'rgba(168, 85, 247, 0.12)' },
-          data: vo2TrendPoints.map((p) => p.rollingPeakVo2),
-          markLine:
-            markLines.length > 0
-              ? {
-                  symbol: ['none', 'none'],
-                  silent: true,
-                  data: markLines,
-                }
-              : undefined,
-        },
-        {
-          name: 'Per-Ride Est. VO2 Max',
-          type: 'scatter',
-          symbolSize: 8,
-          itemStyle: { color: '#38bdf8', opacity: 0.85 },
-          data: vo2TrendPoints.map((p) => p.rideVo2),
-        },
-      ],
+      series,
     };
   }, [
     vo2TrendPoints,
     overview,
+    vo2Vis,
     textColor,
     splitLineColor,
     tooltipBg,
@@ -664,6 +801,60 @@ export const DashboardPage: React.FC = () => {
   }, [workouts]);
 
   const decouplingEftpOption = useMemo<EChartsOption>(() => {
+    const showDrift = Boolean(decouplingVis.drift);
+    const showEftp = Boolean(decouplingVis.eftp);
+    const series: NonNullable<EChartsOption['series']> = [];
+
+    if (showDrift) {
+      series.push({
+        name: 'Aerobic Decoupling (%)',
+        type: 'bar',
+        barMaxWidth: 26,
+        data: decouplingEftpPoints.map((p) =>
+          p.decoupling != null
+            ? {
+                value: p.decoupling,
+                itemStyle: {
+                  color:
+                    p.decoupling <= 5
+                      ? 'rgba(16, 185, 129, 0.78)'
+                      : p.decoupling <= 8
+                        ? 'rgba(245, 158, 11, 0.78)'
+                        : 'rgba(244, 63, 94, 0.78)',
+                  borderRadius: [4, 4, 0, 0],
+                },
+              }
+            : null
+        ),
+        markLine: decouplingVis.target5
+          ? {
+              symbol: ['none', 'none'],
+              silent: true,
+              data: [
+                {
+                  yAxis: 5,
+                  name: '5% Coupled Target',
+                  lineStyle: { color: '#10b981', type: 'dashed', width: 1.4 },
+                  label: { formatter: '5% target', color: '#10b981', fontSize: 10 },
+                },
+              ],
+            }
+          : undefined,
+      });
+    }
+    if (showEftp) {
+      series.push({
+        name: 'Ride eFTP (W)',
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: 0.25,
+        symbolSize: 7,
+        itemStyle: { color: '#f97316' },
+        lineStyle: { width: 2.5, color: '#f97316' },
+        data: decouplingEftpPoints.map((p) => p.eftp),
+      });
+    }
+
     return {
       backgroundColor: 'transparent',
       tooltip: {
@@ -679,10 +870,10 @@ export const DashboardPage: React.FC = () => {
           return [
             `<div style="font-weight:700;margin-bottom:2px;">${pt.title}</div>`,
             `<div style="font-size:11px;opacity:0.75;margin-bottom:4px;">${pt.date}${pt.ef != null ? ` · EF ${pt.ef}` : ''}</div>`,
-            pt.decoupling != null
+            showDrift && pt.decoupling != null
               ? `<div style="color:${pt.decoupling <= 5 ? '#10b981' : pt.decoupling <= 8 ? '#f59e0b' : '#f43f5e'};">Aerobic Drift: <strong>${pt.decoupling.toFixed(1)}%</strong></div>`
               : '',
-            pt.eftp != null
+            showEftp && pt.eftp != null
               ? `<div style="color:#f97316;">Ride eFTP: <strong>${pt.eftp} W</strong></div>`
               : '',
           ]
@@ -690,8 +881,7 @@ export const DashboardPage: React.FC = () => {
             .join('');
         },
       },
-      legend: { top: 0, textStyle: { color: textColor, fontSize: 11 } },
-      grid: { left: 48, right: 54, top: 38, bottom: 30 },
+      grid: { left: showDrift ? 48 : 16, right: showEftp ? 54 : 16, top: 20, bottom: 30 },
       xAxis: {
         type: 'category',
         data: decouplingEftpPoints.map((p) => p.date),
@@ -701,6 +891,7 @@ export const DashboardPage: React.FC = () => {
       yAxis: [
         {
           type: 'value',
+          show: showDrift,
           name: 'Drift %',
           nameTextStyle: { color: textColor, fontSize: 10 },
           splitLine: { lineStyle: { color: splitLineColor } },
@@ -708,61 +899,19 @@ export const DashboardPage: React.FC = () => {
         },
         {
           type: 'value',
+          show: showEftp,
           name: 'eFTP (W)',
           scale: true,
           nameTextStyle: { color: '#f97316', fontSize: 10 },
-          splitLine: { show: false },
+          splitLine: { show: !showDrift, lineStyle: { color: splitLineColor } },
           axisLabel: { color: '#f97316', fontSize: 11 },
         },
       ],
-      series: [
-        {
-          name: 'Aerobic Decoupling (%)',
-          type: 'bar',
-          barMaxWidth: 26,
-          data: decouplingEftpPoints.map((p) =>
-            p.decoupling != null
-              ? {
-                  value: p.decoupling,
-                  itemStyle: {
-                    color:
-                      p.decoupling <= 5
-                        ? 'rgba(16, 185, 129, 0.78)'
-                        : p.decoupling <= 8
-                          ? 'rgba(245, 158, 11, 0.78)'
-                          : 'rgba(244, 63, 94, 0.78)',
-                    borderRadius: [4, 4, 0, 0],
-                  },
-                }
-              : null
-          ),
-          markLine: {
-            symbol: ['none', 'none'],
-            silent: true,
-            data: [
-              {
-                yAxis: 5,
-                name: '5% Coupled Target',
-                lineStyle: { color: '#10b981', type: 'dashed', width: 1.4 },
-                label: { formatter: '5% target', color: '#10b981', fontSize: 10 },
-              },
-            ],
-          },
-        },
-        {
-          name: 'Ride eFTP (W)',
-          type: 'line',
-          yAxisIndex: 1,
-          smooth: 0.25,
-          symbolSize: 7,
-          itemStyle: { color: '#f97316' },
-          lineStyle: { width: 2.5, color: '#f97316' },
-          data: decouplingEftpPoints.map((p) => p.eftp),
-        },
-      ],
+      series,
     };
   }, [
     decouplingEftpPoints,
+    decouplingVis,
     textColor,
     splitLineColor,
     tooltipBg,
@@ -770,19 +919,32 @@ export const DashboardPage: React.FC = () => {
     tooltipText,
   ]);
 
-  // Sleep & Overnight HRV Trend (from Intervals.icu / Suunto wellness sync)
+  // Sleep & Overnight HRV Trend (with optional RHR, Daily TSS & TSB comparison overlays)
   const wellnessEntries = useMemo(
     () =>
       (overview?.wellness?.entries ?? []).filter(
-        (w) => w.hrv != null || (w.sleepSecs != null && w.sleepSecs > 0)
+        (w) =>
+          w.hrv != null ||
+          (w.sleepSecs != null && w.sleepSecs > 0) ||
+          w.restingHr != null
       ),
     [overview?.wellness?.entries]
   );
 
   const wellnessOption = useMemo<EChartsOption>(() => {
     const base = overview?.wellness?.baseline;
+    const pmcByDate = new Map((overview?.pmc ?? []).map((p) => [p.date, p]));
+
+    const showSleep = Boolean(wellnessVis.sleep);
+    const showHrv = Boolean(wellnessVis.hrv);
+    const showRhr = Boolean(wellnessVis.rhr);
+    const showPhysAxis = showHrv || showRhr;
+    const showTss = Boolean(wellnessVis.tss);
+    const showTsb = Boolean(wellnessVis.tsb);
+    const showLoadAxis = showTss || showTsb;
+
     const hrvMarkArea =
-      base?.hrvBandLow != null && base?.hrvBandHigh != null
+      showHrv && wellnessVis.hrvBand && base?.hrvBandLow != null && base?.hrvBandHigh != null
         ? {
             silent: true,
             itemStyle: { color: 'rgba(16, 185, 129, 0.11)' },
@@ -798,6 +960,82 @@ export const DashboardPage: React.FC = () => {
           }
         : undefined;
 
+    const physAxisName =
+      showHrv && showRhr ? 'HRV / RHR' : showRhr ? 'RHR (bpm)' : 'HRV (ms)';
+    const loadAxisName =
+      showTss && showTsb ? 'TSS / TSB' : showTsb ? 'Form (TSB)' : 'Daily TSS';
+
+    const series: NonNullable<EChartsOption['series']> = [];
+
+    if (showSleep) {
+      series.push({
+        name: 'Sleep (hrs)',
+        type: 'bar',
+        yAxisIndex: 0,
+        barMaxWidth: 20,
+        itemStyle: { color: 'rgba(99, 102, 241, 0.62)', borderRadius: [4, 4, 0, 0] },
+        data: wellnessEntries.map((w) =>
+          w.sleepSecs != null && w.sleepSecs > 0 ? Number((w.sleepSecs / 3600).toFixed(2)) : null
+        ),
+      });
+    }
+    if (showHrv) {
+      series.push({
+        name: 'Overnight HRV (ms)',
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: 0.25,
+        symbolSize: 6,
+        itemStyle: { color: '#10b981' },
+        lineStyle: { width: 2.5, color: '#10b981' },
+        data: wellnessEntries.map((w) => (w.hrv != null ? Number(w.hrv.toFixed(1)) : null)),
+        markArea: hrvMarkArea,
+      });
+    }
+    if (showRhr) {
+      series.push({
+        name: 'Overnight RHR (bpm)',
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: 0.25,
+        symbolSize: 5,
+        itemStyle: { color: '#f43f5e' },
+        lineStyle: { width: 2, type: 'dashed', color: '#f43f5e' },
+        data: wellnessEntries.map((w) => (w.restingHr != null ? Math.round(w.restingHr) : null)),
+      });
+    }
+    if (showTss) {
+      series.push({
+        name: 'Daily TSS',
+        type: 'bar',
+        yAxisIndex: 2,
+        barMaxWidth: 14,
+        itemStyle: { color: 'rgba(249, 115, 22, 0.42)', borderRadius: [3, 3, 0, 0] },
+        data: wellnessEntries.map((w) => {
+          const p = pmcByDate.get(w.date);
+          return p && p.tss > 0 ? Math.round(p.tss) : 0;
+        }),
+      });
+    }
+    if (showTsb) {
+      series.push({
+        name: 'Form (TSB)',
+        type: 'line',
+        yAxisIndex: 2,
+        smooth: 0.25,
+        symbolSize: 5,
+        itemStyle: { color: '#06b6d4' },
+        lineStyle: { width: 2, type: 'dashed', color: '#06b6d4' },
+        data: wellnessEntries.map((w) => {
+          const p = pmcByDate.get(w.date);
+          return p != null ? Number(p.tsb.toFixed(1)) : null;
+        }),
+      });
+    }
+
+    const rightPadding =
+      showPhysAxis && showLoadAxis ? 104 : showPhysAxis || showLoadAxis ? 54 : 16;
+
     return {
       backgroundColor: 'transparent',
       tooltip: {
@@ -806,8 +1044,7 @@ export const DashboardPage: React.FC = () => {
         borderColor: tooltipBorder,
         textStyle: { color: tooltipText, fontSize: 12 },
       },
-      legend: { top: 0, textStyle: { color: textColor, fontSize: 11 } },
-      grid: { left: 48, right: 54, top: 38, bottom: 30 },
+      grid: { left: showSleep ? 48 : 16, right: rightPadding, top: 24, bottom: 30 },
       xAxis: {
         type: 'category',
         data: wellnessEntries.map((w) => w.date.slice(5)),
@@ -817,6 +1054,7 @@ export const DashboardPage: React.FC = () => {
       yAxis: [
         {
           type: 'value',
+          show: showSleep,
           name: 'Sleep (hrs)',
           min: 0,
           max: 11,
@@ -826,39 +1064,33 @@ export const DashboardPage: React.FC = () => {
         },
         {
           type: 'value',
-          name: 'HRV (ms)',
+          show: showPhysAxis,
+          position: 'right',
+          name: physAxisName,
           scale: true,
-          nameTextStyle: { color: '#10b981', fontSize: 10 },
-          splitLine: { show: false },
-          axisLabel: { color: '#10b981', fontSize: 11 },
-        },
-      ],
-      series: [
-        {
-          name: 'Sleep (hrs)',
-          type: 'bar',
-          barMaxWidth: 20,
-          itemStyle: { color: 'rgba(99, 102, 241, 0.65)', borderRadius: [4, 4, 0, 0] },
-          data: wellnessEntries.map((w) =>
-            w.sleepSecs != null && w.sleepSecs > 0 ? Number((w.sleepSecs / 3600).toFixed(2)) : null
-          ),
+          nameTextStyle: { color: showRhr && !showHrv ? '#f43f5e' : '#10b981', fontSize: 10 },
+          splitLine: { show: !showSleep, lineStyle: { color: splitLineColor } },
+          axisLabel: { color: showRhr && !showHrv ? '#f43f5e' : '#10b981', fontSize: 11 },
         },
         {
-          name: 'Overnight HRV (ms)',
-          type: 'line',
-          yAxisIndex: 1,
-          smooth: 0.25,
-          symbolSize: 6,
-          itemStyle: { color: '#10b981' },
-          lineStyle: { width: 2.5, color: '#10b981' },
-          data: wellnessEntries.map((w) => (w.hrv != null ? Number(w.hrv.toFixed(1)) : null)),
-          markArea: hrvMarkArea,
+          type: 'value',
+          show: showLoadAxis,
+          position: 'right',
+          offset: showPhysAxis ? 50 : 0,
+          name: loadAxisName,
+          scale: showTsb && !showTss,
+          nameTextStyle: { color: showTsb && !showTss ? '#06b6d4' : '#f97316', fontSize: 10 },
+          splitLine: { show: !showSleep && !showPhysAxis, lineStyle: { color: splitLineColor } },
+          axisLabel: { color: showTsb && !showTss ? '#06b6d4' : '#f97316', fontSize: 11 },
         },
       ],
+      series,
     };
   }, [
     wellnessEntries,
     overview?.wellness?.baseline,
+    overview?.pmc,
+    wellnessVis,
     textColor,
     splitLineColor,
     tooltipBg,
@@ -1497,6 +1729,14 @@ export const DashboardPage: React.FC = () => {
               </p>
             </div>
           </div>
+          <ChartSeriesToggleBar
+            items={PMC_TOGGLE_ITEMS}
+            visible={pmcVis}
+            onToggle={(key) => toggleVis(setPmcVis, key)}
+            onReset={() => setPmcVis(DEFAULT_PMC_VIS)}
+            isCustomized={isVisCustomized(pmcVis, DEFAULT_PMC_VIS)}
+            className="mb-2"
+          />
           <EChart option={pmcOption} className="h-[320px] w-full" />
         </div>
 
@@ -1543,6 +1783,23 @@ export const DashboardPage: React.FC = () => {
               </button>
             </div>
           </div>
+          <ChartSeriesToggleBar
+            items={[
+              { key: 'period', label: 'Selected Period', color: '#f97316' },
+              { key: 'allTime', label: 'All-Time Best', color: '#94a3b8', variant: 'dashed' },
+              {
+                key: 'monod',
+                label: cpModel.source === 'monod_fit' ? "Monod CP + W'/t" : "CP/W' Model",
+                color: '#8b5cf6',
+                variant: 'dashed',
+              },
+            ]}
+            visible={mmpVis}
+            onToggle={(key) => toggleVis(setMmpVis, key)}
+            onReset={() => setMmpVis(DEFAULT_MMP_VIS)}
+            isCustomized={isVisCustomized(mmpVis, DEFAULT_MMP_VIS)}
+            className="mb-2"
+          />
           <EChart option={mmpOption} className="h-[320px] w-full" />
         </div>
       </section>
@@ -1572,6 +1829,14 @@ export const DashboardPage: React.FC = () => {
             </span>
           )}
         </div>
+        <ChartSeriesToggleBar
+          items={WEEKLY_TOGGLE_ITEMS}
+          visible={weeklyVis}
+          onToggle={(key) => toggleVis(setWeeklyVis, key)}
+          onReset={() => setWeeklyVis(DEFAULT_WEEKLY_VIS)}
+          isCustomized={isVisCustomized(weeklyVis, DEFAULT_WEEKLY_VIS)}
+          className="mb-2"
+        />
         <EChart option={weeklyOption} className="h-[280px] w-full" />
 
         {weeklyRowsDesc.length > 0 && (
@@ -1682,6 +1947,14 @@ export const DashboardPage: React.FC = () => {
                   </p>
                 </div>
               </div>
+              <ChartSeriesToggleBar
+                items={DECOUPLING_TOGGLE_ITEMS}
+                visible={decouplingVis}
+                onToggle={(key) => toggleVis(setDecouplingVis, key)}
+                onReset={() => setDecouplingVis(DEFAULT_DECOUPLING_VIS)}
+                isCustomized={isVisCustomized(decouplingVis, DEFAULT_DECOUPLING_VIS)}
+                className="mb-2"
+              />
               <EChart option={decouplingEftpOption} className="h-[260px] w-full" />
             </div>
           )}
@@ -1718,6 +1991,14 @@ export const DashboardPage: React.FC = () => {
                   </span>
                 )}
               </div>
+              <ChartSeriesToggleBar
+                items={VO2_TOGGLE_ITEMS}
+                visible={vo2Vis}
+                onToggle={(key) => toggleVis(setVo2Vis, key)}
+                onReset={() => setVo2Vis(DEFAULT_VO2_VIS)}
+                isCustomized={isVisCustomized(vo2Vis, DEFAULT_VO2_VIS)}
+                className="mb-2"
+              />
               <EChart option={vo2TrendOption} className="h-[260px] w-full" />
             </div>
           )}
@@ -1735,13 +2016,13 @@ export const DashboardPage: React.FC = () => {
                 </h2>
                 <ChartInfoButton
                   title="Overnight Sleep & HRV Recovery Trend"
-                  whatItShows="Plots watch-estimated sleep duration (indigo bars, hours) alongside overnight HRV rMSSD (green line, ms) and your shaded personal 30-day baseline band."
-                  howToRead="Sitting inside or above your 30-day shaded baseline reflects strong parasympathetic (vagal) recovery and cardiovascular resilience. Multi-day trends matter far more than any single morning — and how you actually feel always outranks a watch estimate."
+                  whatItShows="Plots watch-estimated sleep duration (indigo bars, hours) alongside overnight HRV rMSSD (green line, ms) and your shaded personal 30-day baseline band. Use the toggles below to overlay Overnight RHR, Daily TSS, or Form (TSB), or hide elements to declutter."
+                  howToRead="Sitting inside or above your 30-day shaded baseline reflects strong parasympathetic (vagal) recovery. Overlaying Daily TSS or Form (TSB) reveals how hard rides affect your next-morning HRV, RHR, and sleep — and how quickly you rebound."
                   target="Watch for steady 7-day sleep averages (~7–8h) and HRV trending steady or gently upward alongside a calm resting HR."
                 />
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Suunto wellness synced via Intervals.icu · Shaded green band = your 30-day normal HRV range
+                Suunto wellness synced via Intervals.icu · Toggle overlays to compare Sleep &amp; HRV against RHR, Daily TSS, or Form (TSB)
               </p>
             </div>
             <Link
@@ -1751,7 +2032,125 @@ export const DashboardPage: React.FC = () => {
               Sync Settings
             </Link>
           </div>
-          <EChart option={wellnessOption} className="h-[250px] w-full" />
+          <ChartSeriesToggleBar
+            items={WELLNESS_TOGGLE_ITEMS}
+            visible={wellnessVis}
+            onToggle={(key) => toggleVis(setWellnessVis, key)}
+            onReset={() => setWellnessVis(DEFAULT_WELLNESS_VIS)}
+            isCustomized={isVisCustomized(wellnessVis, DEFAULT_WELLNESS_VIS)}
+            className="mb-2"
+          />
+          <EChart option={wellnessOption} className="h-[260px] w-full" />
+
+          {/* Recovery vs. On-Bike Performance Comparison */}
+          {overview?.wellness?.performanceComparison &&
+            overview.wellness.performanceComparison.pairedRideCount > 0 && (
+              <div className="mt-4 border-t border-slate-200/80 pt-4 dark:border-slate-800">
+                {overview.wellness.performanceComparison.ready ? (
+                  <div>
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                        Morning Recovery vs. On-Bike Output
+                      </h3>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {overview.wellness.performanceComparison.pairedRideCount} rides paired with morning wellness
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {(
+                        [
+                          {
+                            title: 'Well-Rested Mornings',
+                            subtitle: 'Sleep ≥ 6.5h & HRV in/above baseline',
+                            accent:
+                              'border-emerald-500/25 bg-emerald-500/[0.05] dark:border-emerald-500/20 dark:bg-emerald-500/[0.06]',
+                            badgeClass:
+                              'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+                            bucket: overview.wellness.performanceComparison.wellRested,
+                          },
+                          {
+                            title: 'Shorter Sleep / Lower HRV Mornings',
+                            subtitle: 'Sleep < 6.5h or HRV below baseline',
+                            accent:
+                              'border-amber-500/25 bg-amber-500/[0.05] dark:border-amber-500/20 dark:bg-amber-500/[0.06]',
+                            badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+                            bucket: overview.wellness.performanceComparison.lowerRecovery,
+                          },
+                        ] as const
+                      ).map((group) => (
+                        <div
+                          key={group.title}
+                          className={`rounded-xl border p-3 ${group.accent}`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div>
+                              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                                {group.title}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {group.subtitle}
+                              </div>
+                            </div>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums ${group.badgeClass}`}
+                            >
+                              {group.bucket.rideCount} rides
+                            </span>
+                          </div>
+                          <div className="mt-2.5 grid grid-cols-3 gap-2 text-center tabular-nums">
+                            <div className="rounded-lg bg-white/75 px-2 py-1.5 dark:bg-slate-900/70">
+                              <div className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                                Avg EF
+                              </div>
+                              <div className="text-sm font-bold text-slate-900 dark:text-white">
+                                {group.bucket.avgEf != null ? group.bucket.avgEf.toFixed(2) : '—'}
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-white/75 px-2 py-1.5 dark:bg-slate-900/70">
+                              <div className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                                Avg Drift
+                              </div>
+                              <div className="text-sm font-bold text-slate-900 dark:text-white">
+                                {group.bucket.avgDecouplingPct != null
+                                  ? `${group.bucket.avgDecouplingPct.toFixed(1)}%`
+                                  : '—'}
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-white/75 px-2 py-1.5 dark:bg-slate-900/70">
+                              <div className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
+                                Avg RPE
+                              </div>
+                              <div className="text-sm font-bold text-slate-900 dark:text-white">
+                                {group.bucket.avgRpe != null ? `${group.bucket.avgRpe.toFixed(1)}/10` : '—'}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    {overview.wellness.performanceComparison.takeaway && (
+                      <p className="mt-2.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        <strong className="font-semibold text-slate-800 dark:text-slate-100">
+                          Takeaway:
+                        </strong>{' '}
+                        {overview.wellness.performanceComparison.takeaway}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    <strong className="font-semibold text-slate-700 dark:text-slate-300">
+                      Morning Recovery vs. On-Bike Output:
+                    </strong>{' '}
+                    {overview.wellness.performanceComparison.pairedRideCount} paired ride
+                    {overview.wellness.performanceComparison.pairedRideCount === 1 ? '' : 's'} in
+                    this window — once you have at least 2 rides after well-rested mornings and 2
+                    after shorter-sleep/lower-HRV mornings, VeloLab will compare your Avg EF,
+                    Cardiac Drift, and RPE side by side.
+                  </p>
+                )}
+              </div>
+            )}
         </section>
       )}
 

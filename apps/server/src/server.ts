@@ -29,7 +29,11 @@ import {
 import { computeCoachingReport } from './analytics/coaching.js';
 import { computeRideCpAndWBal, fitMonodCpModel } from './analytics/cp.js';
 import { computeRideReport } from './analytics/rideReport.js';
-import { computeWellnessBaseline, fetchIntervalsWellness } from './analytics/wellness.js';
+import {
+  computeRecoveryPerformanceComparison,
+  computeWellnessBaseline,
+  fetchIntervalsWellness,
+} from './analytics/wellness.js';
 import { computeImpliedProfileMetrics } from './analytics/implied.js';
 import { mergeMmpCurves } from './analytics/mmp.js';
 import {
@@ -802,18 +806,25 @@ export async function buildServer(
     const impliedProfile = computeImpliedProfileMetrics(allWorkouts, currentProfile);
     const cpModel = fitMonodCpModel(allTimeMmp, currentProfile.ftpWatts);
     const recovery = computeRecoveryEstimate(pmc);
+    const allWellness = db.listDailyWellness();
+    const periodWellness = allWellness.filter(
+      (w) => w.date >= startDate && w.date <= endDate
+    );
+    const wellnessBaseline = computeWellnessBaseline(allWellness);
+    const performanceComparison = computeRecoveryPerformanceComparison(
+      periodWorkouts,
+      allWellness,
+      wellnessBaseline
+    );
     const coaching = computeCoachingReport({
       periodWorkouts,
       allWorkouts,
       period,
       pmc,
       profile: currentProfile,
+      wellnessEntries: periodWellness,
+      wellnessBaseline,
     });
-    const allWellness = db.listDailyWellness();
-    const periodWellness = allWellness.filter(
-      (w) => w.date >= startDate && w.date <= endDate
-    );
-    const wellnessBaseline = computeWellnessBaseline(allWellness);
 
     return {
       period,
@@ -831,6 +842,7 @@ export async function buildServer(
       wellness: {
         entries: periodWellness,
         baseline: wellnessBaseline,
+        performanceComparison,
       },
       currentProfile,
     };

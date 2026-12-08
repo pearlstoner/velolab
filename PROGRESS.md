@@ -13,7 +13,7 @@
 - Uses **Biketerra** indoor cycling `.fit` files, **Suunto Vertical 2** watch for strength/hikes/24-7 steps/sleep/overnight HRV (overnight RHR `45–50 bpm`, overnight HRV `36–49 ms`), synced automatically via **Intervals.icu**.
 - **Never mutate or delete `data/velolab.db` or `data/raw_fits/`** — always test against `:memory:` or temp copies.
 
-## Completed Features (All Built, Tested 23/23 Passing, Committed & Pushed)
+## Completed Features (All Built, Tested 25/25 Passing, Committed & Pushed)
 - **Phases 1–4:** Full SQLite WAL + 1Hz stream codec, `@garmin/fitsdk` Biketerra & Suunto parser, PMC (CTL/ATL/TSB), MMP curve, Coggan 7-zone Power & Friel 5-zone HR charts, Auto-Implied eFTP & Observed HR calibration, Masters 65–69 age-graded benchmarks & VO2 Max trend, MapLibre GL JS synced SVG route maps (OSM/CyclOSM/OpenTopo/OpenFreeMap), World Map (`/map`), Compare Lab (`/compare`), Profile Settings (`/profile`), Data Safeguard & Portable Backups, Strength & Hikes (`/cross-training`) with per-set pyramid Strength Exercise Log.
 - **Phase 5 — Cycling Science, Load Intelligence & Coaching:**
   - **W'bal 1Hz Trace & Monod–Scherrer CP/W' Fit** (`apps/server/src/analytics/cp.ts`): Overlaid on MMP curve (with safe FTP + 15 kJ fallback on steady rides) + violet 1Hz `W'bal (%)` trace & `W'bal Tank Min` KPI on Workout Detail.
@@ -28,6 +28,8 @@
   - **Transparent Net-Active Energy & Fueling (`kcal`)** (`packages/shared/src/calories.ts`): Exact `1 kJ ≈ 1 kcal` + Fat/Carb % for cycling; Net Active damped HR + Lifts for strength; Net Keytel HR for hikes (with watch comparison in `?` drawer).
   - **Intervals.icu Sleep & Overnight HRV Sync** (`apps/server/src/analytics/wellness.ts`, `daily_wellness` & `app_settings` tables): Profile Settings sync card + Dashboard `Overnight HRV` (`Well Recovered` / `In Baseline` / `Below Baseline`) & `Last Night's Sleep` cards + Sleep/HRV trend chart grounded in subjective feel.
   - **Custom Brand Mark & Favicon:** Smooth **Sine VL Dual-Tone** (cyan → orange → amber + gold crest dot) SVG in `apps/web/public/favicon.svg`, `index.html`, and `Layout.tsx`.
+  - **Wellness-Aware Dashboard Trend Coach & PMC Warm-Up Guard:** `computeCoachingReport` (`coaching.ts`) integrates 7-day sleep, 30-day HRV/RHR baselines, and multi-day strain checks (softening "Fresh & Primed" when overnight recovery dips, and showing `PMC Baseline Still Calibrating` when `CTL < 15` or `< 21` days of history instead of false deep-fatigue alarms).
+  - **Morning Recovery vs. On-Bike Output & Chart Declutter Toggles:** `computeRecoveryPerformanceComparison` (`wellness.ts`) compares Avg EF, Cardiac Drift, and RPE on well-rested vs. shorter-sleep/lower-HRV mornings; reusable `ChartSeriesToggleBar.tsx` adds color-coded series/overlay toggles (including Overnight RHR, Daily TSS, and Form/TSB overlays on the Sleep & HRV chart) with dynamic Y-axis collapsing across all Dashboard charts.
 
 ## Next Suggested Ideas (For Fresh Session)
 1. **1-Click "Use 30-day Overnight RHR"** helper in Profile Settings (computes 30-day mean overnight RHR from synced `daily_wellness` so the rider can opt in to standardize `restingHr` around ~49 bpm if desired).
