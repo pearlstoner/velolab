@@ -1390,16 +1390,16 @@ export const DashboardPage: React.FC = () => {
               }
               badge={
                 wellnessBaseline.hrvStatus === 'normal'
-                  ? { text: 'Normal Band', color: '#10b981' }
+                  ? { text: 'In Baseline', color: '#10b981' }
                   : wellnessBaseline.hrvStatus === 'above'
-                    ? { text: 'Above Normal', color: '#3b82f6' }
+                    ? { text: 'Well Recovered', color: '#3b82f6' }
                     : wellnessBaseline.hrvStatus === 'below'
-                      ? { text: 'Below Band', color: '#f59e0b' }
+                      ? { text: 'Below Baseline', color: '#f59e0b' }
                       : undefined
               }
               sublabel={
                 wellnessBaseline.hrvBandLow != null && wellnessBaseline.hrvBandHigh != null
-                  ? `Normal ${Math.round(wellnessBaseline.hrvBandLow)}–${Math.round(wellnessBaseline.hrvBandHigh)} ms · ${
+                  ? `30d baseline ${Math.round(wellnessBaseline.hrvBandLow)}–${Math.round(wellnessBaseline.hrvBandHigh)} ms · ${
                       wellnessBaseline.latestRestingHr != null
                         ? `RHR ${Math.round(wellnessBaseline.latestRestingHr)} bpm`
                         : wellnessBaseline.latestDate ?? ''
@@ -1735,9 +1735,9 @@ export const DashboardPage: React.FC = () => {
                 </h2>
                 <ChartInfoButton
                   title="Overnight Sleep & HRV Recovery Trend"
-                  whatItShows="Plots watch-estimated sleep duration (indigo bars, hours) alongside overnight HRV rMSSD (green line, ms) and your shaded personal 30-day normal HRV band."
-                  howToRead="Higher HRV (inside or above your personal shaded band) generally reflects favorable parasympathetic recovery. Multi-day trends matter far more than any single morning — and how you actually feel always outranks a watch estimate."
-                  target="Watch for steady 7-day sleep averages (~7–8h) and HRV staying consistent within or above your personal normal band."
+                  whatItShows="Plots watch-estimated sleep duration (indigo bars, hours) alongside overnight HRV rMSSD (green line, ms) and your shaded personal 30-day baseline band."
+                  howToRead="Sitting inside or above your 30-day shaded baseline reflects strong parasympathetic (vagal) recovery and cardiovascular resilience. Multi-day trends matter far more than any single morning — and how you actually feel always outranks a watch estimate."
+                  target="Watch for steady 7-day sleep averages (~7–8h) and HRV trending steady or gently upward alongside a calm resting HR."
                 />
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">

@@ -880,35 +880,35 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
     shortTooltip:
       'Overnight heart-rate variability (rMSSD, ms) — a supporting indicator of autonomic (parasympathetic) recovery alongside how you feel.',
     whatItMeasures:
-      'Root mean square of successive beat-to-beat interval differences (rMSSD) during sleep, reflecting parasympathetic (vagal) nervous system tone.',
+      'Root mean square of successive beat-to-beat interval differences (rMSSD) during sleep, driven by your vagus nerve (parasympathetic / "rest-and-digest" system). A healthy heart is not a rigid metronome — higher beat-to-beat variability reflects stronger autonomic adaptability.',
     whyItMatters:
-      'Workout load (TSS/PMC) only tracks external mechanical work. Multi-day HRV trends (7-day vs. your 30-day normal band) add an objective check on systemic recovery, sleep stress, or creeping illness — always best interpreted alongside subjective feel and resting HR.',
-    formulaText: 'Personal Normal Band = 30-day Rolling Mean ± 1 SD (ms)',
+      'Workout load (TSS/PMC) only tracks external mechanical work. Multi-day HRV trends (compared against your 30-day baseline) add an objective check on cardiovascular resilience, aerobic adaptation, and systemic recovery — always best interpreted alongside subjective feel and overnight resting HR.',
+    formulaText: 'Personal Baseline Band = 30-day Rolling Mean ± 1 SD (ms)',
     benchmarks: [
-      { label: 'Below Normal Band', min: 0, max: 30, color: '#f59e0b', summary: 'Lower vagal tone — watch for multi-day dips' },
-      { label: 'Normal Band', min: 30, max: 60, color: '#10b981', summary: 'Typical baseline autonomic balance' },
-      { label: 'Above Normal Band', min: 60, max: null, color: '#3b82f6', summary: 'Higher vagal tone — generally favorable recovery' },
+      { label: 'Below Baseline', min: 0, max: 30, color: '#f59e0b', summary: 'Extra systemic stress — watch for 2–3+ morning dips' },
+      { label: 'In Baseline', min: 30, max: 60, color: '#10b981', summary: 'Steady, balanced day-to-day readiness' },
+      { label: 'Well Recovered', min: 60, max: null, color: '#3b82f6', summary: 'Strong vagal recovery & positive aerobic adaptation' },
     ],
     buildLiveFormula: (ctx) => {
       if (ctx.value == null) return null;
       if (ctx.hrvBandLow != null && ctx.hrvBandHigh != null) {
-        return `Latest ${Math.round(ctx.value)} ms vs. your 30-day normal band ${Math.round(ctx.hrvBandLow)}–${Math.round(ctx.hrvBandHigh)} ms (avg ${Math.round(ctx.hrvAvg30d ?? ctx.value)} ms)`;
+        return `Latest ${Math.round(ctx.value)} ms vs. your 30-day baseline ${Math.round(ctx.hrvBandLow)}–${Math.round(ctx.hrvBandHigh)} ms (avg ${Math.round(ctx.hrvAvg30d ?? ctx.value)} ms)`;
       }
       return `Latest overnight HRV: ${Math.round(ctx.value)} ms`;
     },
     getCoachingTakeaway: (value, ctx) => {
       if (value == null) return 'Connect Intervals.icu in Profile Settings to sync overnight HRV from your Suunto watch.';
       if (ctx.hrvBandLow != null && value < ctx.hrvBandLow) {
-        return `At ${Math.round(value)} ms, HRV is below your 30-day normal band (${Math.round(ctx.hrvBandLow)}–${Math.round(ctx.hrvBandHigh ?? value)} ms). A single morning dip is often noise; if it stays low for 2–3+ mornings AND you feel flat or resting HR is up, favor easy Zone 2 or rest.`;
+        return `At ${Math.round(value)} ms, HRV is below your 30-day baseline (${Math.round(ctx.hrvBandLow)}–${Math.round(ctx.hrvBandHigh ?? value)} ms). A single morning dip is often noise; if it stays below baseline for 2–3+ mornings AND you feel flat or overnight resting HR jumps +5 bpm, favor easy Zone 2 or rest.`;
       }
       if (ctx.hrvBandHigh != null && value > ctx.hrvBandHigh) {
-        return `At ${Math.round(value)} ms, HRV is above your 30-day normal band — a favorable sign of strong parasympathetic (vagal) recovery. Paired with feeling rested, this supports normal or quality training.`;
+        return `At ${Math.round(value)} ms, HRV is above your 30-day baseline — a positive sign of strong parasympathetic (vagal) recovery and cardiovascular resilience. Sustained upward drift over weeks alongside a steady or lower resting HR indicates your aerobic engine is adapting well; paired with feeling rested, you have a clear green light.`;
       }
-      return `At ${Math.round(value)} ms, HRV sits inside your personal 30-day normal band${
+      return `At ${Math.round(value)} ms, HRV sits comfortably inside your 30-day baseline${
         ctx.hrvBandLow != null && ctx.hrvBandHigh != null
           ? ` (${Math.round(ctx.hrvBandLow)}–${Math.round(ctx.hrvBandHigh)} ms)`
           : ''
-      } — consistent with stable baseline recovery.`;
+      } — consistent with steady, balanced recovery.`;
     },
   },
 
