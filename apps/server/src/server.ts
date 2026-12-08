@@ -29,6 +29,7 @@ import {
 import { computeCoachingReport } from './analytics/coaching.js';
 import { computeRideCpAndWBal, fitMonodCpModel } from './analytics/cp.js';
 import { computeRideReport } from './analytics/rideReport.js';
+import { computeWellnessBaseline, fetchIntervalsWellness } from './analytics/wellness.js';
 import { computeImpliedProfileMetrics } from './analytics/implied.js';
 import { mergeMmpCurves } from './analytics/mmp.js';
 import {
@@ -497,6 +498,9 @@ export async function buildServer(
 
     const prsForWorkout = byWorkoutId[id] ?? [];
     const pmcAll = computePmcSeries(allWorkouts);
+    const allWellness = db.listDailyWellness();
+    const wellnessBaseline = computeWellnessBaseline(allWellness);
+    const dayWellness = db.getDailyWellnessByDate(workout.startedAt.slice(0, 10));
     const rideReport = computeRideReport({
       workout,
       allWorkouts,
@@ -505,6 +509,8 @@ export async function buildServer(
       prs: prsForWorkout,
       cpModel,
       cpMetrics,
+      dayWellness,
+      wellnessBaseline,
     });
 
     return {
@@ -803,6 +809,11 @@ export async function buildServer(
       pmc,
       profile: currentProfile,
     });
+    const allWellness = db.listDailyWellness();
+    const periodWellness = allWellness.filter(
+      (w) => w.date >= startDate && w.date <= endDate
+    );
+    const wellnessBaseline = computeWellnessBaseline(allWellness);
 
     return {
       period,
@@ -817,7 +828,116 @@ export async function buildServer(
       cpModel,
       recovery,
       coaching,
+      wellness: {
+        entries: periodWellness,
+        baseline: wellnessBaseline,
+      },
       currentProfile,
+    };
+  });
+
+  // ── Intervals.icu Sleep & HRV Wellness Integration ────────────────────────
+  app.get('/api/integrations/intervals', async () => {
+    return {
+      athleteId: db.getSetting('intervals_athlete_id'),
+      hasApiKey: Boolean(db.getSetting('intervals_api_key')),
+      lastSyncedAt: db.getSetting('intervals_last_synced_at'),
+      syncedDaysCount: db.countDailyWellness(),
+    };
+  });
+
+  app.post<{
+    Body: { athleteId?: string; apiKey?: string; disconnect?: boolean };
+  }>('/api/integrations/intervals', async (request, reply) => {
+    const { athleteId, apiKey, disconnect } = request.body ?? {};
+    if (disconnect) {
+      db.deleteSetting('intervals_athlete_id');
+      db.deleteSetting('intervals_api_key');
+      db.deleteSetting('intervals_last_synced_at');
+      return {
+        athleteId: null,
+        hasApiKey: false,
+        lastSyncedAt: null,
+        syncedDaysCount: db.countDailyWellness(),
+      };
+    }
+
+    const cleanId = athleteId?.trim();
+    if (!cleanId) {
+      return reply.code(400).send({ error: 'Athlete ID is required (e.g. i123456).' });
+    }
+    db.setSetting('intervals_athlete_id', cleanId);
+    if (apiKey && apiKey.trim().length > 0) {
+      db.setSetting('intervals_api_key', apiKey.trim());
+    }
+
+    return {
+      athleteId: db.getSetting('intervals_athlete_id'),
+      hasApiKey: Boolean(db.getSetting('intervals_api_key')),
+      lastSyncedAt: db.getSetting('intervals_last_synced_at'),
+      syncedDaysCount: db.countDailyWellness(),
+    };
+  });
+
+  app.post<{
+    Body: { days?: number; athleteId?: string; apiKey?: string };
+  }>('/api/integrations/intervals/sync', async (request, reply) => {
+    const body = request.body ?? {};
+    if (body.athleteId?.trim()) {
+      db.setSetting('intervals_athlete_id', body.athleteId.trim());
+    }
+    if (body.apiKey?.trim()) {
+      db.setSetting('intervals_api_key', body.apiKey.trim());
+    }
+
+    const athleteId = db.getSetting('intervals_athlete_id');
+    const apiKey = db.getSetting('intervals_api_key');
+    if (!athleteId || !apiKey) {
+      return reply
+        .code(400)
+        .send({ error: 'Please enter both your Intervals.icu Athlete ID and API Key first.' });
+    }
+
+    const days = Math.min(365, Math.max(7, Number(body.days) || 180));
+    const newestDate = new Date();
+    const oldestDate = new Date(newestDate.getTime() - days * 86400 * 1000);
+    const oldest = oldestDate.toISOString().slice(0, 10);
+    const newest = newestDate.toISOString().slice(0, 10);
+
+    try {
+      const entries = await fetchIntervalsWellness({
+        athleteId,
+        apiKey,
+        oldest,
+        newest,
+      });
+      const syncedCount = db.upsertDailyWellness(entries);
+      const nowIso = new Date().toISOString();
+      db.setSetting('intervals_last_synced_at', nowIso);
+      const allWellness = db.listDailyWellness();
+      const baseline = computeWellnessBaseline(allWellness);
+
+      return {
+        syncedCount,
+        totalDays: allWellness.length,
+        lastSyncedAt: nowIso,
+        baseline,
+      };
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Failed to sync from Intervals.icu',
+      });
+    }
+  });
+
+  app.get<{
+    Querystring: { startDate?: string; endDate?: string };
+  }>('/api/wellness', async (request) => {
+    const entries = db.listDailyWellness(request.query.startDate, request.query.endDate);
+    const allWellness = db.listDailyWellness();
+    return {
+      entries,
+      baseline: computeWellnessBaseline(allWellness),
     };
   });
 

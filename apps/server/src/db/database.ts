@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_HR_ZONES,
   DEFAULT_POWER_ZONES,
+  type DailyWellness,
   type DraftStats,
   type GeoBounds,
   type HalfSplitStats,
@@ -380,6 +381,27 @@ export class VeloDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_workout_laps_workout ON workout_laps(workout_id, lap_index);
+
+      CREATE TABLE IF NOT EXISTS daily_wellness (
+        date TEXT PRIMARY KEY,
+        sleep_secs REAL,
+        sleep_score REAL,
+        sleep_quality INTEGER,
+        hrv REAL,
+        hrv_sdnn REAL,
+        resting_hr REAL,
+        weight_kg REAL,
+        steps INTEGER,
+        readiness REAL,
+        source TEXT NOT NULL DEFAULT 'intervals',
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
     `);
 
     // Additive Phase 4 schema migrations (safe for existing user DBs)
@@ -826,5 +848,133 @@ export class VeloDatabase {
       demo: row.demo ?? 0,
       real: row.real ?? 0,
     };
+  }
+
+  // ── App Settings (local-only integration config) ──────────────────────────
+  getSetting(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as
+      | { value: string }
+      | undefined;
+    return row ? row.value : null;
+  }
+
+  setSetting(key: string, value: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO app_settings (key, value, updated_at)
+         VALUES (?, ?, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+      )
+      .run(key, value);
+  }
+
+  deleteSetting(key: string): void {
+    this.db.prepare('DELETE FROM app_settings WHERE key = ?').run(key);
+  }
+
+  // ── Daily Wellness (Sleep, Overnight HRV, Resting HR, Steps, Weight) ──────
+  upsertDailyWellness(
+    entries: Array<Omit<DailyWellness, 'updatedAt'>>
+  ): number {
+    if (entries.length === 0) return 0;
+    const stmt = this.db.prepare(`
+      INSERT INTO daily_wellness (
+        date, sleep_secs, sleep_score, sleep_quality,
+        hrv, hrv_sdnn, resting_hr, weight_kg, steps, readiness, source, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      ON CONFLICT(date) DO UPDATE SET
+        sleep_secs = COALESCE(excluded.sleep_secs, daily_wellness.sleep_secs),
+        sleep_score = COALESCE(excluded.sleep_score, daily_wellness.sleep_score),
+        sleep_quality = COALESCE(excluded.sleep_quality, daily_wellness.sleep_quality),
+        hrv = COALESCE(excluded.hrv, daily_wellness.hrv),
+        hrv_sdnn = COALESCE(excluded.hrv_sdnn, daily_wellness.hrv_sdnn),
+        resting_hr = COALESCE(excluded.resting_hr, daily_wellness.resting_hr),
+        weight_kg = COALESCE(excluded.weight_kg, daily_wellness.weight_kg),
+        steps = COALESCE(excluded.steps, daily_wellness.steps),
+        readiness = COALESCE(excluded.readiness, daily_wellness.readiness),
+        source = excluded.source,
+        updated_at = datetime('now')
+    `);
+
+    this.db.exec('BEGIN');
+    try {
+      for (const e of entries) {
+        stmt.run(
+          e.date,
+          e.sleepSecs,
+          e.sleepScore,
+          e.sleepQuality,
+          e.hrv,
+          e.hrvSdnn,
+          e.restingHr,
+          e.weightKg,
+          e.steps,
+          e.readiness,
+          e.source
+        );
+      }
+      this.db.exec('COMMIT');
+      return entries.length;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  listDailyWellness(startDate?: string, endDate?: string): DailyWellness[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (startDate) {
+      clauses.push('date >= ?');
+      params.push(startDate);
+    }
+    if (endDate) {
+      clauses.push('date <= ?');
+      params.push(endDate);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM daily_wellness ${where} ORDER BY date ASC`)
+      .all(...params) as Array<{
+      date: string;
+      sleep_secs: number | null;
+      sleep_score: number | null;
+      sleep_quality: number | null;
+      hrv: number | null;
+      hrv_sdnn: number | null;
+      resting_hr: number | null;
+      weight_kg: number | null;
+      steps: number | null;
+      readiness: number | null;
+      source: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      date: r.date,
+      sleepSecs: r.sleep_secs,
+      sleepScore: r.sleep_score,
+      sleepQuality: r.sleep_quality,
+      hrv: r.hrv,
+      hrvSdnn: r.hrv_sdnn,
+      restingHr: r.resting_hr,
+      weightKg: r.weight_kg,
+      steps: r.steps,
+      readiness: r.readiness,
+      source: r.source,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  getDailyWellnessByDate(date: string): DailyWellness | null {
+    const list = this.listDailyWellness(date, date);
+    return list[0] ?? null;
+  }
+
+  countDailyWellness(): number {
+    const row = this.db.prepare('SELECT COUNT(*) as cnt FROM daily_wellness').get() as {
+      cnt: number;
+    };
+    return row.cnt;
   }
 }

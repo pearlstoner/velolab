@@ -330,5 +330,22 @@ describe('VeloLab HTTP API', () => {
     const gymAfter = (await app.inject({ method: 'GET', url: `/api/workouts/${gymId}` })).json().workout;
     expect(gymAfter.workoutType).toBe('strength');
     expect(gymAfter.strengthExercises[0].name).toBe('Goblet Squat');
+
+    // Intervals.icu config & Daily Wellness endpoints
+    const saveInt = await app.inject({
+      method: 'POST',
+      url: '/api/integrations/intervals',
+      payload: { athleteId: 'i99999', apiKey: 'secret-test-key' },
+    });
+    expect(saveInt.statusCode).toBe(200);
+    expect(saveInt.json().athleteId).toBe('i99999');
+    expect(saveInt.json().hasApiKey).toBe(true);
+    // API key must never be leaked back in plaintext
+    expect(JSON.stringify(saveInt.json())).not.toContain('secret-test-key');
+
+    const wellRes = await app.inject({ method: 'GET', url: '/api/wellness' });
+    expect(wellRes.statusCode).toBe(200);
+    expect(Array.isArray(wellRes.json().entries)).toBe(true);
+    expect(wellRes.json().baseline).toBeDefined();
   });
 });

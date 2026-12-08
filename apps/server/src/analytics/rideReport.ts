@@ -3,6 +3,7 @@ import {
   estimateVo2Max,
   evaluateVo2Max,
   getAgeBracket,
+  type DailyWellness,
   type MonodCpModel,
   type PersonalRecord,
   type PmcPoint,
@@ -11,6 +12,7 @@ import {
   type RideReport,
   type RideReportItem,
   type RideReportMetricChip,
+  type WellnessBaseline,
   type WorkoutSummary,
 } from '@velolab/shared';
 
@@ -48,8 +50,20 @@ export function computeRideReport(params: {
   prs: PersonalRecord[];
   cpModel: MonodCpModel;
   cpMetrics: RideCpMetrics | null;
+  dayWellness?: DailyWellness | null;
+  wellnessBaseline?: WellnessBaseline | null;
 }): RideReport {
-  const { workout, allWorkouts, profile, pmc, prs, cpModel, cpMetrics } = params;
+  const {
+    workout,
+    allWorkouts,
+    profile,
+    pmc,
+    prs,
+    cpModel,
+    cpMetrics,
+    dayWellness,
+    wellnessBaseline,
+  } = params;
   const age = ageFromBirthYear(profile.birthYear);
   const isMasters60 = age != null && age >= 60;
   const bracket = getAgeBracket(age);
@@ -89,9 +103,66 @@ export function computeRideReport(params: {
     readinessSummary = `Entered this session with CTL ${pmcDay.ctl.toFixed(1)}, ATL ${pmcDay.atl.toFixed(1)}, and Form (TSB) ${pmcDay.tsb >= 0 ? '+' : ''}${pmcDay.tsb.toFixed(1)} (${formDesc}).`;
   }
 
+  // Enrich readiness with that morning's Suunto / Intervals.icu Sleep & Overnight HRV
+  if (dayWellness) {
+    const wParts: string[] = [];
+    if (dayWellness.sleepSecs != null && dayWellness.sleepSecs > 0) {
+      const hrs = (dayWellness.sleepSecs / 3600).toFixed(1);
+      wParts.push(
+        `Sleep ${hrs}h${dayWellness.sleepScore != null ? ` (Score ${Math.round(dayWellness.sleepScore)})` : ''}`
+      );
+    }
+    if (dayWellness.hrv != null) {
+      const bandNote =
+        wellnessBaseline?.hrvBandLow != null && wellnessBaseline?.hrvBandHigh != null
+          ? dayWellness.hrv < wellnessBaseline.hrvBandLow
+            ? ` — below normal ${Math.round(wellnessBaseline.hrvBandLow)}–${Math.round(wellnessBaseline.hrvBandHigh)} ms`
+            : dayWellness.hrv > wellnessBaseline.hrvBandHigh
+              ? ` — above normal ${Math.round(wellnessBaseline.hrvBandLow)}–${Math.round(wellnessBaseline.hrvBandHigh)} ms`
+              : ` — inside normal band`
+          : '';
+      wParts.push(`Overnight HRV ${Math.round(dayWellness.hrv)} ms${bandNote}`);
+    }
+    if (dayWellness.restingHr != null) {
+      wParts.push(`RHR ${Math.round(dayWellness.restingHr)} bpm`);
+    }
+    if (wParts.length > 0) {
+      const morningStr = `That morning: ${wParts.join(' · ')}.`;
+      readinessSummary = readinessSummary ? `${readinessSummary} ${morningStr}` : morningStr;
+    }
+  }
+
   const chips: RideReportMetricChip[] = [];
   const strengths: RideReportItem[] = [];
   const improvements: RideReportItem[] = [];
+
+  // Factor morning sleep/HRV stress directly into coaching if notable
+  if (dayWellness) {
+    const sleepHrs = dayWellness.sleepSecs != null ? dayWellness.sleepSecs / 3600 : null;
+    const hrvLow =
+      dayWellness.hrv != null &&
+      wellnessBaseline?.hrvBandLow != null &&
+      dayWellness.hrv < wellnessBaseline.hrvBandLow;
+    if (sleepHrs != null && sleepHrs < 6.0) {
+      improvements.push({
+        title: `Short Sleep Before This Session (${sleepHrs.toFixed(1)} hrs)`,
+        badge: 'Recovery Context',
+        detail: `You came in on under 6 hours of sleep — which naturally elevates heart rate and RPE. Keep expectations kind on short-sleep days and prioritize an earlier bedtime tonight.`,
+      });
+    } else if (hrvLow) {
+      improvements.push({
+        title: `Below-Normal Overnight HRV (${Math.round(dayWellness.hrv!)} ms)`,
+        badge: `Normal ${Math.round(wellnessBaseline!.hrvBandLow!)}–${Math.round(wellnessBaseline!.hrvBandHigh!)} ms`,
+        detail: `Your nervous system was slightly stressed entering this session. If HRV stays below your normal band for 2+ mornings, dial intensity back to easy Zone 2 or rest.`,
+      });
+    } else if (sleepHrs != null && sleepHrs >= 7.5 && dayWellness.hrv != null) {
+      strengths.push({
+        title: `Well-Rested Entering Session (${sleepHrs.toFixed(1)}h Sleep · ${Math.round(dayWellness.hrv)} ms HRV)`,
+        badge: 'Good Readiness',
+        detail: `Strong overnight sleep and steady HRV gave your cardiovascular system a clean foundation to absorb this workout.`,
+      });
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // 1) STRENGTH SESSION REPORT

@@ -770,6 +770,102 @@ export const DashboardPage: React.FC = () => {
     tooltipText,
   ]);
 
+  // Sleep & Overnight HRV Trend (from Intervals.icu / Suunto wellness sync)
+  const wellnessEntries = useMemo(
+    () =>
+      (overview?.wellness?.entries ?? []).filter(
+        (w) => w.hrv != null || (w.sleepSecs != null && w.sleepSecs > 0)
+      ),
+    [overview?.wellness?.entries]
+  );
+
+  const wellnessOption = useMemo<EChartsOption>(() => {
+    const base = overview?.wellness?.baseline;
+    const hrvMarkArea =
+      base?.hrvBandLow != null && base?.hrvBandHigh != null
+        ? {
+            silent: true,
+            itemStyle: { color: 'rgba(16, 185, 129, 0.11)' },
+            data: [
+              [
+                {
+                  name: `Normal HRV (${Math.round(base.hrvBandLow)}–${Math.round(base.hrvBandHigh)} ms)`,
+                  yAxis: base.hrvBandLow,
+                },
+                { yAxis: base.hrvBandHigh },
+              ] as [{ name: string; yAxis: number }, { yAxis: number }],
+            ],
+          }
+        : undefined;
+
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: tooltipBg,
+        borderColor: tooltipBorder,
+        textStyle: { color: tooltipText, fontSize: 12 },
+      },
+      legend: { top: 0, textStyle: { color: textColor, fontSize: 11 } },
+      grid: { left: 48, right: 54, top: 38, bottom: 30 },
+      xAxis: {
+        type: 'category',
+        data: wellnessEntries.map((w) => w.date.slice(5)),
+        axisLine: { lineStyle: { color: splitLineColor } },
+        axisLabel: { color: textColor, fontSize: 11 },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: 'Sleep (hrs)',
+          min: 0,
+          max: 11,
+          nameTextStyle: { color: '#6366f1', fontSize: 10 },
+          splitLine: { lineStyle: { color: splitLineColor } },
+          axisLabel: { color: textColor, fontSize: 11, formatter: '{value}h' },
+        },
+        {
+          type: 'value',
+          name: 'HRV (ms)',
+          scale: true,
+          nameTextStyle: { color: '#10b981', fontSize: 10 },
+          splitLine: { show: false },
+          axisLabel: { color: '#10b981', fontSize: 11 },
+        },
+      ],
+      series: [
+        {
+          name: 'Sleep (hrs)',
+          type: 'bar',
+          barMaxWidth: 20,
+          itemStyle: { color: 'rgba(99, 102, 241, 0.65)', borderRadius: [4, 4, 0, 0] },
+          data: wellnessEntries.map((w) =>
+            w.sleepSecs != null && w.sleepSecs > 0 ? Number((w.sleepSecs / 3600).toFixed(2)) : null
+          ),
+        },
+        {
+          name: 'Overnight HRV (ms)',
+          type: 'line',
+          yAxisIndex: 1,
+          smooth: 0.25,
+          symbolSize: 6,
+          itemStyle: { color: '#10b981' },
+          lineStyle: { width: 2.5, color: '#10b981' },
+          data: wellnessEntries.map((w) => (w.hrv != null ? Number(w.hrv.toFixed(1)) : null)),
+          markArea: hrvMarkArea,
+        },
+      ],
+    };
+  }, [
+    wellnessEntries,
+    overview?.wellness?.baseline,
+    textColor,
+    splitLineColor,
+    tooltipBg,
+    tooltipBorder,
+    tooltipText,
+  ]);
+
   if (loading && !overview) {
     return (
       <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
@@ -862,6 +958,10 @@ export const DashboardPage: React.FC = () => {
   const latestPmc = overview!.pmc.length > 0 ? overview!.pmc[overview!.pmc.length - 1] : null;
   const recovery = overview!.recovery;
   const cpModel = overview!.cpModel;
+  const wellnessBaseline = overview!.wellness?.baseline ?? null;
+  const hasWellness =
+    wellnessBaseline != null &&
+    (wellnessBaseline.latestHrv != null || wellnessBaseline.latestSleepHours != null);
   const weeklyRowsDesc = [...(overview?.weeklyTrend ?? [])].reverse();
   const currentWeekZ2Hours = weeklyRowsDesc[0]?.z2Hours ?? 0;
   const periodActiveKcal = workouts
@@ -1276,6 +1376,83 @@ export const DashboardPage: React.FC = () => {
             }}
           />
         </div>
+
+        {/* Overnight HRV & Sleep Readiness Strip (shown once synced from Intervals.icu) */}
+        {hasWellness && wellnessBaseline && (
+          <div className="mt-3.5 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <MetricCard
+              metricKey="hrv"
+              label="Overnight HRV (Suunto)"
+              value={
+                wellnessBaseline.latestHrv != null
+                  ? `${Math.round(wellnessBaseline.latestHrv)} ms`
+                  : '—'
+              }
+              badge={
+                wellnessBaseline.hrvStatus === 'normal'
+                  ? { text: 'Normal Band', color: '#10b981' }
+                  : wellnessBaseline.hrvStatus === 'above'
+                    ? { text: 'Elevated', color: '#3b82f6' }
+                    : wellnessBaseline.hrvStatus === 'below'
+                      ? { text: 'Below Band', color: '#f59e0b' }
+                      : undefined
+              }
+              sublabel={
+                wellnessBaseline.hrvBandLow != null && wellnessBaseline.hrvBandHigh != null
+                  ? `Normal ${Math.round(wellnessBaseline.hrvBandLow)}–${Math.round(wellnessBaseline.hrvBandHigh)} ms · ${
+                      wellnessBaseline.latestRestingHr != null
+                        ? `RHR ${Math.round(wellnessBaseline.latestRestingHr)} bpm`
+                        : wellnessBaseline.latestDate ?? ''
+                    }`
+                  : wellnessBaseline.latestDate ?? 'Synced via Intervals.icu'
+              }
+              accentColor="#10b981"
+              context={{
+                value: wellnessBaseline.latestHrv,
+                hrvBandLow: wellnessBaseline.hrvBandLow,
+                hrvBandHigh: wellnessBaseline.hrvBandHigh,
+                hrvAvg30d: wellnessBaseline.hrvAvg30d,
+                age: riderAge,
+                sex: profile.sex,
+              }}
+            />
+            <MetricCard
+              metricKey="sleep"
+              label="Last Night's Sleep"
+              value={
+                wellnessBaseline.latestSleepHours != null
+                  ? `${wellnessBaseline.latestSleepHours.toFixed(1)} hrs`
+                  : '—'
+              }
+              badge={
+                wellnessBaseline.latestSleepScore != null
+                  ? {
+                      text: `Score ${Math.round(wellnessBaseline.latestSleepScore)}`,
+                      color:
+                        wellnessBaseline.latestSleepScore >= 80
+                          ? '#10b981'
+                          : wellnessBaseline.latestSleepScore >= 65
+                            ? '#3b82f6'
+                            : '#f59e0b',
+                    }
+                  : undefined
+              }
+              sublabel={
+                wellnessBaseline.sleepAvg7d != null
+                  ? `7-day avg ${wellnessBaseline.sleepAvg7d.toFixed(1)} hrs · ${wellnessBaseline.latestDate ?? ''}`
+                  : wellnessBaseline.latestDate ?? 'Synced via Intervals.icu'
+              }
+              accentColor="#6366f1"
+              context={{
+                value: wellnessBaseline.latestSleepHours,
+                sleepScore: wellnessBaseline.latestSleepScore,
+                sleepAvg7d: wellnessBaseline.sleepAvg7d,
+                age: riderAge,
+                sex: profile.sex,
+              }}
+            />
+          </div>
+        )}
       </section>
 
       {/* Personal Trend Coach ("How You're Doing", "Do More Of", "Do Less Of") */}
@@ -1539,6 +1716,37 @@ export const DashboardPage: React.FC = () => {
               <EChart option={vo2TrendOption} className="h-[260px] w-full" />
             </div>
           )}
+        </section>
+      )}
+
+      {/* Sleep & Overnight HRV Trend (when synced from Intervals.icu) */}
+      {wellnessEntries.length > 0 && (
+        <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Overnight Sleep &amp; HRV Recovery Trend
+                </h2>
+                <ChartInfoButton
+                  title="Overnight Sleep & HRV Recovery Trend"
+                  whatItShows="Plots your nightly sleep duration (indigo bars, hours) alongside Suunto overnight HRV rMSSD (green line, ms) and your shaded personal 30-day normal HRV band."
+                  howToRead="Green dots inside or above the shaded band indicate good nervous-system readiness. Two or more mornings below the band — especially paired with <6.5h sleep — signal real recovery stress."
+                  target="Aim for 7–8 hours of sleep and watch for HRV staying steady inside your personal normal band."
+                />
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Suunto wellness synced via Intervals.icu · Shaded green band = your 30-day normal HRV range
+              </p>
+            </div>
+            <Link
+              to="/profile"
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600 transition hover:border-indigo-500/50 hover:text-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
+            >
+              Sync Settings
+            </Link>
+          </div>
+          <EChart option={wellnessOption} className="h-[250px] w-full" />
         </section>
       )}
 

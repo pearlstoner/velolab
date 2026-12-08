@@ -409,6 +409,48 @@ export interface RideReport {
   nextStep: string;
 }
 
+export interface DailyWellness {
+  /** ISO date YYYY-MM-DD */
+  date: string;
+  sleepSecs: number | null;
+  sleepScore: number | null;
+  sleepQuality: number | null;
+  /** Overnight HRV rMSSD in ms */
+  hrv: number | null;
+  hrvSdnn: number | null;
+  restingHr: number | null;
+  weightKg: number | null;
+  steps: number | null;
+  readiness: number | null;
+  source: string;
+  updatedAt: string;
+}
+
+export interface WellnessBaseline {
+  latestDate: string | null;
+  latestHrv: number | null;
+  latestSleepHours: number | null;
+  latestSleepScore: number | null;
+  latestRestingHr: number | null;
+  /** 30-day rolling HRV average (ms) */
+  hrvAvg30d: number | null;
+  /** Personal normal HRV band low (mean - 1 SD) */
+  hrvBandLow: number | null;
+  /** Personal normal HRV band high (mean + 1 SD) */
+  hrvBandHigh: number | null;
+  /** 7-day rolling average sleep hours */
+  sleepAvg7d: number | null;
+  hrvStatus: 'above' | 'normal' | 'below' | 'unknown';
+  daysCount: number;
+}
+
+export interface IntervalsSyncConfig {
+  athleteId: string | null;
+  hasApiKey: boolean;
+  lastSyncedAt: string | null;
+  syncedDaysCount: number;
+}
+
 export interface PersonalRecord {
   key: string;
   label: string;
@@ -488,7 +530,9 @@ export type MetricKey =
   | 'ctl_ramp'
   | 'hrr_60s'
   | 'recovery_time'
-  | 'calories';
+  | 'calories'
+  | 'hrv'
+  | 'sleep';
 
 export interface MetricBenchmarkBand {
   label: string;
@@ -536,6 +580,11 @@ export interface MetricExplainerContext {
   deviceCalories?: number | null;
   caloriesSource?: string | null;
   caloriesFormula?: string | null;
+  hrvBandLow?: number | null;
+  hrvBandHigh?: number | null;
+  hrvAvg30d?: number | null;
+  sleepScore?: number | null;
+  sleepAvg7d?: number | null;
   draftingPctOfRide?: number | null;
   avgPowerDrafting?: number | null;
   avgPowerSolo?: number | null;

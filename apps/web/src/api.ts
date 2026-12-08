@@ -1,6 +1,8 @@
 import type {
   CoachingReport,
+  DailyWellness,
   ImpliedProfileMetrics,
+  IntervalsSyncConfig,
   MapRideSummary,
   MmpPoint,
   MonodCpModel,
@@ -15,6 +17,7 @@ import type {
   RiderSex,
   SegmentAnalytics,
   StrengthExercise,
+  WellnessBaseline,
   WorkoutLap,
   WorkoutStreams,
   WorkoutSummary,
@@ -65,6 +68,10 @@ export interface OverviewResponse {
   cpModel: MonodCpModel;
   recovery: RecoveryEstimate | null;
   coaching: CoachingReport;
+  wellness: {
+    entries: DailyWellness[];
+    baseline: WellnessBaseline;
+  };
   currentProfile: ProfileSnapshot;
 }
 
@@ -299,4 +306,33 @@ export const api = {
       '/api/backup/snapshot',
       { method: 'POST' }
     ),
+
+  getIntervalsConfig: () => fetchJson<IntervalsSyncConfig>('/api/integrations/intervals'),
+
+  saveIntervalsConfig: (payload: {
+    athleteId?: string;
+    apiKey?: string;
+    disconnect?: boolean;
+  }) =>
+    fetchJson<IntervalsSyncConfig>('/api/integrations/intervals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  syncIntervalsWellness: (payload: {
+    days?: number;
+    athleteId?: string;
+    apiKey?: string;
+  } = {}) =>
+    fetchJson<{
+      syncedCount: number;
+      totalDays: number;
+      lastSyncedAt: string;
+      baseline: WellnessBaseline;
+    }>('/api/integrations/intervals/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
 };

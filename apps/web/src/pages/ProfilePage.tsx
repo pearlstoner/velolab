@@ -13,6 +13,7 @@ import {
   Heart,
   History,
   Loader2,
+  Moon,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -36,6 +37,7 @@ import {
   getAgeBracket,
   lbToKg,
   weightUnit,
+  type IntervalsSyncConfig,
   type MmpPoint,
   type ProfileSnapshot,
   type RiderSex,
@@ -59,6 +61,12 @@ export const ProfilePage: React.FC = () => {
   const [data, setData] = useState<ProfileResponse | null>(null);
   const [backupInfo, setBackupInfo] = useState<BackupInfoResponse | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [intervalsCfg, setIntervalsCfg] = useState<IntervalsSyncConfig | null>(null);
+  const [intervalsAthleteId, setIntervalsAthleteId] = useState('');
+  const [intervalsApiKey, setIntervalsApiKey] = useState('');
+  const [intervalsBusy, setIntervalsBusy] = useState(false);
+  const [intervalsMsg, setIntervalsMsg] = useState<string | null>(null);
+  const [intervalsErr, setIntervalsErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -96,11 +104,13 @@ export const ProfilePage: React.FC = () => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    Promise.all([api.getProfile(), api.getBackupInfo()])
-      .then(([res, bInfo]) => {
+    Promise.all([api.getProfile(), api.getBackupInfo(), api.getIntervalsConfig()])
+      .then(([res, bInfo, iCfg]) => {
         if (cancelled) return;
         setData(res);
         setBackupInfo(bInfo);
+        setIntervalsCfg(iCfg);
+        if (iCfg.athleteId) setIntervalsAthleteId(iCfg.athleteId);
         loadSnapshotIntoForm(res.current, units);
       })
       .catch((err) => {
@@ -1229,6 +1239,144 @@ export const ProfilePage: React.FC = () => {
                 </ul>
               )}
             </div>
+          </div>
+        )}
+      </section>
+
+      {/* Intervals.icu Sleep & Overnight HRV Sync */}
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-500">
+              <Moon className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Intervals.icu Sleep &amp; Overnight HRV Sync
+                </h2>
+                {intervalsCfg?.hasApiKey && (
+                  <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                    Connected · {intervalsCfg.syncedDaysCount} days synced
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Pulls your Suunto Vertical 2 overnight sleep, HRV (rMSSD), and resting HR directly from Intervals.icu into your local database. Credentials stay strictly on your machine.
+              </p>
+            </div>
+          </div>
+          {intervalsCfg?.lastSyncedAt && (
+            <span className="text-[11px] text-slate-400">
+              Last synced {new Date(intervalsCfg.lastSyncedAt).toLocaleString()}
+            </span>
+          )}
+        </div>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setIntervalsBusy(true);
+            setIntervalsErr(null);
+            setIntervalsMsg(null);
+            try {
+              const res = await api.syncIntervalsWellness({
+                athleteId: intervalsAthleteId.trim() || undefined,
+                apiKey: intervalsApiKey.trim() || undefined,
+                days: 180,
+              });
+              setIntervalsApiKey('');
+              const freshCfg = await api.getIntervalsConfig();
+              setIntervalsCfg(freshCfg);
+              setIntervalsMsg(
+                `Synced ${res.syncedCount} wellness day${res.syncedCount === 1 ? '' : 's'} (${res.totalDays} total in VeloLab)${
+                  res.baseline.latestHrv != null
+                    ? ` · Latest HRV ${Math.round(res.baseline.latestHrv)} ms`
+                    : ''
+                }${
+                  res.baseline.latestSleepHours != null
+                    ? ` · Sleep ${res.baseline.latestSleepHours.toFixed(1)}h`
+                    : ''
+                }.`
+              );
+              refreshData();
+            } catch (err) {
+              setIntervalsErr(err instanceof Error ? err.message : 'Sync failed');
+            } finally {
+              setIntervalsBusy(false);
+            }
+          }}
+          className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3"
+        >
+          <label className="block">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Intervals.icu Athlete ID
+            </span>
+            <input
+              type="text"
+              placeholder="e.g. i123456"
+              value={intervalsAthleteId}
+              onChange={(e) => setIntervalsAthleteId(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </label>
+
+          <label className="block">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+              API Key {intervalsCfg?.hasApiKey ? '(saved — leave blank to keep)' : ''}
+            </span>
+            <input
+              type="password"
+              placeholder={intervalsCfg?.hasApiKey ? '••••••••••••••••' : 'Paste Developer API Key'}
+              value={intervalsApiKey}
+              onChange={(e) => setIntervalsApiKey(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </label>
+
+          <div className="flex items-end gap-2">
+            <button
+              type="submit"
+              disabled={intervalsBusy || (!intervalsAthleteId.trim() && !intervalsCfg?.athleteId)}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-500 disabled:opacity-50"
+            >
+              {intervalsBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              {intervalsCfg?.hasApiKey ? 'Sync Wellness Now' : 'Save & Sync Wellness'}
+            </button>
+            {intervalsCfg?.hasApiKey && (
+              <button
+                type="button"
+                disabled={intervalsBusy}
+                onClick={async () => {
+                  if (!window.confirm('Disconnect Intervals.icu credentials? (Synced history stays in VeloLab.)')) return;
+                  const freshCfg = await api.saveIntervalsConfig({ disconnect: true });
+                  setIntervalsCfg(freshCfg);
+                  setIntervalsAthleteId('');
+                  setIntervalsApiKey('');
+                  setIntervalsMsg('Disconnected Intervals.icu credentials.');
+                }}
+                className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-500 hover:border-red-500/50 hover:text-red-500 dark:border-slate-700 dark:text-slate-400"
+              >
+                Disconnect
+              </button>
+            )}
+          </div>
+        </form>
+
+        {intervalsMsg && (
+          <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {intervalsMsg}
+          </div>
+        )}
+        {intervalsErr && (
+          <div className="mt-3 flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-300">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            {intervalsErr}
           </div>
         )}
       </section>
