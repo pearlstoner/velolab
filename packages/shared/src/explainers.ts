@@ -418,7 +418,7 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
     },
     getCoachingTakeaway: (value) => {
       if (value == null) return 'No Biketerra draft stream detected in this FIT file (solo or non-Biketerra ride).';
-      if (value < 5) return 'Almost entirely solo in the wind — every km/h of speed came straight from your legs.';
+      if (value < 5) return 'Almost entirely solo in the wind — every bit of speed came straight from your legs.';
       return `You averaged ${value.toFixed(1)}% draft savings! Great slipstream efficiency — compare drafting vs. solo wattage to see how much energy the pack saved you.`;
     },
   },
@@ -583,9 +583,9 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
       'Tracks climbing volume across weeks and helps contextualize slower average speeds or lower cadences.',
     formulaText: 'Elevation Gain = Σ max(0, Alt_i − Alt_{i−1})',
     benchmarks: [
-      { label: 'Flat (<300 m)', min: 0, max: 300, color: '#64748b', summary: 'Flat / gently rolling' },
-      { label: 'Hilly (300–1000 m)', min: 300, max: 1000, color: '#3b82f6', summary: 'Rolling climbs' },
-      { label: 'Mountain (1000+ m)', min: 1000, max: null, color: '#f59e0b', summary: 'Major alpine climbing day' },
+      { label: 'Flat (<1,000 ft / 300 m)', min: 0, max: 300, color: '#64748b', summary: 'Flat / gently rolling' },
+      { label: 'Hilly (1,000–3,300 ft / 300–1000 m)', min: 300, max: 1000, color: '#3b82f6', summary: 'Rolling climbs' },
+      { label: 'Mountain (3,300+ ft / 1000+ m)', min: 1000, max: null, color: '#f59e0b', summary: 'Major alpine climbing day' },
     ],
     buildLiveFormula: (ctx, units) => {
       if (ctx.elevationGainM == null) return null;
@@ -617,18 +617,24 @@ export const METRIC_EXPLAINERS: Record<MetricKey, MetricExplainerDefinition> = {
       { label: 'Excellent (40–52)', min: 40, max: 52, color: '#10b981', summary: 'Fit endurance cyclist / top Masters tier' },
       { label: 'Superior (52+)', min: 52, max: null, color: '#a855f7', summary: 'High-performance aerobic ceiling' },
     ],
-    buildLiveFormula: (ctx) => {
+    buildLiveFormula: (ctx, units) => {
       if (ctx.value == null) return null;
+      const wtLabel =
+        ctx.weightKg != null
+          ? units === 'imperial'
+            ? `${formatWeight(ctx.weightKg, 'imperial')} (${r(ctx.weightKg, 1)} kg)`
+            : `${r(ctx.weightKg, 1)} kg`
+          : '';
       if (ctx.vo2MaxSource === '5m_power' && ctx.best5mPower != null && ctx.weightKg && ctx.weightKg > 0) {
         const wkg = ctx.best5mPower / ctx.weightKg;
-        return `10.8 × (${r(ctx.best5mPower)} W / ${r(ctx.weightKg, 1)} kg = ${r(wkg, 2)} W/kg) + 7.0 = ${r(ctx.value, 1)} mL/kg/min`;
+        return `10.8 × (${r(ctx.best5mPower)} W / ${wtLabel} = ${r(wkg, 2)} W/kg) + 7.0 = ${r(ctx.value, 1)} mL/kg/min`;
       }
       if (ctx.vo2MaxSource === 'ftp' && ctx.ftpWatts != null && ctx.weightKg && ctx.weightKg > 0) {
         const mapW = ctx.ftpWatts / 0.8;
-        return `10.8 × (${r(mapW)} W est. MAP / ${r(ctx.weightKg, 1)} kg) + 7.0 = ${r(ctx.value, 1)} mL/kg/min`;
+        return `10.8 × (${r(mapW)} W est. MAP / ${wtLabel}) + 7.0 = ${r(ctx.value, 1)} mL/kg/min`;
       }
       if (ctx.vo2MaxSource === 'hr_ratio' && ctx.maxHr != null && ctx.restingHr != null && ctx.restingHr > 0) {
-        return `15.3 × (${r(ctx.maxHr)} MaxHR / ${r(ctx.restingHr)} RestHR) = ${r(ctx.value, 1)} mL/kg/min`;
+        return `15.3 × (${r(ctx.maxHr)} MaxHR / ${r(ctx.restingHr)} Awake RHR) = ${r(ctx.value, 1)} mL/kg/min`;
       }
       return `Est. VO2 Max = ${r(ctx.value, 1)} mL/kg/min`;
     },

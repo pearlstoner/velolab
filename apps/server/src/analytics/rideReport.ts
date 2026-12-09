@@ -1,5 +1,7 @@
 import {
+  DEFAULT_HR_ZONES,
   ageFromBirthYear,
+  computeZoneRanges,
   estimateVo2Max,
   evaluateVo2Max,
   getAgeBracket,
@@ -12,6 +14,7 @@ import {
   type RideReport,
   type RideReportItem,
   type RideReportMetricChip,
+  type UnitSystem,
   type WellnessBaseline,
   type WorkoutSummary,
 } from '@velolab/shared';
@@ -52,6 +55,7 @@ export function computeRideReport(params: {
   cpMetrics: RideCpMetrics | null;
   dayWellness?: DailyWellness | null;
   wellnessBaseline?: WellnessBaseline | null;
+  units?: UnitSystem;
 }): RideReport {
   const {
     workout,
@@ -63,6 +67,7 @@ export function computeRideReport(params: {
     cpMetrics,
     dayWellness,
     wellnessBaseline,
+    units = 'imperial',
   } = params;
   const age = ageFromBirthYear(profile.birthYear);
   const isMasters60 = age != null && age >= 60;
@@ -124,7 +129,7 @@ export function computeRideReport(params: {
       wParts.push(`Overnight HRV ${Math.round(dayWellness.hrv)} ms${bandNote}`);
     }
     if (dayWellness.restingHr != null) {
-      wParts.push(`RHR ${Math.round(dayWellness.restingHr)} bpm`);
+      wParts.push(`Overnight HR ${Math.round(dayWellness.restingHr)} bpm`);
     }
     if (wParts.length > 0) {
       const morningStr = `That morning: ${wParts.join(' · ')}.`;
@@ -194,9 +199,13 @@ export function computeRideReport(params: {
     if (totalVolKg > 0) {
       const pctDiff =
         avgPriorVol && avgPriorVol > 0 ? ((totalVolKg - avgPriorVol) / avgPriorVol) * 100 : null;
+      const volDisplay =
+        units === 'imperial'
+          ? `${Math.round(totalVolKg * 2.20462).toLocaleString()} lb`
+          : `${Math.round(totalVolKg).toLocaleString()} kg`;
       chips.push({
         label: 'Volume Lifted',
-        value: `${Math.round(totalVolKg * 2.20462).toLocaleString()} lb`,
+        value: volDisplay,
         deltaText: pctDiff != null ? `${pctDiff >= 0 ? '+' : ''}${pctDiff.toFixed(0)}% vs prior` : undefined,
         tone: pctDiff == null || pctDiff >= -5 ? 'positive' : 'neutral',
       });
@@ -288,9 +297,14 @@ export function computeRideReport(params: {
       badge: formatMin(workout.durationSec),
       detail: `Hiking adds low-impact aerobic base and bone-loading stimulus that complements cycling without repetitive saddle stress.`,
     });
+    const hrZones = computeZoneRanges(
+      workout.lthrUsed,
+      profile.hrZones && profile.hrZones.length >= 2 ? profile.hrZones : DEFAULT_HR_ZONES
+    );
+    const z2HrCap = profile.lt1HrBpm ?? hrZones[1].maxVal ?? Math.round(workout.lthrUsed * 0.89);
     improvements.push({
-      title: 'Keep Uphill HR Steady',
-      detail: `On steeper grades, shorten your stride to keep heart rate near your aerobic Z2 ceiling (~${Math.round(workout.lthrUsed * 0.85)}–${Math.round(workout.lthrUsed * 0.89)} bpm) for maximum endurance benefit.`,
+      title: 'Keep Uphill HR Under Your Aerobic Cap',
+      detail: `On steeper grades, shorten your stride to keep heart rate at or below your aerobic ceiling (≤ ${z2HrCap} bpm) for maximum endurance benefit.`,
     });
 
     return {

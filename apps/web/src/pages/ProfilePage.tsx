@@ -37,6 +37,7 @@ import {
   getAgeBracket,
   lbToKg,
   weightUnit,
+  type AnchorSource,
   type IntervalsSyncConfig,
   type MmpPoint,
   type ProfileSnapshot,
@@ -81,6 +82,12 @@ export const ProfilePage: React.FC = () => {
   const [lthr, setLthr] = useState('170');
   const [birthYear, setBirthYear] = useState('');
   const [sex, setSex] = useState<RiderSex | ''>('');
+  const [lt1PowerWatts, setLt1PowerWatts] = useState('');
+  const [lt1HrBpm, setLt1HrBpm] = useState('');
+  const [ftpSource, setFtpSource] = useState<AnchorSource>('estimated');
+  const [lthrSource, setLthrSource] = useState<AnchorSource>('estimated');
+  const [gradualIntensityGuard, setGradualIntensityGuard] = useState(false);
+  const [medicalContextNote, setMedicalContextNote] = useState('');
   const [notes, setNotes] = useState('');
   const [powerZones, setPowerZones] = useState<ZoneDefinition[]>(DEFAULT_POWER_ZONES);
   const [hrZones, setHrZones] = useState<ZoneDefinition[]>(DEFAULT_HR_ZONES);
@@ -95,6 +102,12 @@ export const ProfilePage: React.FC = () => {
     setLthr(String(Math.round(snap.lthr)));
     setBirthYear(snap.birthYear != null ? String(snap.birthYear) : '');
     setSex(snap.sex ?? '');
+    setLt1PowerWatts(snap.lt1PowerWatts != null ? String(Math.round(snap.lt1PowerWatts)) : '');
+    setLt1HrBpm(snap.lt1HrBpm != null ? String(Math.round(snap.lt1HrBpm)) : '');
+    setFtpSource(snap.ftpSource === 'tested' ? 'tested' : 'estimated');
+    setLthrSource(snap.lthrSource === 'tested' ? 'tested' : 'estimated');
+    setGradualIntensityGuard(Boolean(snap.gradualIntensityGuard));
+    setMedicalContextNote(snap.medicalContextNote ?? '');
     setNotes(snap.notes ?? '');
     setPowerZones(snap.powerZones.length > 0 ? snap.powerZones : DEFAULT_POWER_ZONES);
     setHrZones(snap.hrZones.length > 0 ? snap.hrZones : DEFAULT_HR_ZONES);
@@ -205,6 +218,12 @@ export const ProfilePage: React.FC = () => {
         lthr: Math.round(Number(lthr) || 170),
         birthYear: birthYear.trim() ? Math.round(Number(birthYear)) : null,
         sex: parsedSex,
+        lt1PowerWatts: lt1PowerWatts.trim() ? Math.round(Number(lt1PowerWatts)) : null,
+        lt1HrBpm: lt1HrBpm.trim() ? Math.round(Number(lt1HrBpm)) : null,
+        ftpSource,
+        lthrSource,
+        gradualIntensityGuard,
+        medicalContextNote: medicalContextNote.trim() || null,
         powerZones,
         hrZones,
         notes: notes.trim() || null,
@@ -688,9 +707,20 @@ export const ProfilePage: React.FC = () => {
             </label>
 
             <label className="block">
-              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                FTP (Watts)
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  FTP (Watts)
+                </span>
+                <select
+                  value={ftpSource}
+                  onChange={(e) => setFtpSource(e.target.value as AnchorSource)}
+                  className="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                  title="FTP Anchor Confidence"
+                >
+                  <option value="estimated">Estimated</option>
+                  <option value="tested">Tested</option>
+                </select>
+              </div>
               <input
                 type="number"
                 min={50}
@@ -775,13 +805,27 @@ export const ProfilePage: React.FC = () => {
                 <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                   LTHR (bpm)
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setLthr(String(estimatedLthrFromMax))}
-                  className="text-[11px] font-semibold text-orange-600 hover:underline dark:text-orange-400"
-                >
-                  Est. ~88% Max ({estimatedLthrFromMax})
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={lthrSource}
+                    onChange={(e) => setLthrSource(e.target.value as AnchorSource)}
+                    className="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                    title="LTHR Anchor Confidence"
+                  >
+                    <option value="estimated">Estimated</option>
+                    <option value="tested">Tested</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLthr(String(estimatedLthrFromMax));
+                      setLthrSource('estimated');
+                    }}
+                    className="text-[10px] font-semibold text-orange-600 hover:underline dark:text-orange-400"
+                  >
+                    ~88% ({estimatedLthrFromMax})
+                  </button>
+                </div>
               </div>
               <input
                 type="number"
@@ -797,13 +841,13 @@ export const ProfilePage: React.FC = () => {
                 }`}
               />
               <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
-                Lactate Threshold HR — hardest steady HR for ~45–60 min (HR equivalent of FTP; sets HR zones).
+                Lactate Threshold HR — hardest steady HR for ~45–60 min (sets Friel HR zones).
               </span>
             </label>
 
             <label className="block">
               <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Resting HR (bpm)
+                Awake Resting HR (bpm)
               </span>
               <input
                 type="number"
@@ -815,10 +859,200 @@ export const ProfilePage: React.FC = () => {
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
               <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
-                Morning wake-up heart rate; used for HR-only ride stress (hrTSS).
+                Awake seated resting HR (distinct from overnight sleep HR of{' '}
+                {data?.wellnessBaseline?.rhrAvg30d != null
+                  ? `~${Math.round(data.wellnessBaseline.rhrAvg30d)} bpm`
+                  : '45–51 bpm'}
+                ); used for hrTSS.
               </span>
             </label>
           </div>
+
+          {/* Talk-Test LT1 Anchors & Medical/Safety Context */}
+          <div className="mt-4 grid grid-cols-1 gap-4 rounded-xl border border-cyan-500/25 bg-cyan-500/[0.04] p-4 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Talk-Test LT1 Power Ceiling (W)
+              </span>
+              <input
+                type="number"
+                min={50}
+                max={450}
+                placeholder="e.g. 120"
+                value={lt1PowerWatts}
+                onChange={(e) => setLt1PowerWatts(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+              <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                Power where speech turns breathy — anchors your Zone 2 power ceiling.
+              </span>
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Talk-Test LT1 HR Cap (bpm)
+              </span>
+              <input
+                type="number"
+                min={80}
+                max={190}
+                placeholder="e.g. 125"
+                value={lt1HrBpm}
+                onChange={(e) => setLt1HrBpm(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+              <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                HR upper cap for Zone 2 (no floor — staying below this is always fine).
+              </span>
+            </label>
+
+            <div className="sm:col-span-2 flex flex-col justify-between gap-2">
+              <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={gradualIntensityGuard}
+                  onChange={(e) => setGradualIntensityGuard(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-orange-500 focus:ring-orange-500"
+                />
+                <span>
+                  <strong className="font-semibold text-slate-900 dark:text-white">
+                    Gradual Intensity &amp; Cardiac Safety Guard
+                  </strong>{' '}
+                  — requires thorough progressive warm-ups, controlled strength breathing, stop
+                  criteria, and cardiologist-awareness notes on vigorous prescriptions.
+                </span>
+              </label>
+              <input
+                type="text"
+                placeholder="Optional medical/training context note (stored strictly locally)"
+                value={medicalContextNote}
+                onChange={(e) => setMedicalContextNote(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+          </div>
+
+          {/* Anchor Audit Summary Table */}
+          {data?.current && (
+            <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="mb-2 flex items-center justify-between">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                  Anchor Audit (Active Physiology Anchors)
+                </h3>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Effective {data.current.effectiveDate}
+                </span>
+              </div>
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200/80 text-[10px] font-semibold uppercase text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    <th className="py-1.5 pr-3">Anchor</th>
+                    <th className="px-2 py-1.5">Value</th>
+                    <th className="px-2 py-1.5">Source / Status</th>
+                    <th className="py-1.5 pl-2">Confidence</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/60 tabular-nums dark:divide-slate-800/70">
+                  <tr>
+                    <td className="py-1.5 pr-3 font-semibold text-slate-800 dark:text-slate-200">FTP</td>
+                    <td className="px-2 py-1.5 font-bold">{Math.round(data.current.ftpWatts)} W</td>
+                    <td className="px-2 py-1.5 text-slate-500 dark:text-slate-400">
+                      {data.current.ftpSource === 'tested' ? 'Directly tested' : 'Estimated / implied'}
+                    </td>
+                    <td className="py-1.5 pl-2">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          data.current.ftpSource === 'tested'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {data.current.ftpSource === 'tested' ? 'Tested' : 'Estimated'}
+                      </span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-semibold text-slate-800 dark:text-slate-200">LTHR</td>
+                    <td className="px-2 py-1.5 font-bold">{Math.round(data.current.lthr)} bpm</td>
+                    <td className="px-2 py-1.5 text-slate-500 dark:text-slate-400">
+                      {data.current.lthrSource === 'tested' ? 'Directly tested' : 'Estimated from Max HR'}
+                    </td>
+                    <td className="py-1.5 pl-2">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          data.current.lthrSource === 'tested'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {data.current.lthrSource === 'tested' ? 'Tested' : 'Estimated'}
+                      </span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-semibold text-slate-800 dark:text-slate-200">
+                      LT1 (Talk Test)
+                    </td>
+                    <td className="px-2 py-1.5 font-bold">
+                      {data.current.lt1PowerWatts != null || data.current.lt1HrBpm != null
+                        ? [
+                            data.current.lt1PowerWatts != null ? `${data.current.lt1PowerWatts} W` : null,
+                            data.current.lt1HrBpm != null ? `≤ ${data.current.lt1HrBpm} bpm` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : 'Not set (using Z2 defaults)'}
+                    </td>
+                    <td className="px-2 py-1.5 text-slate-500 dark:text-slate-400">
+                      Breathy-speech threshold
+                    </td>
+                    <td className="py-1.5 pl-2">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          data.current.lt1PowerWatts != null || data.current.lt1HrBpm != null
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                        }`}
+                      >
+                        {data.current.lt1PowerWatts != null || data.current.lt1HrBpm != null
+                          ? 'Anchored'
+                          : 'Unset'}
+                      </span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-semibold text-slate-800 dark:text-slate-200">
+                      Awake RHR vs. Overnight HR
+                    </td>
+                    <td className="px-2 py-1.5 font-bold">
+                      {Math.round(data.current.restingHr)} bpm awake
+                      {data.wellnessBaseline?.rhrAvg30d != null
+                        ? ` · ${Math.round(data.wellnessBaseline.rhrAvg30d)} bpm overnight (30d)`
+                        : ''}
+                    </td>
+                    <td className="px-2 py-1.5 text-slate-500 dark:text-slate-400">
+                      Profile (hrTSS) vs. Intervals.icu (readiness)
+                    </td>
+                    <td className="py-1.5 pl-2">
+                      <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-[10px] font-bold text-cyan-700 dark:text-cyan-300">
+                        Separated
+                      </span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 pr-3 font-semibold text-slate-800 dark:text-slate-200">Weight</td>
+                    <td className="px-2 py-1.5 font-bold">{formatWeight(data.current.weightKg, units)}</td>
+                    <td className="px-2 py-1.5 text-slate-500 dark:text-slate-400">Profile snapshot</td>
+                    <td className="py-1.5 pl-2">
+                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                        Active
+                      </span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
 
           {lthrTooHigh && (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">

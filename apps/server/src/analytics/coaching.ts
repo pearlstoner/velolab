@@ -1,5 +1,7 @@
 import {
+  DEFAULT_POWER_ZONES,
   ageFromBirthYear,
+  computeZoneRanges,
   estimateVo2Max,
   evaluateVo2Max,
   getAgeBracket,
@@ -98,22 +100,23 @@ export function computeCoachingReport(params: {
   });
   const vo2Rating = evaluateVo2Max(vo2?.value ?? null, age, profile.sex);
   if (vo2 && vo2Rating) {
+    const prefix = vo2.isSubmaximalFloor ? '≥ ' : '';
     insights.push({
       id: 'vo2_standing',
       category: 'how_youre_doing',
       tone: vo2Rating.tierLabel === 'Superior' || vo2Rating.tierLabel === 'Excellent' || vo2Rating.tierLabel === 'Good' ? 'positive' : 'focus',
       title: `VO2 Max: ${vo2Rating.tierLabel} for ${vo2Rating.ageGroupLabel}`,
-      metricBadge: `${vo2.value.toFixed(1)} mL/kg/min`,
-      summary: `Your estimated cycling VO2 max sits in the ${vo2Rating.tierLabel} tier (${vo2Rating.percentileHint}) for ${vo2Rating.ageGroupLabel}.`,
+      metricBadge: `${prefix}${vo2.value.toFixed(1)} mL/kg/min`,
+      summary: `Your estimated cycling VO2 max is ${prefix}${vo2.value.toFixed(1)} mL/kg/min (${vo2Rating.tierLabel}, ${vo2Rating.percentileHint} for ${vo2Rating.ageGroupLabel}) across ${rides.length} ride${rides.length === 1 ? '' : 's'}.${vo2.isSubmaximalFloor ? ' Based on a submaximal 5-min best — treat as a floor (±10% vs lab).' : ''}`,
       action:
         vo2.source === '5m_power'
-          ? 'Keep 1 focused 3–5 minute climb or interval effort every 7–10 days to maintain or raise your aerobic ceiling.'
-          : 'Include a hard 5-minute climb or effort on a future ride to sharpen this estimate from live 5-min power.',
+          ? 'Keep 1 focused 3–5 minute climb or interval effort every 7–10 days (gradually built) to maintain or lift your aerobic ceiling.'
+          : 'Include a controlled 5-minute climb on a future ride to sharpen this estimate from live 5-min power.',
     });
   }
 
-  // 2) Aerobic Efficiency (EF) Trend & Cardiac Drift (Decoupling)
-  const efRides = rides.filter((w) => w.efficiencyFactor != null);
+  // 2) Aerobic Efficiency (EF) Trend & Systemic vs. Peripheral Fatigue Distinction
+  const efRides = rides.filter((w) => w.efficiencyFactor != null && w.durationSec >= 1500);
   if (efRides.length >= 4) {
     const mid = Math.floor(efRides.length / 2);
     const earlyEf = avg(efRides.slice(0, mid).map((w) => w.efficiencyFactor!));
@@ -126,28 +129,35 @@ export function computeCoachingReport(params: {
           category: 'how_youre_doing',
           tone: 'positive',
           title: 'Aerobic Efficiency (EF) Is Climbing',
-          metricBadge: `+${pctChange.toFixed(1)}% EF`,
-          summary: `Your watts-per-heartbeat improved from ${earlyEf.toFixed(2)} to ${lateEf.toFixed(2)} across this period — a classic sign of a stronger aerobic engine.`,
+          metricBadge: `+${pctChange.toFixed(1)}% EF (${efRides.length} rides)`,
+          summary: `Your watts-per-heartbeat improved from ${earlyEf.toFixed(2)} to ${lateEf.toFixed(2)} across ${efRides.length} rides — a classic sign of a stronger aerobic engine.`,
           action: 'Keep stacking steady Zone 2 endurance rides; your cardiovascular system is adapting well.',
         });
       } else if (pctChange <= -3.5) {
-        const sleepHrvNote =
+        const hasWellness = wellnessBaseline != null && wellnessBaseline.daysCount >= 3;
+        const fatigueTypeNote =
           recoveryStrain || sleepShort7d
-            ? ` Recent overnight data (${[
-                sleepAvg7d != null ? `${sleepAvg7d.toFixed(1)}h 7d sleep avg` : null,
+            ? ` Systemic overnight markers (${[
+                sleepAvg7d != null ? `${sleepAvg7d.toFixed(1)}h 7d sleep` : null,
                 hrvStatus === 'below' && latestHrv != null ? `HRV ${Math.round(latestHrv)} ms` : null,
               ]
                 .filter(Boolean)
-                .join(' · ')}) also points toward accumulated recovery debt.`
-            : '';
+                .join(' · ')}) also point toward systemic recovery debt.`
+            : hasWellness
+              ? ` Because your overnight Sleep/HRV/RHR look calm, this looks like peripheral/muscular training fatigue or indoor heat rather than systemic under-recovery.`
+              : ' This often signals accumulated muscular fatigue, indoor heat, or dehydration.';
         insights.push({
           id: 'ef_dipping',
           category: 'do_less',
           tone: 'caution',
-          title: 'Aerobic Efficiency Slightly Dipping',
-          metricBadge: `${pctChange.toFixed(1)}% EF`,
-          summary: `Recent rides averaged ${lateEf.toFixed(2)} W/bpm vs. ${earlyEf.toFixed(2)} earlier. This often signals accumulated fatigue, indoor heat, or dehydration.${sleepHrvNote}`,
-          action: 'Back off intensity for 2–3 days, boost indoor fan cooling, and prioritize sleep before pushing hard again.',
+          title:
+            hasWellness && !recoveryStrain && !sleepShort7d
+              ? 'Peripheral Fatigue or Heat — EF Dipping'
+              : 'Aerobic Efficiency Slightly Dipping',
+          metricBadge: `${pctChange.toFixed(1)}% EF (${efRides.length} rides)`,
+          summary: `Recent rides averaged ${lateEf.toFixed(2)} W/bpm vs. ${earlyEf.toFixed(2)} earlier (${efRides.length} rides analyzed).${fatigueTypeNote}`,
+          action:
+            'Ease intensity for 2–3 days, maximize indoor fan cooling & electrolytes, and let leg muscles freshen up before pushing hard again.',
         });
       }
     }
@@ -179,25 +189,55 @@ export function computeCoachingReport(params: {
     }
   }
 
-  // 3) Intensity Distribution (Polarized Z1/Z2 vs. Z3 Grey Zone vs. Z4+ High Intensity)
+  // 3) Intensity Distribution (explicitly labeled by power) + Power-vs-HR Zone Misalignment
   const totalPowerSec = period.powerZones.reduce((s, z) => s + z.seconds, 0);
+  const totalHrSec = period.hrZones.reduce((s, z) => s + z.seconds, 0);
   if (totalPowerSec >= 900) {
     const z12Pct =
-      ((period.powerZones[0]?.seconds ?? 0) + (period.powerZones[1]?.seconds ?? 0)) /
-      totalPowerSec *
+      (((period.powerZones[0]?.seconds ?? 0) + (period.powerZones[1]?.seconds ?? 0)) /
+        totalPowerSec) *
       100;
     const z3Pct = ((period.powerZones[2]?.seconds ?? 0) / totalPowerSec) * 100;
     const z4PlusPct =
-      period.powerZones.slice(3).reduce((s, z) => s + z.seconds, 0) / totalPowerSec * 100;
+      (period.powerZones.slice(3).reduce((s, z) => s + z.seconds, 0) / totalPowerSec) * 100;
+
+    if (totalHrSec >= 900) {
+      const z12HrPct =
+        (((period.hrZones[0]?.seconds ?? 0) + (period.hrZones[1]?.seconds ?? 0)) / totalHrSec) *
+        100;
+      if (z12HrPct - z12Pct >= 25) {
+        insights.push({
+          id: 'zone_misalignment_hr_high',
+          category: 'do_less',
+          tone: 'focus',
+          title: 'HR Zones Shifted High vs. Power Zones',
+          metricBadge: `${z12Pct.toFixed(0)}% Z1–2 power vs ${z12HrPct.toFixed(0)}% HR`,
+          summary: `Across ${rides.length} ride${rides.length === 1 ? '' : 's'}, ${z12HrPct.toFixed(0)}% of time was in Z1–Z2 by HR vs. only ${z12Pct.toFixed(0)}% by power. This usually means LTHR (${profile.lthr} bpm) is overestimated and your cardiac fitness outpaces muscular oxidative capacity.`,
+          action:
+            'Anchor Zone 2 by power ceiling and set your Talk-Test LT1 HR cap in Profile Settings → Anchor Audit so you do not drift into tempo chasing an HR floor.',
+        });
+      } else if (z12Pct - z12HrPct >= 25) {
+        insights.push({
+          id: 'zone_misalignment_hr_low',
+          category: 'do_less',
+          tone: 'focus',
+          title: 'Heart Rate Running High vs. Power Zones',
+          metricBadge: `${z12Pct.toFixed(0)}% Z1–2 power vs ${z12HrPct.toFixed(0)}% HR`,
+          summary: `Across ${rides.length} ride${rides.length === 1 ? '' : 's'}, HR spent noticeably more time above Z2 than power did — often caused by indoor heat, dehydration, fatigue, or a conservative LTHR.`,
+          action:
+            'Boost fan cooling and hydration first; if HR stays elevated on fresh cool rides, review your LTHR & LT1 anchors in Profile Settings.',
+        });
+      }
+    }
 
     if (z3Pct >= 28 && z4PlusPct < 10) {
       insights.push({
         id: 'grey_zone_creep',
         category: 'do_less',
         tone: 'caution',
-        title: 'Less "Grey Zone" Tempo (Z3) Riding',
-        metricBadge: `${z3Pct.toFixed(0)}% in Z3`,
-        summary: `You spent ${z3Pct.toFixed(0)}% of your time in Zone 3 Tempo. Too much middle-gear riding adds fatigue without the full aerobic benefit of easy Z2 or the ceiling boost of Z4/Z5.`,
+        title: 'Less "Grey Zone" Tempo (Z3 by Power)',
+        metricBadge: `${z3Pct.toFixed(0)}% in Z3 (by power)`,
+        summary: `You spent ${z3Pct.toFixed(0)}% of your time in Zone 3 Tempo by power (${rides.length} rides). Too much middle-gear riding adds fatigue without the full aerobic benefit of easy Z2 or the ceiling boost of Z4/Z5.`,
         action: 'Polarize your week: keep easy days genuinely conversational in Z2, and save your legs for 1 crisp Z4/Z5 session.',
       });
     } else if (z12Pct >= 68 && z4PlusPct >= 5) {
@@ -206,21 +246,27 @@ export function computeCoachingReport(params: {
         category: 'how_youre_doing',
         tone: 'positive',
         title: 'Well-Balanced Polarized Intensity',
-        metricBadge: `${z12Pct.toFixed(0)}% Z1–Z2 · ${z4PlusPct.toFixed(0)}% Z4+`,
-        summary: 'Your power distribution closely follows the proven 80/20 endurance model — plenty of aerobic base paired with purposeful hard work.',
+        metricBadge: `${z12Pct.toFixed(0)}% Z1–Z2 · ${z4PlusPct.toFixed(0)}% Z4+ (power)`,
+        summary: `Your power distribution across ${rides.length} rides closely follows the proven 80/20 endurance model — plenty of aerobic base paired with purposeful hard work.`,
         action: 'Stay the course! This ratio maximizes fitness gains while keeping recovery debt manageable.',
       });
     }
 
     if (z12Pct < 55) {
+      const pZones = computeZoneRanges(
+        profile.ftpWatts,
+        profile.powerZones && profile.powerZones.length >= 2 ? profile.powerZones : DEFAULT_POWER_ZONES
+      );
+      const z2 = pZones[1];
+      const ceilingW = profile.lt1PowerWatts ?? z2.maxVal;
       insights.push({
         id: 'more_z2_base',
         category: 'do_more',
         tone: 'focus',
         title: 'More Pure Zone 2 Aerobic Base',
-        metricBadge: `${z12Pct.toFixed(0)}% in Z1–Z2`,
-        summary: `Only ${z12Pct.toFixed(0)}% of your riding time was in Z1–Z2. Building mitochondria and capillary density happens best at steady, comfortable Zone 2 intensity.`,
-        action: `Aim for 1–2 relaxed rides per week holding ~55–75% FTP (${Math.round(profile.ftpWatts * 0.55)}–${Math.round(profile.ftpWatts * 0.75)} W) with steady cadence.`,
+        metricBadge: `${z12Pct.toFixed(0)}% in Z1–Z2 (by power)`,
+        summary: `Only ${z12Pct.toFixed(0)}% of your riding time was in Z1–Z2 by power (${rides.length} rides). Building mitochondria and capillary density happens best below your LT1 aerobic ceiling.`,
+        action: `Aim for 1–2 relaxed rides per week staying below ${ceilingW} W (${z2.minVal}–${ceilingW} W) at 80–90 rpm${profile.lt1HrBpm ? ` with HR cap ≤ ${profile.lt1HrBpm} bpm` : ''}.`,
       });
     }
 
@@ -229,12 +275,12 @@ export function computeCoachingReport(params: {
         id: 'more_vo2_pop',
         category: 'do_more',
         tone: 'focus',
-        title: isMasters50 ? 'Add 1 Short High-Intensity Touch / Week' : 'More Threshold / VO2 Stimulus',
-        metricBadge: `${z4PlusPct.toFixed(1)}% in Z4+`,
+        title: isMasters50 ? 'Add 1 Short High-Intensity Touch / 7–10 Days' : 'More Threshold / VO2 Stimulus',
+        metricBadge: `${z4PlusPct.toFixed(1)}% in Z4+ (by power)`,
         summary: isMasters50
-          ? `Only ${z4PlusPct.toFixed(1)}% of your time was above threshold. For ${bracket.label} cyclists, VO2 max and fast-twitch fibers decline fastest without a brief weekly high-intensity spark.`
-          : `Very little time spent in Z4–Z7 (${z4PlusPct.toFixed(1)}%). Your aerobic base is ready for a small dose of intensity.`,
-        action: 'Once a week when fresh, include 4×3 min hard climbs/intervals or a few 20-second sprints with full recovery between.',
+          ? `Only ${z4PlusPct.toFixed(1)}% of your time was above threshold by power (${rides.length} rides). For ${bracket.label} cyclists, VO2 max declines fastest without an occasional controlled high-intensity spark.`
+          : `Very little time spent in Z4–Z7 by power (${z4PlusPct.toFixed(1)}%). Your aerobic base is ready for a small dose of intensity.`,
+        action: 'Every 7–10 days when fresh, include 4×3 min controlled climbs after a full warm-up (building intensity gradually).',
       });
     }
   }
@@ -415,6 +461,39 @@ export function computeCoachingReport(params: {
     }
   }
 
+  // 4c) Dense 7-day Load Spike Check (flags high TSS/IF weeks before fatigue snowballs)
+  const cyclingRides = rides.filter((w) => w.workoutType !== 'strength' && w.workoutType !== 'hike');
+  if (cyclingRides.length >= 2) {
+    const latestRideDate = cyclingRides[cyclingRides.length - 1].startedAt.slice(0, 10);
+    const latestTs = new Date(`${latestRideDate}T00:00:00Z`).getTime();
+    const last7dRides = cyclingRides.filter((w) => {
+      const ts = new Date(`${w.startedAt.slice(0, 10)}T00:00:00Z`).getTime();
+      return latestTs - ts <= 7 * 86400000;
+    });
+    const tss7d = last7dRides.reduce((s, w) => s + (w.tss ?? 0), 0);
+    const avgIf7d = avg(
+      last7dRides.map((w) => w.intensityFactor).filter((v): v is number => v != null)
+    );
+    const ctlNow = latestPmc?.ctl ?? 0;
+    if (
+      (tss7d >= 300 && avgIf7d != null && avgIf7d >= 0.85) ||
+      (ctlNow < 20 && tss7d >= 260 && last7dRides.length >= 3)
+    ) {
+      insights.push({
+        id: 'dense_load_week',
+        category: 'do_less',
+        tone: 'caution',
+        title: 'Dense 7-Day Load Spike',
+        metricBadge: `${Math.round(tss7d)} TSS · ${last7dRides.length} rides`,
+        summary: `You stacked ${Math.round(tss7d)} TSS across ${last7dRides.length} rides in 7 days${
+          avgIf7d != null ? ` (avg IF ${avgIf7d.toFixed(2)})` : ''
+        } on a CTL of ${ctlNow.toFixed(1)}. High-density weeks carry elevated peripheral fatigue risk.`,
+        action:
+          'Follow this block with 1–2 full rest days or gentle Zone 2 spins so your muscles and joints absorb the work cleanly.',
+      });
+    }
+  }
+
   // 5) Cadence & Pacing Smoothness
   const cadRides = rides.filter((w) => w.avgCadence != null && w.avgCadence > 0);
   const avgCad = avg(cadRides.map((w) => w.avgCadence!));
@@ -423,10 +502,10 @@ export function computeCoachingReport(params: {
       id: 'cadence_low',
       category: 'do_more',
       tone: 'focus',
-      title: 'Spin Slightly Lighter Gears',
-      metricBadge: `${Math.round(avgCad)} rpm avg`,
-      summary: `Your average cadence (${Math.round(avgCad)} rpm) is on the low-torque side, which places extra muscular and knee strain over longer climbs.`,
-      action: 'Try shifting 1–2 gears easier to sit around 80–90 rpm on flats and 75–85 rpm on climbs.',
+      title: 'Spin Slightly Lighter Gears on Zone 2 Rides',
+      metricBadge: `${Math.round(avgCad)} rpm avg (${cadRides.length} rides)`,
+      summary: `Your average cadence (${Math.round(avgCad)} rpm) is on the low-torque side, placing extra strain on leg muscles and knees. Higher cadence shifts load onto your cardiovascular system (your strength) and off muscular endurance.`,
+      action: 'Shift 1–2 gears easier on Zone 2 rides to sit around 80–90 rpm on flats and 75–85 rpm on climbs.',
     });
   }
 

@@ -27,6 +27,7 @@ import {
   computeWorkoutAnalytics,
 } from './analytics/metrics.js';
 import { computeCoachingReport } from './analytics/coaching.js';
+import { computeNextWorkoutRecommendation } from './analytics/nextWorkout.js';
 import { computeRideCpAndWBal, fitMonodCpModel } from './analytics/cp.js';
 import { computeRideReport } from './analytics/rideReport.js';
 import {
@@ -482,52 +483,57 @@ export async function buildServer(
     };
   });
 
-  app.get<{ Params: { id: string } }>('/api/workouts/:id', async (request, reply) => {
-    const id = Number(request.params.id);
-    if (!Number.isInteger(id)) {
-      return reply.code(400).send({ error: 'Invalid workout ID' });
-    }
-    const workout = db.getWorkoutById(id);
-    if (!workout) {
-      return reply.code(404).send({ error: 'Workout not found' });
-    }
-    const laps = db.getWorkoutLaps(id);
-    const allWorkouts = db.listWorkouts();
-    const { byWorkoutId } = computePersonalRecords(allWorkouts);
-    const allTimeMmp = mergeMmpCurves(allWorkouts.map((w) => w.mmp));
-    const profile = db.getProfileForDate(workout.startedAt);
-    const cpModel = fitMonodCpModel(allTimeMmp, profile.ftpWatts);
-    const streams = db.getWorkoutStreams(id);
-    const cpMetrics = streams ? computeRideCpAndWBal(streams, cpModel).metrics : null;
+  app.get<{ Params: { id: string }; Querystring: { units?: string } }>(
+    '/api/workouts/:id',
+    async (request, reply) => {
+      const id = Number(request.params.id);
+      if (!Number.isInteger(id)) {
+        return reply.code(400).send({ error: 'Invalid workout ID' });
+      }
+      const units = request.query.units === 'metric' ? 'metric' : 'imperial';
+      const workout = db.getWorkoutById(id);
+      if (!workout) {
+        return reply.code(404).send({ error: 'Workout not found' });
+      }
+      const laps = db.getWorkoutLaps(id);
+      const allWorkouts = db.listWorkouts();
+      const { byWorkoutId } = computePersonalRecords(allWorkouts);
+      const allTimeMmp = mergeMmpCurves(allWorkouts.map((w) => w.mmp));
+      const profile = db.getProfileForDate(workout.startedAt);
+      const cpModel = fitMonodCpModel(allTimeMmp, profile.ftpWatts);
+      const streams = db.getWorkoutStreams(id);
+      const cpMetrics = streams ? computeRideCpAndWBal(streams, cpModel).metrics : null;
 
-    const prsForWorkout = byWorkoutId[id] ?? [];
-    const pmcAll = computePmcSeries(allWorkouts);
-    const allWellness = db.listDailyWellness();
-    const wellnessBaseline = computeWellnessBaseline(allWellness);
-    const dayWellness = db.getDailyWellnessByDate(workout.startedAt.slice(0, 10));
-    const rideReport = computeRideReport({
-      workout,
-      allWorkouts,
-      profile,
-      pmc: pmcAll,
-      prs: prsForWorkout,
-      cpModel,
-      cpMetrics,
-      dayWellness,
-      wellnessBaseline,
-    });
+      const prsForWorkout = byWorkoutId[id] ?? [];
+      const pmcAll = computePmcSeries(allWorkouts);
+      const allWellness = db.listDailyWellness();
+      const wellnessBaseline = computeWellnessBaseline(allWellness);
+      const dayWellness = db.getDailyWellnessByDate(workout.startedAt.slice(0, 10));
+      const rideReport = computeRideReport({
+        workout,
+        allWorkouts,
+        profile,
+        pmc: pmcAll,
+        prs: prsForWorkout,
+        cpModel,
+        cpMetrics,
+        dayWellness,
+        wellnessBaseline,
+        units,
+      });
 
-    return {
-      workout,
-      laps,
-      prs: prsForWorkout,
-      allTimeMmp,
-      profile,
-      cpModel,
-      cpMetrics,
-      rideReport,
-    };
-  });
+      return {
+        workout,
+        laps,
+        prs: prsForWorkout,
+        allTimeMmp,
+        profile,
+        cpModel,
+        cpMetrics,
+        rideReport,
+      };
+    }
+  );
 
   app.get<{
     Params: { id: string };
@@ -825,6 +831,14 @@ export async function buildServer(
       wellnessEntries: periodWellness,
       wellnessBaseline,
     });
+    const nextWorkout = computeNextWorkoutRecommendation({
+      allWorkouts,
+      pmc,
+      profile: currentProfile,
+      wellnessEntries: allWellness,
+      wellnessBaseline,
+      referenceDate: today,
+    });
 
     return {
       period,
@@ -839,6 +853,7 @@ export async function buildServer(
       cpModel,
       recovery,
       coaching,
+      nextWorkout,
       wellness: {
         entries: periodWellness,
         baseline: wellnessBaseline,
@@ -1022,7 +1037,8 @@ export async function buildServer(
     const realWorkouts = allWorkouts.filter((w) => !w.isDemo);
     const mmpPool = realWorkouts.length > 0 ? realWorkouts : allWorkouts;
     const allTimeMmp = mergeMmpCurves(mmpPool.map((w) => w.mmp));
-    return { snapshots, current, eftpSuggestions, impliedProfile, allTimeMmp };
+    const wellnessBaseline = computeWellnessBaseline(db.listDailyWellness());
+    return { snapshots, current, eftpSuggestions, impliedProfile, allTimeMmp, wellnessBaseline };
   });
 
   app.post<{
@@ -1040,6 +1056,24 @@ export async function buildServer(
         : null;
     const sex =
       body.sex === 'male' || body.sex === 'female' || body.sex === 'other' ? body.sex : null;
+    const lt1PowerWatts =
+      body.lt1PowerWatts !== undefined &&
+      body.lt1PowerWatts !== null &&
+      String(body.lt1PowerWatts) !== '' &&
+      Number.isFinite(Number(body.lt1PowerWatts)) &&
+      Number(body.lt1PowerWatts) > 0
+        ? Math.round(Number(body.lt1PowerWatts))
+        : null;
+    const lt1HrBpm =
+      body.lt1HrBpm !== undefined &&
+      body.lt1HrBpm !== null &&
+      String(body.lt1HrBpm) !== '' &&
+      Number.isFinite(Number(body.lt1HrBpm)) &&
+      Number(body.lt1HrBpm) > 0
+        ? Math.round(Number(body.lt1HrBpm))
+        : null;
+    const ftpSource = body.ftpSource === 'tested' ? 'tested' : 'estimated';
+    const lthrSource = body.lthrSource === 'tested' ? 'tested' : 'estimated';
 
     const snapshot = db.createProfileSnapshot({
       effectiveDate: body.effectiveDate,
@@ -1050,6 +1084,12 @@ export async function buildServer(
       lthr: Number(body.lthr || 170),
       birthYear: Number.isFinite(birthYear) ? birthYear : null,
       sex,
+      lt1PowerWatts,
+      lt1HrBpm,
+      ftpSource,
+      lthrSource,
+      gradualIntensityGuard: Boolean(body.gradualIntensityGuard),
+      medicalContextNote: body.medicalContextNote?.trim() || null,
       powerZones: body.powerZones,
       hrZones: body.hrZones,
       notes: body.notes ?? null,
@@ -1091,6 +1131,12 @@ export async function buildServer(
       lthr: applyHr && implied.suggestedLthr ? implied.suggestedLthr : current.lthr,
       birthYear: current.birthYear,
       sex: current.sex,
+      lt1PowerWatts: current.lt1PowerWatts ?? null,
+      lt1HrBpm: current.lt1HrBpm ?? null,
+      ftpSource: 'estimated',
+      lthrSource: applyHr && implied.suggestedLthr ? 'estimated' : current.lthrSource ?? 'estimated',
+      gradualIntensityGuard: current.gradualIntensityGuard ?? false,
+      medicalContextNote: current.medicalContextNote ?? null,
       powerZones: current.powerZones,
       hrZones: current.hrZones,
       notes: `Calibrated from ${implied.bestEstimate?.label ?? 'multi-duration'} implied eFTP (${implied.impliedFtpWatts} W)`,

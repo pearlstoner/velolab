@@ -61,8 +61,9 @@ export function fitMonodCpModel(mmp: MmpPoint[], fallbackFtpWatts: number): Mono
       wPrimeJoules: 15000,
       rSquared: null,
       source: 'ftp_fallback',
+      confidence: 'indicative',
       pointsUsed: n,
-      note: 'Insufficient duration spread — using profile FTP & 15.0 kJ default.',
+      note: 'Insufficient duration spread — using profile FTP & 15.0 kJ indicative default.',
     };
   }
 
@@ -97,18 +98,28 @@ export function fitMonodCpModel(mmp: MmpPoint[], fallbackFtpWatts: number): Mono
       wPrimeJoules: 15000,
       rSquared: round(rSquared, 3),
       source: 'ftp_fallback',
+      confidence: 'indicative',
       pointsUsed: n,
-      note: 'Rides so far are too steady for a sharp Monod CP/W′ fit — using FTP & 15.0 kJ until maximal 3m–20m efforts are logged.',
+      note: 'Rides so far are too steady for a sharp Monod CP/W′ fit — using FTP & 15.0 kJ (indicative) until maximal 3m–20m efforts are logged.',
     };
   }
+
+  // Steady / submaximal rides often fit with high R² yet artificially small W' (< 10 kJ)
+  const p3m = pts.find((p) => p.durationSec <= 240)?.watts ?? null;
+  const hasMaximalShortEffort = wPrime >= 10000 && (p3m == null || p3m >= cp * 1.12);
+  const confidence: MonodCpModel['confidence'] = hasMaximalShortEffort ? 'high' : 'indicative';
 
   return {
     cpWatts: Math.round(cp),
     wPrimeJoules: Math.round(wPrime),
     rSquared: round(rSquared, 4),
     source: 'monod_fit',
+    confidence,
     pointsUsed: n,
-    note: `Monod–Scherrer fit across ${n} durations (3m–20m, R² = ${rSquared.toFixed(3)}).`,
+    note:
+      confidence === 'high'
+        ? `Monod–Scherrer fit across ${n} durations (3m–20m, R² = ${rSquared.toFixed(3)}).`
+        : `Indicative Monod fit across ${n} submaximal durations (R² = ${rSquared.toFixed(3)}) — W′ (${(wPrime / 1000).toFixed(1)} kJ) is likely a floor until maximal short efforts are logged.`,
   };
 }
 

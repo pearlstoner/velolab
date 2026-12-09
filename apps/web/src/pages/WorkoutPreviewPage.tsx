@@ -180,7 +180,7 @@ export const WorkoutPreviewPage: React.FC = () => {
     setCursorIndex(null);
 
     Promise.all([
-      api.getWorkout(workoutId),
+      api.getWorkout(workoutId, units),
       api.getWorkoutStreams(workoutId, 2400),
       api.listWorkouts({}),
     ])
@@ -221,7 +221,7 @@ export const WorkoutPreviewPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [id, units]);
 
   // Toggle ECharts horizontal brush cursor when brushMode changes
   useEffect(() => {
@@ -1167,7 +1167,11 @@ export const WorkoutPreviewPage: React.FC = () => {
           value={workout.wPerKg != null ? `${workout.wPerKg.toFixed(2)} W/kg` : '—'}
           sublabel={
             workout.eftpWatts != null
-              ? `Ride eFTP ${formatWatts(workout.eftpWatts)} · ${formatKj(workout.workKj)}`
+              ? `${
+                  (workout.intensityFactor ?? 0) < 0.88
+                    ? 'Submax Ride eFTP'
+                    : 'Ride eFTP'
+                } ${formatWatts(workout.eftpWatts)} · ${formatKj(workout.workKj)}`
               : formatKj(workout.workKj)
           }
           accentColor="#10b981"
@@ -1311,7 +1315,11 @@ export const WorkoutPreviewPage: React.FC = () => {
             {cpMetrics?.bikeScore != null && (
               <MetricCard
                 metricKey="bikescore"
-                label="BikeScore (Skiba)"
+                label={
+                  cpModel?.confidence === 'indicative'
+                    ? 'BikeScore (Indicative)'
+                    : 'BikeScore (Skiba)'
+                }
                 value={String(Math.round(cpMetrics.bikeScore))}
                 sublabel={
                   cpMetrics.xPower != null && cpModel
@@ -1335,7 +1343,11 @@ export const WorkoutPreviewPage: React.FC = () => {
             {cpMetrics?.minWBalPct != null && cpModel && (
               <MetricCard
                 metricKey="w_prime_bal"
-                label="W'bal Tank Min"
+                label={
+                  cpModel.confidence === 'indicative'
+                    ? "W'bal Tank Min (Indicative)"
+                    : "W'bal Tank Min"
+                }
                 value={`${cpMetrics.minWBalPct.toFixed(0)}%`}
                 badge={
                   cpMetrics.minWBalPct < 30

@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_HR_ZONES,
   DEFAULT_POWER_ZONES,
+  type AnchorSource,
   type DailyWellness,
   type DraftStats,
   type GeoBounds,
@@ -30,6 +31,12 @@ export interface CreateProfileInput {
   lthr: number;
   birthYear?: number | null;
   sex?: RiderSex | null;
+  lt1PowerWatts?: number | null;
+  lt1HrBpm?: number | null;
+  ftpSource?: AnchorSource;
+  lthrSource?: AnchorSource;
+  gradualIntensityGuard?: boolean;
+  medicalContextNote?: string | null;
   powerZones?: ZoneDefinition[];
   hrZones?: ZoneDefinition[];
   notes?: string | null;
@@ -65,6 +72,12 @@ interface RawProfileRow {
   lthr: number;
   birth_year: number | null;
   sex: string | null;
+  lt1_power_watts: number | null;
+  lt1_hr_bpm: number | null;
+  ftp_source: string | null;
+  lthr_source: string | null;
+  gradual_intensity_guard: number | null;
+  medical_context_note: string | null;
   power_zones_json: string;
   hr_zones_json: string;
   notes: string | null;
@@ -160,6 +173,12 @@ function mapProfileRow(row: RawProfileRow): ProfileSnapshot {
     lthr: row.lthr,
     birthYear: row.birth_year ?? null,
     sex: (row.sex as RiderSex | null) ?? null,
+    lt1PowerWatts: row.lt1_power_watts ?? null,
+    lt1HrBpm: row.lt1_hr_bpm ?? null,
+    ftpSource: (row.ftp_source === 'tested' ? 'tested' : 'estimated') as AnchorSource,
+    lthrSource: (row.lthr_source === 'tested' ? 'tested' : 'estimated') as AnchorSource,
+    gradualIntensityGuard: Boolean(row.gradual_intensity_guard),
+    medicalContextNote: row.medical_context_note ?? null,
     powerZones: JSON.parse(row.power_zones_json) as ZoneDefinition[],
     hrZones: JSON.parse(row.hr_zones_json) as ZoneDefinition[],
     notes: row.notes,
@@ -416,6 +435,24 @@ export class VeloDatabase {
     if (!profileCols.has('sex')) {
       this.db.exec('ALTER TABLE profile_snapshots ADD COLUMN sex TEXT');
     }
+    if (!profileCols.has('lt1_power_watts')) {
+      this.db.exec('ALTER TABLE profile_snapshots ADD COLUMN lt1_power_watts REAL');
+    }
+    if (!profileCols.has('lt1_hr_bpm')) {
+      this.db.exec('ALTER TABLE profile_snapshots ADD COLUMN lt1_hr_bpm INTEGER');
+    }
+    if (!profileCols.has('ftp_source')) {
+      this.db.exec("ALTER TABLE profile_snapshots ADD COLUMN ftp_source TEXT DEFAULT 'estimated'");
+    }
+    if (!profileCols.has('lthr_source')) {
+      this.db.exec("ALTER TABLE profile_snapshots ADD COLUMN lthr_source TEXT DEFAULT 'estimated'");
+    }
+    if (!profileCols.has('gradual_intensity_guard')) {
+      this.db.exec('ALTER TABLE profile_snapshots ADD COLUMN gradual_intensity_guard INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!profileCols.has('medical_context_note')) {
+      this.db.exec('ALTER TABLE profile_snapshots ADD COLUMN medical_context_note TEXT');
+    }
 
     const workoutCols = new Set(
       (this.db.prepare('PRAGMA table_info(workouts)').all() as Array<{ name: string }>).map(
@@ -481,8 +518,10 @@ export class VeloDatabase {
     const stmt = this.db.prepare(`
       INSERT INTO profile_snapshots (
         effective_date, ftp_watts, weight_kg, max_hr, resting_hr, lthr,
-        birth_year, sex, power_zones_json, hr_zones_json, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        birth_year, sex, lt1_power_watts, lt1_hr_bpm, ftp_source, lthr_source,
+        gradual_intensity_guard, medical_context_note,
+        power_zones_json, hr_zones_json, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(effective_date) DO UPDATE SET
         ftp_watts = excluded.ftp_watts,
         weight_kg = excluded.weight_kg,
@@ -491,6 +530,12 @@ export class VeloDatabase {
         lthr = excluded.lthr,
         birth_year = excluded.birth_year,
         sex = excluded.sex,
+        lt1_power_watts = excluded.lt1_power_watts,
+        lt1_hr_bpm = excluded.lt1_hr_bpm,
+        ftp_source = excluded.ftp_source,
+        lthr_source = excluded.lthr_source,
+        gradual_intensity_guard = excluded.gradual_intensity_guard,
+        medical_context_note = excluded.medical_context_note,
         power_zones_json = excluded.power_zones_json,
         hr_zones_json = excluded.hr_zones_json,
         notes = excluded.notes
@@ -505,6 +550,12 @@ export class VeloDatabase {
       input.lthr,
       input.birthYear ?? null,
       input.sex ?? null,
+      input.lt1PowerWatts ?? null,
+      input.lt1HrBpm ?? null,
+      input.ftpSource ?? 'estimated',
+      input.lthrSource ?? 'estimated',
+      input.gradualIntensityGuard ? 1 : 0,
+      input.medicalContextNote ?? null,
       JSON.stringify(powerZones),
       JSON.stringify(hrZones),
       input.notes ?? null
@@ -751,6 +802,31 @@ export class VeloDatabase {
     return rows.map(mapWorkoutRow);
   }
 
+  private sanitizeStrengthExercises(list: StrengthExercise[]): StrengthExercise[] {
+    return list.map((ex) => {
+      const cleanSets = (ex.setDetails ?? []).map((s) => ({
+        reps: Math.min(50, Math.max(1, Math.round(Number(s.reps) || 1))),
+        weightKg:
+          s.weightKg != null && Number.isFinite(Number(s.weightKg)) && Number(s.weightKg) >= 0
+            ? Math.min(500, Math.round(Number(s.weightKg) * 100) / 100)
+            : null,
+      }));
+      const first = cleanSets[0];
+      return {
+        ...ex,
+        sets: Math.min(20, Math.max(1, cleanSets.length || Math.round(Number(ex.sets) || 1))),
+        reps: first ? first.reps : Math.min(50, Math.max(1, Math.round(Number(ex.reps) || 1))),
+        weightKg:
+          first !== undefined
+            ? first.weightKg
+            : ex.weightKg != null && Number.isFinite(Number(ex.weightKg)) && Number(ex.weightKg) >= 0
+              ? Math.min(500, Math.round(Number(ex.weightKg) * 100) / 100)
+              : null,
+        setDetails: cleanSets.length > 0 ? cleanSets : undefined,
+      };
+    });
+  }
+
   updateWorkoutJournal(id: number, input: UpdateJournalInput): WorkoutSummary | null {
     const existing = this.getWorkoutById(id);
     if (!existing) return null;
@@ -772,7 +848,9 @@ export class VeloDatabase {
         input.notes !== undefined ? input.notes : existing.notes,
         input.routeName !== undefined ? input.routeName : existing.routeName,
         JSON.stringify(
-          input.strengthExercises !== undefined ? input.strengthExercises : existing.strengthExercises
+          input.strengthExercises !== undefined
+            ? this.sanitizeStrengthExercises(input.strengthExercises)
+            : existing.strengthExercises
         ),
         id
       );

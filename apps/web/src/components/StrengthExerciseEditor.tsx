@@ -287,21 +287,22 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
                         <input
                           type="number"
                           min={1}
-                          max={100}
+                          max={50}
                           value={s.reps}
                           onChange={(e) =>
                             updateSet(exIdx, setIdx, {
-                              reps: Math.max(1, Number(e.target.value) || 1),
+                              reps: Math.min(50, Math.max(1, Math.round(Number(e.target.value) || 1))),
                             })
                           }
                           className="w-11 rounded border border-slate-200 bg-slate-50 px-1 py-0.5 text-center tabular-nums dark:border-slate-700 dark:bg-slate-950"
-                          title="Reps"
+                          title="Reps (1–50)"
                         />
                         <span className="text-slate-400">×</span>
                         <input
                           type="number"
                           step="0.5"
                           min={0}
+                          max={units === 'imperial' ? 1000 : 500}
                           placeholder="BW"
                           value={displayWeight}
                           onChange={(e) => {
@@ -312,7 +313,7 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
                             }
                             const num = Number(raw);
                             if (Number.isFinite(num) && num >= 0) {
-                              const kg = units === 'imperial' ? lbToKg(num) : num;
+                              const kg = Math.min(500, units === 'imperial' ? lbToKg(num) : num);
                               updateSet(exIdx, setIdx, {
                                 weightKg: Math.round(kg * 100) / 100,
                               });

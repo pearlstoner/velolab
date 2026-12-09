@@ -261,13 +261,16 @@ export interface Vo2MaxEstimate {
   source: Vo2MaxSource;
   sourceLabel: string;
   best5mWatts: number | null;
+  /** True when derived from a submaximal 5-min effort (floor, not a true lab ceiling) */
+  isSubmaximalFloor?: boolean;
+  caveat?: string;
 }
 
 /**
  * Estimates cycling VO2 max (mL/kg/min):
  * 1) Primary (ACSM / Hawley & Noakes): 10.8 * (Best_5m_Power / Weight_kg) + 7.0
  * 2) FTP fallback (MAP ≈ FTP / 0.80): 10.8 * (FTP / 0.80 / Weight_kg) + 7.0
- * 3) HR-only fallback (Uth-Sørensen): 15.3 * (MaxHR / RestingHR)
+ * 3) HR-only fallback (Uth-Sørensen): 15.3 * (MaxHR / AwakeRestingHR)
  */
 export function estimateVo2Max(params: {
   best5mWatts?: number | null;
@@ -280,11 +283,19 @@ export function estimateVo2Max(params: {
 
   if (best5mWatts != null && best5mWatts > 0 && weightKg != null && weightKg > 0) {
     const val = Math.round((10.8 * (best5mWatts / weightKg) + 7.0) * 10) / 10;
+    const isSubmaximalFloor =
+      ftpWatts != null && ftpWatts > 0 ? best5mWatts <= ftpWatts * 1.2 : true;
     return {
       value: val,
       source: '5m_power',
-      sourceLabel: '5-min Peak Power (ACSM)',
+      sourceLabel: isSubmaximalFloor
+        ? '5-min Best Power (Submaximal Floor)'
+        : '5-min Peak Power (ACSM)',
       best5mWatts: Math.round(best5mWatts),
+      isSubmaximalFloor,
+      caveat: isSubmaximalFloor
+        ? 'Derived from a submaximal 5-min effort — treat as a floor (≥ value), ±10% vs lab testing.'
+        : 'ACSM cycling power estimate (±10% vs lab gas-exchange testing).',
     };
   }
 
@@ -296,16 +307,20 @@ export function estimateVo2Max(params: {
       source: 'ftp',
       sourceLabel: 'FTP-Derived Estimate',
       best5mWatts: null,
+      isSubmaximalFloor: true,
+      caveat: 'Estimated from FTP (MAP ≈ FTP ÷ 0.80), ±10% vs lab testing.',
     };
   }
 
-  if (maxHr != null && maxHr > 90 && restingHr != null && restingHr > 30) {
+  if (maxHr != null && maxHr > 90 && restingHr != null && restingHr >= 45) {
     const val = Math.round(15.3 * (maxHr / restingHr) * 10) / 10;
     return {
       value: val,
       source: 'hr_ratio',
-      sourceLabel: 'HR Ratio (Uth-Sørensen)',
+      sourceLabel: 'Awake HR Ratio (Uth Fallback)',
       best5mWatts: null,
+      caveat:
+        'HR-ratio fallback expects awake seated RHR (not overnight watch HR) and can overestimate on strong bradycardic hearts.',
     };
   }
 

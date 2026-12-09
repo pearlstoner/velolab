@@ -44,6 +44,7 @@ import {
 import { CoachingInsightsPanel } from '../components/CoachingInsightsPanel';
 import { EChart } from '../components/EChart';
 import { MetricCard } from '../components/MetricCard';
+import { NextWorkoutPanel } from '../components/NextWorkoutPanel';
 import { ZoneTimeBarChart } from '../components/ZoneTimeBarChart';
 import { useApp } from '../context/AppContext';
 
@@ -1486,7 +1487,11 @@ export const DashboardPage: React.FC = () => {
           <MetricCard
             metricKey="vo2max"
             label="Est. VO2 Max"
-            value={vo2Est ? vo2Est.value.toFixed(1) : '—'}
+            value={
+              vo2Est
+                ? `${vo2Est.isSubmaximalFloor ? '≥ ' : ''}${vo2Est.value.toFixed(1)}`
+                : '—'
+            }
             badge={
               vo2Rating
                 ? { text: vo2Rating.tierLabel, color: vo2Rating.color }
@@ -1494,7 +1499,11 @@ export const DashboardPage: React.FC = () => {
             }
             sublabel={
               vo2Est
-                ? `mL/kg/min · ${vo2Est.source === '5m_power' ? `5m ${vo2Est.best5mWatts} W` : vo2Est.sourceLabel}`
+                ? `mL/kg/min · ${
+                    vo2Est.source === '5m_power'
+                      ? `${vo2Est.isSubmaximalFloor ? 'Submax floor · ' : ''}5m ${vo2Est.best5mWatts} W`
+                      : vo2Est.sourceLabel
+                  }`
                 : 'Needs 5m power'
             }
             accentColor="#a855f7"
@@ -1633,7 +1642,7 @@ export const DashboardPage: React.FC = () => {
                 wellnessBaseline.hrvBandLow != null && wellnessBaseline.hrvBandHigh != null
                   ? `30d baseline ${Math.round(wellnessBaseline.hrvBandLow)}–${Math.round(wellnessBaseline.hrvBandHigh)} ms · ${
                       wellnessBaseline.latestRestingHr != null
-                        ? `RHR ${Math.round(wellnessBaseline.latestRestingHr)} bpm`
+                        ? `Overnight HR ${Math.round(wellnessBaseline.latestRestingHr)} bpm`
                         : wellnessBaseline.latestDate ?? ''
                     }`
                   : wellnessBaseline.latestDate ?? 'Synced via Intervals.icu'
@@ -1691,6 +1700,9 @@ export const DashboardPage: React.FC = () => {
           </div>
         )}
       </section>
+
+      {/* Dynamic Next Workout Recommendation (Cycling + Strength/Cross-Training) */}
+      <NextWorkoutPanel recommendation={overview?.nextWorkout} />
 
       {/* Personal Trend Coach ("How You're Doing", "Do More Of", "Do Less Of") */}
       <CoachingInsightsPanel report={overview?.coaching} />
@@ -1757,7 +1769,10 @@ export const DashboardPage: React.FC = () => {
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 5s–3h peak curve · CP {cpModel.cpWatts} W, W&apos; {(cpModel.wPrimeJoules / 1000).toFixed(1)} kJ (
-                {cpModel.source === 'monod_fit' ? `Monod R² ${cpModel.rSquared?.toFixed(2)}` : 'FTP fallback'})
+                {cpModel.source === 'monod_fit'
+                  ? `Monod R² ${cpModel.rSquared?.toFixed(2)}${cpModel.confidence === 'indicative' ? ' · Indicative' : ''}`
+                  : 'FTP fallback · Indicative'}
+                )
               </p>
             </div>
             <div className="flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs dark:border-slate-700 dark:bg-slate-950">

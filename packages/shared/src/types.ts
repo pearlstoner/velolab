@@ -60,6 +60,8 @@ export interface ZoneDefinition {
   color: string;
 }
 
+export type AnchorSource = 'estimated' | 'tested';
+
 export interface ProfileSnapshot {
   id: number;
   /** ISO date YYYY-MM-DD when these settings take effect */
@@ -71,6 +73,18 @@ export interface ProfileSnapshot {
   lthr: number;
   birthYear: number | null;
   sex: RiderSex | null;
+  /** Talk-test aerobic threshold (LT1) power ceiling (W) */
+  lt1PowerWatts?: number | null;
+  /** Talk-test aerobic threshold (LT1) heart-rate cap (bpm) */
+  lt1HrBpm?: number | null;
+  /** Whether FTP was directly tested or estimated/implied */
+  ftpSource?: AnchorSource;
+  /** Whether LTHR was directly tested or estimated */
+  lthrSource?: AnchorSource;
+  /** Gradual intensity guard (e.g. ASCVD/cardiac-aware warm-ups & stop criteria) */
+  gradualIntensityGuard?: boolean;
+  /** Optional rider health/medical context note */
+  medicalContextNote?: string | null;
   powerZones: ZoneDefinition[];
   hrZones: ZoneDefinition[];
   notes: string | null;
@@ -169,6 +183,37 @@ export interface CoachingReport {
   ageBracketLabel: string;
   ridesAnalyzed: number;
   insights: CoachingInsight[];
+}
+
+export interface NextSessionPrescription {
+  category: 'cycling' | 'strength';
+  intensityTag: 'rest' | 'recovery' | 'endurance' | 'tempo' | 'intensity' | 'strength' | 'mobility';
+  title: string;
+  durationLabel: string;
+  targetPowerLabel: string | null;
+  targetHrLabel: string | null;
+  /** One-line physiological purpose of this session */
+  purpose?: string;
+  /** Common failure mode to avoid during execution */
+  failureMode?: string;
+  /** Optional safety / stop-criteria / cooling guardrail */
+  safetyNote?: string | null;
+  focusAreas: string[];
+  summary: string;
+  reasons: string[];
+  feelCheck: string;
+}
+
+export interface NextWorkoutRecommendation {
+  asOfDate: string;
+  readinessLabel: string;
+  readinessTone: 'positive' | 'focus' | 'caution';
+  pmcCalibrating: boolean;
+  /** Estimated weeks of ride history remaining until CTL stabilizes */
+  weeksToCalibratePmc?: number;
+  lookbackDays: number;
+  cycling: NextSessionPrescription;
+  strength: NextSessionPrescription;
 }
 
 export interface MmpPoint {
@@ -351,6 +396,8 @@ export interface MonodCpModel {
   wPrimeJoules: number;
   rSquared: number | null;
   source: 'monod_fit' | 'ftp_fallback';
+  /** 'indicative' when derived from steady/submaximal efforts without maximal 1m & 3m tests */
+  confidence?: 'high' | 'indicative';
   pointsUsed: number;
   note: string;
 }

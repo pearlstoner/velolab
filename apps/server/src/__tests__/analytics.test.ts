@@ -8,6 +8,7 @@ import {
   type WorkoutSummary,
 } from '@velolab/shared';
 import { computeCoachingReport } from '../analytics/coaching.js';
+import { computeNextWorkoutRecommendation } from '../analytics/nextWorkout.js';
 import {
   computeRecoveryPerformanceComparison,
   computeWellnessBaseline,
@@ -626,5 +627,192 @@ describe('Power & Physiological Analytics', () => {
     });
     expect(coldStartReport.insights.some((i) => i.id === 'pmc_calibrating')).toBe(true);
     expect(coldStartReport.insights.some((i) => i.id === 'fatigue_high')).toBe(false);
+  });
+
+  it('recommends next cycling and strength sessions based on spacing, PMC warm-up, wellness, and muscle groups', () => {
+    const mkWell = (date: string, sleepHrs: number, hrv: number, rhr: number): DailyWellness => ({
+      date,
+      sleepSecs: Math.round(sleepHrs * 3600),
+      sleepScore: 80,
+      sleepQuality: null,
+      hrv,
+      hrvSdnn: null,
+      restingHr: rhr,
+      weightKg: null,
+      steps: null,
+      readiness: null,
+      source: 'intervals',
+      updatedAt: `${date}T07:00:00Z`,
+    });
+
+    const mkSession = (
+      id: number,
+      date: string,
+      opts: Partial<WorkoutSummary> = {}
+    ): WorkoutSummary => ({
+      id,
+      fileHash: `nw${id}`,
+      sourceFilename: `nw${id}.fit`,
+      startedAt: `${date}T10:00:00Z`,
+      endedAt: `${date}T11:00:00Z`,
+      title: `Session ${id}`,
+      routeName: null,
+      workoutType: 'endurance',
+      workoutTypeManual: false,
+      rpe: 6,
+      notes: '',
+      isDemo: false,
+      durationSec: 3600,
+      movingSec: 3600,
+      distanceM: 30000,
+      elevationGainM: 300,
+      elevationLossM: 300,
+      avgPower: 120,
+      maxPower: 200,
+      normalizedPower: 125,
+      intensityFactor: 0.72,
+      tss: 52,
+      tssSource: 'power',
+      variabilityIndex: 1.04,
+      workKj: 432,
+      wPerKg: 1.5,
+      eftpWatts: 155,
+      avgHr: 124,
+      maxHr: 142,
+      efficiencyFactor: 1.01,
+      aerobicDecouplingPct: 2.0,
+      avgCadence: 85,
+      maxCadence: 96,
+      avgSpeedMps: 8.3,
+      maxSpeedMps: 11.5,
+      draftStats: {
+        hasDraft: false,
+        avgDraftPct: null,
+        maxDraftPct: null,
+        draftingTimeSec: 0,
+        draftingPctOfRide: null,
+        avgPowerDrafting: null,
+        avgPowerSolo: null,
+      },
+      firstHalf: null,
+      secondHalf: null,
+      calories: 432,
+      hasPower2: false,
+      hasLrBalance: false,
+      hasCoreTemp: false,
+      hasGps: false,
+      startLat: null,
+      startLng: null,
+      bounds: null,
+      ftpUsed: 155,
+      weightUsedKg: 83.5,
+      lthrUsed: 150,
+      mmp: [],
+      powerZones: [],
+      hrZones: [],
+      isCroppedSubset: false,
+      parentWorkoutId: null,
+      strengthExercises: [],
+      createdAt: `${date}T11:30:00Z`,
+      ...opts,
+    });
+
+    const profile68 = { ...TEST_PROFILE, ftpWatts: 160, lthr: 150, birthYear: 1958, sex: 'male' as const };
+    const goodWellness = [
+      mkWell('2026-04-01', 7.4, 46, 48),
+      mkWell('2026-04-02', 7.6, 47, 48),
+      mkWell('2026-04-03', 7.8, 48, 47),
+      mkWell('2026-04-04', 7.5, 49, 47),
+      mkWell('2026-04-05', 7.7, 50, 47),
+    ];
+    const goodBaseline = computeWellnessBaseline(goodWellness);
+
+    // 1) Hard ride yesterday + legs lifted yesterday -> should recommend Zone 2 cycling & Upper Body strength
+    const afterHardAndLegs = computeNextWorkoutRecommendation({
+      allWorkouts: [
+        mkSession(1, '2026-04-04', { workoutType: 'threshold', intensityFactor: 0.94, tss: 98 }),
+        mkSession(2, '2026-04-04', {
+          workoutType: 'strength',
+          tss: 15,
+          strengthExercises: [{ name: 'Leg Press', muscleGroup: 'legs', sets: 3, reps: 10, weightKg: 80 }],
+        }),
+      ],
+      pmc: [
+        { date: '2026-04-05', tss: 0, ctl: 8, atl: 34, tsb: -26, formZone: 'high_risk', acwr: 4.25, ctlRampRate: 8 },
+      ],
+      profile: profile68,
+      wellnessEntries: goodWellness,
+      wellnessBaseline: goodBaseline,
+      referenceDate: '2026-04-05',
+    });
+    expect(afterHardAndLegs.pmcCalibrating).toBe(true);
+    expect(afterHardAndLegs.cycling.intensityTag).toBe('endurance');
+    expect(afterHardAndLegs.cycling.targetPowerLabel).toContain('88–120 W');
+    expect(afterHardAndLegs.cycling.targetHrLabel).toBe('HR cap ≤ 134 bpm (Z2 ceiling · no floor)');
+    expect(afterHardAndLegs.cycling.purpose).toBeTruthy();
+    expect(afterHardAndLegs.cycling.failureMode).toBeTruthy();
+    expect(afterHardAndLegs.strength.title).toContain('Upper Body');
+
+    // 1b) With Talk-Test LT1 anchors set (120 W / 125 bpm), Z2 uses LT1 power ceiling & HR cap
+    const withLt1 = computeNextWorkoutRecommendation({
+      allWorkouts: [
+        mkSession(1, '2026-04-04', { workoutType: 'threshold', intensityFactor: 0.94, tss: 98 }),
+      ],
+      pmc: [
+        { date: '2026-04-05', tss: 0, ctl: 8, atl: 34, tsb: -26, formZone: 'high_risk', acwr: 4.25, ctlRampRate: 8 },
+      ],
+      profile: {
+        ...profile68,
+        lt1PowerWatts: 120,
+        lt1HrBpm: 125,
+        gradualIntensityGuard: true,
+      },
+      wellnessEntries: goodWellness,
+      wellnessBaseline: goodBaseline,
+      referenceDate: '2026-04-05',
+    });
+    expect(withLt1.cycling.targetPowerLabel).toContain('120 W (LT1 power ceiling)');
+    expect(withLt1.cycling.targetHrLabel).toContain('HR cap ≤ 125 bpm (Talk-Test LT1');
+
+    // 2) Primed with 2+ Z2 rides, no hard ride in 7d, no recent legs -> should suggest VO2/Climb touch
+    const primedForIntensity = computeNextWorkoutRecommendation({
+      allWorkouts: [
+        mkSession(10, '2026-03-10', { workoutType: 'endurance', tss: 55 }),
+        mkSession(11, '2026-04-01', { workoutType: 'endurance', tss: 55 }),
+        mkSession(12, '2026-04-03', { workoutType: 'endurance', tss: 60 }),
+      ],
+      pmc: [
+        { date: '2026-04-05', tss: 0, ctl: 28, atl: 24, tsb: 4, formZone: 'gray', acwr: 0.86, ctlRampRate: 2.5 },
+      ],
+      profile: profile68,
+      wellnessEntries: goodWellness,
+      wellnessBaseline: goodBaseline,
+      referenceDate: '2026-04-05',
+    });
+    expect(primedForIntensity.cycling.intensityTag).toBe('intensity');
+    expect(primedForIntensity.cycling.safetyNote).toContain('Stop immediately');
+    expect(primedForIntensity.strength.title).toContain('Upper Body');
+
+    // 3) Strained multi-day HRV + short sleep -> should suggest Rest / Recovery & Mobility
+    const strainedWellness = [
+      mkWell('2026-04-01', 7.5, 48, 48),
+      mkWell('2026-04-02', 7.4, 47, 48),
+      mkWell('2026-04-03', 7.6, 49, 47),
+      mkWell('2026-04-04', 5.5, 33, 52),
+      mkWell('2026-04-05', 5.6, 32, 53),
+    ];
+    const strainedRec = computeNextWorkoutRecommendation({
+      allWorkouts: [mkSession(20, '2026-04-04', { workoutType: 'endurance', tss: 60 })],
+      pmc: [
+        { date: '2026-04-05', tss: 0, ctl: 25, atl: 30, tsb: -5, formZone: 'gray', acwr: 1.2, ctlRampRate: 2 },
+      ],
+      profile: profile68,
+      wellnessEntries: strainedWellness,
+      wellnessBaseline: computeWellnessBaseline(strainedWellness),
+      referenceDate: '2026-04-05',
+    });
+    expect(strainedRec.readinessTone).toBe('caution');
+    expect(strainedRec.cycling.intensityTag).toBe('rest');
+    expect(strainedRec.strength.intensityTag).toBe('mobility');
   });
 });

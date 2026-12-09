@@ -1,4 +1,5 @@
 import type {
+  AnchorSource,
   CoachingReport,
   DailyWellness,
   ImpliedProfileMetrics,
@@ -6,6 +7,7 @@ import type {
   MapRideSummary,
   MmpPoint,
   MonodCpModel,
+  NextWorkoutRecommendation,
   PeriodComparison,
   PeriodSummary,
   PersonalRecord,
@@ -69,6 +71,7 @@ export interface OverviewResponse {
   cpModel: MonodCpModel;
   recovery: RecoveryEstimate | null;
   coaching: CoachingReport;
+  nextWorkout: NextWorkoutRecommendation;
   wellness: {
     entries: DailyWellness[];
     baseline: WellnessBaseline;
@@ -83,6 +86,7 @@ export interface ProfileResponse {
   eftpSuggestions: EftpSuggestion[];
   impliedProfile: ImpliedProfileMetrics;
   allTimeMmp: MmpPoint[];
+  wellnessBaseline?: WellnessBaseline;
 }
 
 export interface SaveProfilePayload {
@@ -94,6 +98,12 @@ export interface SaveProfilePayload {
   lthr: number;
   birthYear?: number | null;
   sex?: RiderSex | null;
+  lt1PowerWatts?: number | null;
+  lt1HrBpm?: number | null;
+  ftpSource?: AnchorSource;
+  lthrSource?: AnchorSource;
+  gradualIntensityGuard?: boolean;
+  medicalContextNote?: string | null;
   powerZones?: ZoneDefinition[];
   hrZones?: ZoneDefinition[];
   notes?: string | null;
@@ -214,7 +224,7 @@ export const api = {
     }>(`/api/workouts${query ? `?${query}` : ''}`);
   },
 
-  getWorkout: (id: number) =>
+  getWorkout: (id: number, units: 'metric' | 'imperial' = 'imperial') =>
     fetchJson<{
       workout: WorkoutSummary;
       laps: WorkoutLap[];
@@ -224,7 +234,7 @@ export const api = {
       cpModel: MonodCpModel;
       cpMetrics: RideCpMetrics | null;
       rideReport: RideReport;
-    }>(`/api/workouts/${id}`),
+    }>(`/api/workouts/${id}?units=${units}`),
 
   getWorkoutStreams: (id: number, maxPoints = 1800) =>
     fetchJson<{
