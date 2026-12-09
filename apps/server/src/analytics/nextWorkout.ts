@@ -10,9 +10,27 @@ import {
   type NextWorkoutRecommendation,
   type PmcPoint,
   type ProfileSnapshot,
+  type WeeklyPlanDay,
+  type WeeklyPlanSummary,
   type WellnessBaseline,
   type WorkoutSummary,
 } from '@velolab/shared';
+
+function isoMondayOf(isoDate: string): string {
+  const d = new Date(`${isoDate.slice(0, 10)}T00:00:00Z`);
+  const day = d.getUTCDay(); // 0=Sun..6=Sat
+  const diff = day === 0 ? -6 : 1 - day;
+  d.setUTCDate(d.getUTCDate() + diff);
+  return d.toISOString().slice(0, 10);
+}
+
+function addDaysIso(isoDate: string, delta: number): string {
+  const d = new Date(`${isoDate.slice(0, 10)}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + delta);
+  return d.toISOString().slice(0, 10);
+}
+
+const WEEKDAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
 
 function daysBetween(earlierIsoDate: string, laterIsoDate: string): number {
   const a = new Date(`${earlierIsoDate.slice(0, 10)}T00:00:00Z`).getTime();
@@ -624,6 +642,169 @@ export function computeNextWorkoutRecommendation(params: {
     };
   }
 
+  // ── 3) 7-Day Masters Weekly Template, 10-Day Intensity Cadence & Deload ──
+  const weekStart = isoMondayOf(asOfDate);
+  const weekEnd = addDaysIso(weekStart, 6);
+
+  // Count consecutive prior build weeks (weekly TSS >= 180) to trigger a ~50% deload every 4th week
+  const tssByWeek = new Map<string, number>();
+  for (const w of nonCropped) {
+    const wk = isoMondayOf(w.startedAt.slice(0, 10));
+    tssByWeek.set(wk, (tssByWeek.get(wk) ?? 0) + (w.tss ?? 0));
+  }
+  let consecutiveBuildWeeks = 0;
+  for (let back = 1; back <= 6; back++) {
+    const priorWk = addDaysIso(weekStart, -7 * back);
+    if ((tssByWeek.get(priorWk) ?? 0) >= 180) {
+      consecutiveBuildWeeks++;
+    } else {
+      break;
+    }
+  }
+  const isDeloadWeek = consecutiveBuildWeeks >= 3;
+
+  // 10-day maximal/high-intensity cadence
+  const cadenceDays = isMasters60 ? 10 : 7;
+  const daysSinceLastIntensity = daysSinceLastHardRide;
+  const nextIntensityWindowDays =
+    isDeloadWeek
+      ? 7
+      : daysSinceLastIntensity == null
+        ? 0
+        : Math.max(0, cadenceDays - daysSinceLastIntensity);
+
+  // Group workouts by ISO date for this week
+  const workoutsByDate = new Map<string, WorkoutSummary[]>();
+  for (const w of nonCropped) {
+    const d = w.startedAt.slice(0, 10);
+    if (d >= weekStart && d <= weekEnd) {
+      const list = workoutsByDate.get(d) ?? [];
+      list.push(w);
+      workoutsByDate.set(d, list);
+    }
+  }
+
+  const z2Short = `≤ ${z2PowerCeiling} W · ≤ ${z2HrCap} bpm`;
+  const templateRoles: Array<{
+    role: WeeklyPlanDay['role'];
+    title: string;
+    subtitle: string;
+  }> = isDeloadWeek
+    ? [
+        { role: 'z2', title: 'Easy Z2 Spin', subtitle: `40m · ${z2Short}` },
+        { role: 'rest', title: 'Full Rest', subtitle: 'Mobility / walk' },
+        { role: 'z2', title: 'Z2 + Upper', subtitle: `45m · ${z2Short}` },
+        { role: 'rest', title: 'Full Rest', subtitle: 'Absorb build' },
+        { role: 'legs', title: 'Light Legs', subtitle: '2×8 · RPE 6' },
+        { role: 'z2', title: 'Easy Z2', subtitle: `45m · ${z2Short}` },
+        { role: 'rest', title: 'Full Rest', subtitle: 'Fresh for next wk' },
+      ]
+    : [
+        {
+          role: 'quality',
+          title: nextIntensityWindowDays === 0 ? 'Quality Ride' : 'Sweet Spot',
+          subtitle:
+            nextIntensityWindowDays === 0
+              ? `50m · ${pZ3.minVal}–${pZ3.maxVal} W`
+              : `55m · ${pZ3.minVal}–${pZ3.maxVal} W`,
+        },
+        { role: 'rest', title: 'Full Rest', subtitle: 'Absorb hard ride' },
+        { role: 'z2', title: 'Z2 + Upper', subtitle: `60m · ${z2Short}` },
+        { role: 'legs', title: 'Fresh Legs', subtitle: '6–10 reps · RPE 7' },
+        { role: 'rest', title: 'Full Rest', subtitle: 'Absorb leg day' },
+        { role: 'z2', title: 'Long Z2', subtitle: `65m · ${z2Short}` },
+        { role: 'easy_hike', title: 'Easy / Hike', subtitle: `< ${pZ1.maxVal} W or rest` },
+      ];
+
+  const planDays: WeeklyPlanDay[] = WEEKDAY_SHORT.map((dayLabel, idx) => {
+    const date = addDaysIso(weekStart, idx);
+    const dayWorkouts = workoutsByDate.get(date) ?? [];
+    const tmpl = templateRoles[idx];
+
+    let loggedSummary: string | null = null;
+    if (dayWorkouts.length > 0) {
+      const parts = dayWorkouts.map((w) => {
+        if (w.workoutType === 'strength') {
+          const groups = new Set(w.strengthExercises.map((e) => e.muscleGroup));
+          const tag = groups.has('legs') || groups.has('full_body')
+            ? 'Legs'
+            : groups.has('upper')
+              ? 'Upper'
+              : 'Gym';
+          return tag;
+        }
+        if (w.workoutType === 'hike') return 'Hike';
+        const tssPart = w.tss != null ? ` ${Math.round(w.tss)} TSS` : '';
+        return `${w.workoutType === 'sweet_spot' ? 'Sweet Spot' : w.workoutType === 'endurance' ? 'Z2' : w.workoutType}${tssPart}`;
+      });
+      loggedSummary = parts.join(' + ');
+    }
+
+    const status: WeeklyPlanDay['status'] =
+      date === asOfDate
+        ? dayWorkouts.length > 0
+          ? 'completed'
+          : 'today'
+        : date < asOfDate
+          ? 'completed'
+          : 'upcoming';
+
+    // On "today", align the tile directly with the live prescription
+    if (status === 'today') {
+      const todayRole: WeeklyPlanDay['role'] =
+        cycling.intensityTag === 'rest'
+          ? 'rest'
+          : cycling.intensityTag === 'intensity' || cycling.intensityTag === 'tempo'
+            ? 'quality'
+            : cycling.intensityTag === 'recovery'
+              ? 'easy_hike'
+              : 'z2';
+      return {
+        dayLabel,
+        date,
+        status,
+        role: todayRole,
+        title:
+          cycling.intensityTag === 'rest'
+            ? 'Rest Day'
+            : cycling.intensityTag === 'recovery'
+              ? 'Easy Spin'
+              : cycling.intensityTag === 'endurance'
+                ? 'Zone 2 Base'
+                : cycling.intensityTag === 'tempo'
+                  ? 'Tempo / SS'
+                  : 'VO2 Touch',
+        subtitle:
+          cycling.intensityTag === 'rest'
+            ? 'Recovery priority'
+            : cycling.intensityTag === 'endurance'
+              ? z2Short
+              : cycling.durationLabel,
+        loggedSummary,
+      };
+    }
+
+    return {
+      dayLabel,
+      date,
+      status,
+      role: tmpl.role,
+      title: loggedSummary ? tmpl.title : date < asOfDate ? 'Rest Day' : tmpl.title,
+      subtitle: loggedSummary ?? (date < asOfDate ? 'Off bike' : tmpl.subtitle),
+      loggedSummary,
+    };
+  });
+
+  const weeklyPlan: WeeklyPlanSummary = {
+    weekStart,
+    weekEnd,
+    isDeloadWeek,
+    consecutiveBuildWeeks,
+    daysSinceLastIntensity,
+    nextIntensityWindowDays,
+    days: planDays,
+  };
+
   return {
     asOfDate,
     readinessLabel,
@@ -631,6 +812,7 @@ export function computeNextWorkoutRecommendation(params: {
     pmcCalibrating,
     weeksToCalibratePmc,
     lookbackDays,
+    weeklyPlan,
     cycling,
     strength,
   };

@@ -1,7 +1,29 @@
 import React from 'react';
-import { Bike, Compass, Dumbbell, Heart, ShieldAlert, Timer, Zap } from 'lucide-react';
-import type { NextSessionPrescription, NextWorkoutRecommendation } from '@velolab/shared';
+import {
+  Bike,
+  CalendarDays,
+  Check,
+  Compass,
+  Dumbbell,
+  Heart,
+  ShieldAlert,
+  Timer,
+  Zap,
+} from 'lucide-react';
+import type {
+  NextSessionPrescription,
+  NextWorkoutRecommendation,
+  WeeklyPlanDay,
+} from '@velolab/shared';
 import { ChartInfoButton } from './ChartInfoButton';
+
+const ROLE_DOT_COLOR: Record<WeeklyPlanDay['role'], string> = {
+  quality: '#f59e0b',
+  z2: '#3b82f6',
+  legs: '#ec4899',
+  rest: '#94a3b8',
+  easy_hike: '#14b8a6',
+};
 
 interface NextWorkoutPanelProps {
   recommendation: NextWorkoutRecommendation | null | undefined;
@@ -180,10 +202,23 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({ recommendati
                 · Guided by HRV &amp; Spacing
               </span>
             )}
+            {recommendation.weeklyPlan?.isDeloadWeek ? (
+              <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                Deload Week (~50% TSS)
+              </span>
+            ) : (
+              recommendation.weeklyPlan && (
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  {recommendation.weeklyPlan.nextIntensityWindowDays === 0
+                    ? '10d Intensity Window: Ready'
+                    : `Next Intensity Window: in ${recommendation.weeklyPlan.nextIntensityWindowDays}d`}
+                </span>
+              )
+            )}
             <ChartInfoButton
-              title="Recommended Next Session"
-              whatItShows="Prescribes your next cycling ride and strength/cross-training focus using a deterministic rule engine over your last 7 days of training."
-              howToRead="Combines hard-ride spacing (48h+ for Masters), PMC Form (with a cold-start warm-up guard), overnight Sleep/HRV/RHR trends, and logged gym muscle groups so cycling and strength complement each other."
+              title="Recommended Next Session & Weekly Rhythm"
+              whatItShows="Prescribes your next cycling ride and strength/cross-training focus alongside a 7-day Masters rhythm (1 Quality Ride, 2–3 Z2 rides, 1 Fresh Leg day ≥48h from hard rides, 1 Upper/Core day, and 2 Full Rest days)."
+              howToRead="Completed days show what you actually logged this week; TODAY highlights your live prescription; upcoming days map out the balanced rest of the week with a 10-day intensity cadence and automatic 4th-week deload."
               target="Use the Feel Check during your 10–15 minute warm-up: if legs and HR feel sluggish, drop down one intensity tier to easy Zone 2."
             />
           </div>
@@ -192,6 +227,91 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({ recommendati
           </p>
         </div>
       </div>
+
+      {/* 7-Day Masters Weekly Rhythm Strip */}
+      {recommendation.weeklyPlan && recommendation.weeklyPlan.days.length > 0 && (
+        <div className="mb-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              <CalendarDays className="h-3.5 w-3.5 text-cyan-500" />
+              This Week&apos;s Rhythm ({recommendation.weeklyPlan.weekStart.slice(5)} →{' '}
+              {recommendation.weeklyPlan.weekEnd.slice(5)})
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-amber-500" />
+                Quality
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-blue-500" />
+                Zone 2
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-pink-500" />
+                Legs
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-slate-400" />
+                Rest
+              </span>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+            {recommendation.weeklyPlan.days.map((day) => {
+              const isToday = day.status === 'today';
+              const isDone = day.status === 'completed';
+              const hasLogged = Boolean(day.loggedSummary);
+              return (
+                <div
+                  key={day.date}
+                  className={`flex flex-col justify-between rounded-xl border px-2.5 py-2 transition ${
+                    isToday
+                      ? 'border-cyan-500/60 bg-white ring-2 ring-cyan-500/20 shadow-xs dark:border-cyan-400/50 dark:bg-slate-900'
+                      : isDone && hasLogged
+                        ? 'border-emerald-500/25 bg-emerald-500/[0.06] dark:border-emerald-500/20 dark:bg-emerald-500/[0.08]'
+                        : 'border-slate-200/70 bg-white/75 dark:border-slate-800/80 dark:bg-slate-900/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span
+                      className={`text-[10px] font-extrabold uppercase tracking-wider ${
+                        isToday
+                          ? 'text-cyan-600 dark:text-cyan-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {day.dayLabel}
+                    </span>
+                    {isToday ? (
+                      <span className="rounded-full bg-cyan-500/15 px-1.5 py-0.2 text-[9px] font-extrabold uppercase text-cyan-700 dark:text-cyan-300">
+                        Today
+                      </span>
+                    ) : isDone && hasLogged ? (
+                      <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400">
+                        <Check className="h-2.5 w-2.5" />
+                      </span>
+                    ) : (
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: ROLE_DOT_COLOR[day.role] }}
+                      />
+                    )}
+                  </div>
+                  <div className="mt-1.5 text-xs font-bold leading-tight text-slate-900 dark:text-white">
+                    {day.title}
+                  </div>
+                  <div
+                    className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400"
+                    title={day.subtitle}
+                  >
+                    {day.subtitle}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <PrescriptionCard session={recommendation.cycling} />

@@ -7,6 +7,7 @@ import {
   getAgeBracket,
   type CoachingInsight,
   type CoachingReport,
+  type CoachingWeeklySummary,
   type DailyWellness,
   type PeriodSummary,
   type PmcPoint,
@@ -525,7 +526,7 @@ export function computeCoachingReport(params: {
     });
   }
 
-  // 5b) Cross-Training Awareness (Strength & Hiking)
+  // 5b) Cross-Training Awareness (Strength classification, leg-gap >10d, rep-range nudge)
   const strengthSessions = rides.filter((w) => w.workoutType === 'strength');
   const hikeSessions = rides.filter((w) => w.workoutType === 'hike');
   if (strengthSessions.length > 0 || hikeSessions.length > 0) {
@@ -541,9 +542,69 @@ export function computeCoachingReport(params: {
       summary: `You paired your cycling with ${strengthSessions.length} strength session${strengthSessions.length === 1 ? '' : 's'} and ${hikeSessions.length} hike${hikeSessions.length === 1 ? '' : 's'} in this window — ideal for preserving muscle mass, bone density, and joint health.`,
       action:
         legSessions.length > 0
-          ? 'Keep sandwiching leg-strength days with gentle hikes or Zone 2 rides so your quads recover cleanly before hard efforts.'
+          ? 'Keep leg-strength days separated by ≥48h from hard rides so you lift fresh and ride fresh.'
           : 'Log your exercises in the Cross-Training tab to track strength progression alongside cycling.',
     });
+
+    // Check >10-day gap since last logged leg session (when exercises have been tagged)
+    const allStrength = allWorkouts
+      .filter((w) => !w.isCroppedSubset && w.workoutType === 'strength')
+      .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+    const latestActivityDate = rides[rides.length - 1]?.startedAt.slice(0, 10) ?? period.endDate;
+    const latestLegSession = [...allStrength]
+      .reverse()
+      .find((w) =>
+        w.strengthExercises.some((ex) => ex.muscleGroup === 'legs' || ex.muscleGroup === 'full_body')
+      );
+    const anyTaggedExercises = allStrength.some((w) => w.strengthExercises.length > 0);
+    if (anyTaggedExercises) {
+      const daysSinceLegs = latestLegSession
+        ? Math.round(
+            (new Date(`${latestActivityDate}T00:00:00Z`).getTime() -
+              new Date(`${latestLegSession.startedAt.slice(0, 10)}T00:00:00Z`).getTime()) /
+              86400000
+          )
+        : 99;
+      if (daysSinceLegs > 10) {
+        insights.push({
+          id: 'strength_leg_gap',
+          category: 'do_more',
+          tone: 'focus',
+          title: 'Schedule a Fresh Lower-Body Strength Session',
+          metricBadge: latestLegSession ? `${daysSinceLegs}d since legs` : 'No legs logged',
+          summary: latestLegSession
+            ? `It has been ${daysSinceLegs} days since your last logged lower-body session. Regular weekly leg work protects cycling economy, climbing torque, and bone density.`
+            : 'No lower-body exercises logged yet across your strength sessions.',
+          action:
+            'Add 1 fresh leg session (squat/press, hip hinge, split squats, calves) separated by ≥48h from hard rides.',
+        });
+      }
+
+      // Check if recent logged strength sets are predominantly light/high-rep (12–20+ reps)
+      const recentReps: number[] = [];
+      for (const s of strengthSessions.slice(-4)) {
+        for (const ex of s.strengthExercises) {
+          if (ex.setDetails && ex.setDetails.length > 0) {
+            for (const st of ex.setDetails) recentReps.push(st.reps);
+          } else if (ex.reps > 0) {
+            recentReps.push(ex.reps);
+          }
+        }
+      }
+      const avgReps = avg(recentReps);
+      if (recentReps.length >= 6 && avgReps != null && avgReps >= 12) {
+        insights.push({
+          id: 'strength_rep_range_nudge',
+          category: 'do_more',
+          tone: 'focus',
+          title: 'Nudge Main Lifts Toward 6–10 Controlled Reps',
+          metricBadge: `Avg ${avgReps.toFixed(0)} reps/set`,
+          summary: `Your recent logged sets averaged ${avgReps.toFixed(1)} reps (endurance/hypertrophy range). Slightly heavier, shorter sets (6–10 controlled reps) deliver stronger gains in cycling economy and bone density.`,
+          action:
+            'Gradually add a little weight on compound lifts to sit around 6–10 reps with 2 reps in reserve (RPE 7–8) and steady breathing (no breath-holding).',
+        });
+      }
+    }
   }
 
   // 6) Consistency / Early History encouragement
@@ -558,6 +619,47 @@ export function computeCoachingReport(params: {
       action: 'Drop in your `.fit` files after each ride and tag your RPE (1–10) in the Workout Journal.',
     });
   }
+
+  // Build concise 7-day Weekly Executive Summary
+  const latestRefDate =
+    rides[rides.length - 1]?.startedAt.slice(0, 10) ?? period.endDate;
+  const refTs = new Date(`${latestRefDate}T00:00:00Z`).getTime();
+  const last7All = allWorkouts.filter((w) => {
+    if (w.isCroppedSubset) return false;
+    const diff = (refTs - new Date(`${w.startedAt.slice(0, 10)}T00:00:00Z`).getTime()) / 86400000;
+    return diff >= 0 && diff <= 7;
+  });
+  const last7Rides = last7All.filter((w) => w.workoutType !== 'strength' && w.workoutType !== 'hike');
+  const last7Strength = last7All.filter((w) => w.workoutType === 'strength');
+  const tss7d = Math.round(last7All.reduce((s, w) => s + (w.tss ?? 0), 0));
+  const z2Hours7d =
+    Math.round(
+      (last7Rides.reduce(
+        (s, w) => s + (w.powerZones.find((z) => z.zone === 2)?.seconds ?? 0),
+        0
+      ) /
+        3600) *
+        10
+    ) / 10;
+
+  const firstCaution = insights.find((i) => i.tone === 'caution');
+  const firstFocus = insights.find((i) => i.category === 'do_more');
+  const priority = firstCaution
+    ? `${firstCaution.title}: ${firstCaution.action}`
+    : firstFocus
+      ? `${firstFocus.title}: ${firstFocus.action}`
+      : 'Stay steady with 2–3 conversational Zone 2 rides, 2 spaced strength sessions, and 2 full rest days.';
+
+  const weeklySummary: CoachingWeeklySummary = {
+    windowLabel: `Last 7 days (through ${latestRefDate})`,
+    tss7d,
+    z2Hours7d,
+    rideCount7d: last7Rides.length,
+    strengthCount7d: last7Strength.length,
+    sleepAvg7d,
+    hrvStatus,
+    priority,
+  };
 
   // Build concise headline
   const positives = insights.filter((i) => i.category === 'how_youre_doing').length;
@@ -576,6 +678,7 @@ export function computeCoachingReport(params: {
     subheadline,
     ageBracketLabel: bracket.label,
     ridesAnalyzed: rides.length,
+    weeklySummary,
     insights,
   };
 }

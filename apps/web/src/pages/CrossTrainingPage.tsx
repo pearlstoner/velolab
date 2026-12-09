@@ -137,6 +137,78 @@ export const CrossTrainingPage: React.FC = () => {
     [strengthSessions]
   );
 
+  // Per-lift top-set progression across all logged strength sessions
+  const liftProgression = useMemo(() => {
+    const byLift = new Map<
+      string,
+      {
+        name: string;
+        muscleGroup: StrengthExercise['muscleGroup'];
+        sessions: Array<{ date: string; weightKg: number | null; reps: number; e1rmKg: number | null }>;
+      }
+    >();
+
+    const chrono = [...strengthSessions].sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+    for (const s of chrono) {
+      const date = s.startedAt.slice(0, 10);
+      for (const ex of s.strengthExercises) {
+        const cleanName = ex.name.trim();
+        if (!cleanName) continue;
+        const key = cleanName.toLowerCase();
+        const sets =
+          ex.setDetails && ex.setDetails.length > 0
+            ? ex.setDetails
+            : [{ reps: ex.reps, weightKg: ex.weightKg }];
+
+        // Top set: highest weight (then highest reps)
+        let top = sets[0];
+        for (const st of sets) {
+          const stW = st.weightKg ?? 0;
+          const topW = top.weightKg ?? 0;
+          if (stW > topW || (stW === topW && st.reps > top.reps)) {
+            top = st;
+          }
+        }
+        const e1rmKg =
+          top.weightKg != null && top.weightKg > 0
+            ? top.weightKg * (1 + top.reps / 30)
+            : null;
+
+        const entry = byLift.get(key) ?? {
+          name: cleanName,
+          muscleGroup: ex.muscleGroup,
+          sessions: [],
+        };
+        entry.sessions.push({ date, weightKg: top.weightKg, reps: top.reps, e1rmKg });
+        byLift.set(key, entry);
+      }
+    }
+
+    return Array.from(byLift.values())
+      .map((item) => {
+        const first = item.sessions[0];
+        const latest = item.sessions[item.sessions.length - 1];
+        let best = item.sessions[0];
+        for (const st of item.sessions) {
+          if ((st.e1rmKg ?? 0) > (best.e1rmKg ?? 0) || (best.e1rmKg == null && st.reps > best.reps)) {
+            best = st;
+          }
+        }
+        const weightDeltaKg =
+          item.sessions.length >= 2 && latest.weightKg != null && first.weightKg != null
+            ? latest.weightKg - first.weightKg
+            : null;
+        return {
+          ...item,
+          latest,
+          best,
+          sessionCount: item.sessions.length,
+          weightDeltaKg,
+        };
+      })
+      .sort((a, b) => b.sessionCount - a.sessionCount || a.name.localeCompare(b.name));
+  }, [strengthSessions]);
+
   const handleCopyLastGym = () => {
     if (!lastGymWithExercises) return;
     setExercises(lastGymWithExercises.strengthExercises.map((ex) => ({ ...ex })));
@@ -480,6 +552,100 @@ export const CrossTrainingPage: React.FC = () => {
             </button>
           </div>
         </form>
+      )}
+
+      {/* Per-Lift Top-Set Progression */}
+      {liftProgression.length > 0 && (
+        <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Strength Lift Progression (Top Sets)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Tracks your heaviest working set per exercise · Target 6–10 controlled reps (RPE 7–8, steady breathing) for cycling economy
+              </p>
+            </div>
+            <span className="rounded-full bg-pink-500/12 px-2.5 py-0.5 text-[11px] font-bold text-pink-600 dark:text-pink-300">
+              {liftProgression.length} tracked lift{liftProgression.length === 1 ? '' : 's'}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {liftProgression.slice(0, 9).map((lift) => {
+              const u = weightUnit(units);
+              const fmtSet = (wKg: number | null, reps: number) =>
+                wKg != null && wKg > 0
+                  ? `${Math.round(convertWeight(wKg, units) * 10) / 10} ${u} × ${reps}`
+                  : `BW × ${reps}`;
+              const deltaDisplay =
+                lift.weightDeltaKg != null && Math.abs(lift.weightDeltaKg) >= 0.2
+                  ? `${lift.weightDeltaKg > 0 ? '+' : ''}${
+                      Math.round(convertWeight(lift.weightDeltaKg, units) * 10) / 10
+                    } ${u}`
+                  : null;
+              const isStrengthRange = lift.latest.reps >= 5 && lift.latest.reps <= 10;
+
+              return (
+                <div
+                  key={lift.name}
+                  className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                        {lift.name}
+                      </h3>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        <span className="capitalize">{lift.muscleGroup.replace('_', ' ')}</span>
+                        <span>·</span>
+                        <span>
+                          {lift.sessionCount} session{lift.sessionCount === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        isStrengthRange
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {isStrengthRange ? 'Strength 6–10' : `${lift.latest.reps} reps`}
+                    </span>
+                  </div>
+
+                  <div className="mt-2.5 flex items-baseline justify-between gap-2 tabular-nums">
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase text-slate-400">
+                        Latest Top Set
+                      </div>
+                      <div className="text-sm font-extrabold text-slate-900 dark:text-white">
+                        {fmtSet(lift.latest.weightKg, lift.latest.reps)}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[10px] font-semibold uppercase text-slate-400">Best</div>
+                      <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                        {fmtSet(lift.best.weightKg, lift.best.reps)}
+                      </div>
+                    </div>
+                  </div>
+                  {deltaDisplay && (
+                    <div
+                      className={`mt-1.5 text-[11px] font-bold tabular-nums ${
+                        lift.weightDeltaKg! > 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {deltaDisplay} vs first logged session
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {/* Session Feed */}

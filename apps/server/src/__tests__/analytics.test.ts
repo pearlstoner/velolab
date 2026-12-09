@@ -814,5 +814,25 @@ describe('Power & Physiological Analytics', () => {
     expect(strainedRec.readinessTone).toBe('caution');
     expect(strainedRec.cycling.intensityTag).toBe('rest');
     expect(strainedRec.strength.intensityTag).toBe('mobility');
+    expect(strainedRec.weeklyPlan).toBeDefined();
+    expect(strainedRec.weeklyPlan!.days).toHaveLength(7);
+
+    // 4) 3 consecutive build weeks (>=180 TSS each) should trigger a Deload Week
+    const deloadRec = computeNextWorkoutRecommendation({
+      allWorkouts: [
+        mkSession(30, '2026-03-10', { tss: 200 }),
+        mkSession(31, '2026-03-17', { tss: 210 }),
+        mkSession(32, '2026-03-24', { tss: 220 }),
+      ],
+      pmc: [
+        { date: '2026-03-31', tss: 0, ctl: 26, atl: 25, tsb: 1, formZone: 'gray', acwr: 0.96, ctlRampRate: 3 },
+      ],
+      profile: profile68,
+      wellnessEntries: goodWellness,
+      wellnessBaseline: goodBaseline,
+      referenceDate: '2026-03-31',
+    });
+    expect(deloadRec.weeklyPlan?.isDeloadWeek).toBe(true);
+    expect(deloadRec.weeklyPlan?.consecutiveBuildWeeks).toBeGreaterThanOrEqual(3);
   });
 });

@@ -177,12 +177,46 @@ export interface CoachingInsight {
   action: string;
 }
 
+export interface CoachingWeeklySummary {
+  windowLabel: string;
+  tss7d: number;
+  z2Hours7d: number;
+  rideCount7d: number;
+  strengthCount7d: number;
+  sleepAvg7d: number | null;
+  hrvStatus: 'above' | 'normal' | 'below' | 'unknown';
+  priority: string;
+}
+
 export interface CoachingReport {
   headline: string;
   subheadline: string;
   ageBracketLabel: string;
   ridesAnalyzed: number;
+  weeklySummary?: CoachingWeeklySummary;
   insights: CoachingInsight[];
+}
+
+export interface WeeklyPlanDay {
+  /** Mon..Sun short label */
+  dayLabel: string;
+  /** ISO date YYYY-MM-DD */
+  date: string;
+  status: 'completed' | 'today' | 'upcoming';
+  role: 'quality' | 'z2' | 'legs' | 'rest' | 'easy_hike';
+  title: string;
+  subtitle: string;
+  loggedSummary?: string | null;
+}
+
+export interface WeeklyPlanSummary {
+  weekStart: string;
+  weekEnd: string;
+  isDeloadWeek: boolean;
+  consecutiveBuildWeeks: number;
+  daysSinceLastIntensity: number | null;
+  nextIntensityWindowDays: number;
+  days: WeeklyPlanDay[];
 }
 
 export interface NextSessionPrescription {
@@ -212,6 +246,7 @@ export interface NextWorkoutRecommendation {
   /** Estimated weeks of ride history remaining until CTL stabilizes */
   weeksToCalibratePmc?: number;
   lookbackDays: number;
+  weeklyPlan?: WeeklyPlanSummary;
   cycling: NextSessionPrescription;
   strength: NextSessionPrescription;
 }
@@ -444,12 +479,26 @@ export interface RideReportItem {
   badge?: string;
 }
 
+export interface RideExecutionItem {
+  label: string;
+  status: 'pass' | 'warn' | 'info';
+  detail: string;
+}
+
+export interface RideExecutionGrade {
+  intendedSession: string;
+  overallLabel: 'On Target' | 'Mostly On Target' | 'Slightly Hot';
+  overallTone: 'positive' | 'focus' | 'caution';
+  checks: RideExecutionItem[];
+}
+
 export interface RideReport {
   headline: string;
   journeyContext: string;
   rideNumber: number;
   totalRidesInLog: number;
   readinessSummary: string | null;
+  executionGrade?: RideExecutionGrade | null;
   chips: RideReportMetricChip[];
   strengths: RideReportItem[];
   improvements: RideReportItem[];

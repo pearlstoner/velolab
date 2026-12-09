@@ -91,6 +91,45 @@ export const CoachingInsightsPanel: React.FC<CoachingInsightsPanelProps> = ({ re
         </div>
       </div>
 
+      {report.weeklySummary && (
+        <div className="mb-4 rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Weekly Check-In · {report.weeklySummary.windowLabel}
+            </span>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold tabular-nums">
+              <span className="rounded-lg bg-white px-2 py-0.5 text-slate-800 shadow-2xs dark:bg-slate-900 dark:text-slate-200">
+                {report.weeklySummary.tss7d} TSS ({report.weeklySummary.rideCount7d} rides)
+              </span>
+              <span className="rounded-lg bg-blue-500/12 px-2 py-0.5 text-blue-700 dark:text-blue-300">
+                {report.weeklySummary.z2Hours7d.toFixed(1)}h Z2 (power)
+              </span>
+              <span className="rounded-lg bg-pink-500/12 px-2 py-0.5 text-pink-700 dark:text-pink-300">
+                {report.weeklySummary.strengthCount7d} gym
+              </span>
+              {report.weeklySummary.sleepAvg7d != null && (
+                <span className="rounded-lg bg-indigo-500/12 px-2 py-0.5 text-indigo-700 dark:text-indigo-300">
+                  {report.weeklySummary.sleepAvg7d.toFixed(1)}h sleep · HRV{' '}
+                  {report.weeklySummary.hrvStatus === 'above'
+                    ? 'above'
+                    : report.weeklySummary.hrvStatus === 'normal'
+                      ? 'in baseline'
+                      : report.weeklySummary.hrvStatus === 'below'
+                        ? 'below'
+                        : '—'}
+                </span>
+              )}
+            </div>
+          </div>
+          <p className="mt-2 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+            <strong className="font-bold text-orange-600 dark:text-orange-400">
+              One Priority:
+            </strong>{' '}
+            {report.weeklySummary.priority}
+          </p>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <ColumnCard
           title="How You're Doing"

@@ -1,5 +1,6 @@
 import {
   DEFAULT_HR_ZONES,
+  DEFAULT_POWER_ZONES,
   ageFromBirthYear,
   computeZoneRanges,
   estimateVo2Max,
@@ -11,6 +12,8 @@ import {
   type PmcPoint,
   type ProfileSnapshot,
   type RideCpMetrics,
+  type RideExecutionGrade,
+  type RideExecutionItem,
   type RideReport,
   type RideReportItem,
   type RideReportMetricChip,
@@ -631,16 +634,114 @@ export function computeRideReport(params: {
   }
   const journeyContext = `${journeyParts.join(' · ')}.`;
 
-  // Concrete Next-Ride Suggestion
+  // Execution vs. Target Grading (anchored to profile LT1 / power & HR zones)
+  const pZones = computeZoneRanges(
+    workout.ftpUsed,
+    profile.powerZones && profile.powerZones.length >= 3 ? profile.powerZones : DEFAULT_POWER_ZONES
+  );
+  const hZones = computeZoneRanges(
+    workout.lthrUsed,
+    profile.hrZones && profile.hrZones.length >= 4 ? profile.hrZones : DEFAULT_HR_ZONES
+  );
+  const lt1PowerCap = profile.lt1PowerWatts ?? pZones[1].maxVal ?? Math.round(workout.ftpUsed * 0.75);
+  const lt1HrCap = profile.lt1HrBpm ?? hZones[1].maxVal ?? Math.round(workout.lthrUsed * 0.89);
+  const z1HrCap = hZones[0].maxVal ?? Math.round(workout.lthrUsed * 0.81);
+
+  const execChecks: RideExecutionItem[] = [];
+  const isEnduranceIntent =
+    workout.workoutType === 'endurance' || workout.workoutType === 'recovery';
+
+  if (isEnduranceIntent) {
+    if (workout.avgHr != null) {
+      const hrOk = workout.avgHr <= lt1HrCap;
+      execChecks.push({
+        label: `HR Cap (≤ ${lt1HrCap} bpm)`,
+        status: hrOk ? 'pass' : 'warn',
+        detail: hrOk
+          ? `Avg HR ${Math.round(workout.avgHr)} bpm stayed under your aerobic cap.`
+          : `Avg HR ${Math.round(workout.avgHr)} bpm crept above your ${lt1HrCap} bpm cap.`,
+      });
+    }
+    if (workout.normalizedPower != null) {
+      const pOk = workout.normalizedPower <= lt1PowerCap + 3;
+      execChecks.push({
+        label: `Power Ceiling (≤ ${lt1PowerCap} W)`,
+        status: pOk ? 'pass' : 'warn',
+        detail: pOk
+          ? `NP ${Math.round(workout.normalizedPower)} W held cleanly inside aerobic base.`
+          : `NP ${Math.round(workout.normalizedPower)} W drifted above your ${lt1PowerCap} W ceiling into tempo.`,
+      });
+    }
+    if (workout.avgCadence != null && workout.avgCadence > 0) {
+      const cadOk = workout.avgCadence >= 78;
+      execChecks.push({
+        label: 'Cadence (80–90 rpm)',
+        status: cadOk ? 'pass' : 'warn',
+        detail: cadOk
+          ? `Smooth ${Math.round(workout.avgCadence)} rpm kept muscular torque low.`
+          : `Avg ${Math.round(workout.avgCadence)} rpm — try 1–2 gears easier next time.`,
+      });
+    }
+  } else {
+    if (workout.variabilityIndex != null) {
+      const viOk = workout.variabilityIndex <= 1.1;
+      execChecks.push({
+        label: 'Pacing Smoothness',
+        status: viOk ? 'pass' : 'warn',
+        detail: viOk
+          ? `VI ${workout.variabilityIndex.toFixed(2)} — steady, controlled power output.`
+          : `VI ${workout.variabilityIndex.toFixed(2)} — power was surgy; smooth out rollers.`,
+      });
+    }
+    if (workout.aerobicDecouplingPct != null) {
+      const driftOk = workout.aerobicDecouplingPct <= 5.5;
+      execChecks.push({
+        label: 'Cardiac Drift (≤ 5%)',
+        status: driftOk ? 'pass' : 'warn',
+        detail: driftOk
+          ? `${workout.aerobicDecouplingPct.toFixed(1)}% drift — strong aerobic durability.`
+          : `${workout.aerobicDecouplingPct.toFixed(1)}% drift — boost fan cooling & hydration.`,
+      });
+    }
+    if (workout.avgHr != null) {
+      const tempCap = hZones[3].maxVal ?? workout.lthrUsed;
+      const hrControlled = workout.avgHr <= tempCap;
+      execChecks.push({
+        label: `HR Control (≤ ${tempCap} bpm)`,
+        status: hrControlled ? 'pass' : 'warn',
+        detail: hrControlled
+          ? `Avg HR ${Math.round(workout.avgHr)} bpm stayed controlled below threshold.`
+          : `Avg HR ${Math.round(workout.avgHr)} bpm spent sustained time above threshold.`,
+      });
+    }
+  }
+
+  const warnCount = execChecks.filter((c) => c.status === 'warn').length;
+  const executionGrade: RideExecutionGrade | null =
+    execChecks.length > 0
+      ? {
+          intendedSession: isEnduranceIntent ? 'Aerobic Zone 2 / Base' : rideFlavor,
+          overallLabel:
+            warnCount === 0
+              ? 'On Target'
+              : warnCount === 1
+                ? 'Mostly On Target'
+                : 'Slightly Hot',
+          overallTone: warnCount === 0 ? 'positive' : warnCount === 1 ? 'focus' : 'caution',
+          checks: execChecks,
+        }
+      : null;
+
+  // Concrete Next-Ride Suggestion (sourced from active profile zones & LT1 anchors)
   let nextStep: string;
   if (tssVal != null && tssVal >= 85) {
     nextStep = isMasters60
-      ? `This was a solid ${tssVal}-TSS effort — take a full rest day or 30m easy Zone 1/2 spin tomorrow (< ${Math.round(workout.lthrUsed * 0.82)} bpm) to absorb the fitness.`
+      ? `This was a solid ${tssVal}-TSS effort — take a full rest day or 30–40m Easy Spin tomorrow (< ${pZones[0].maxVal} W, HR cap ≤ ${z1HrCap} bpm) to absorb the fitness.`
       : `Solid ${tssVal}-TSS stimulus — follow up with an easy Zone 2 recovery spin or rest day before your next hard session.`;
   } else if (z2Pct != null && z2Pct >= 45) {
-    nextStep = `Great aerobic base deposit. Next ride, either stack another 45–60m steady Z2 session (aiming for HR ≤ ${hrZ2Cap} bpm) or include one short 3–5m brisk climb to sharpen your VO2 & Monod CP curve.`;
+    nextStep = `Great aerobic base deposit. Next ride, either stack another 50–70m steady Z2 session (power ≤ ${lt1PowerCap} W, HR cap ≤ ${lt1HrCap} bpm) or schedule a controlled Tempo/Sweet Spot touch when fresh.`;
   } else {
-    nextStep = `Next ride, aim for a calm 45–60m Zone 2 ride at ${Math.round(workout.ftpUsed * 0.60)}–${Math.round(workout.ftpUsed * 0.72)} W (HR ≤ ${hrZ2Cap} bpm) to build your weekly Zone 2 hours and boost Efficiency Factor.`;
+    nextStep = `Next ride, aim for a calm 50–65m Zone 2 ride at ${pZones[1].minVal}–${lt1PowerCap} W (HR cap ≤ ${lt1HrCap} bpm, 80–90 rpm) to build weekly Zone 2 hours and lift Efficiency Factor.`;
   }
 
   return {
@@ -649,6 +750,7 @@ export function computeRideReport(params: {
     rideNumber,
     totalRidesInLog,
     readinessSummary,
+    executionGrade,
     chips: chips.slice(0, 6),
     strengths: strengths.slice(0, 4),
     improvements: improvements.slice(0, 4),

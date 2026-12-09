@@ -1,5 +1,13 @@
 import React from 'react';
-import { ArrowRight, CheckCircle2, Compass, Sparkles, TrendingUp } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Compass,
+  Sparkles,
+  Target,
+  TrendingUp,
+} from 'lucide-react';
 import type { RideReport } from '@velolab/shared';
 import { ChartInfoButton } from './ChartInfoButton';
 
@@ -43,6 +51,53 @@ export const RideReportPanel: React.FC<RideReportPanelProps> = ({ report }) => {
           )}
         </div>
       </div>
+
+      {/* Execution vs. Target Grading */}
+      {report.executionGrade && report.executionGrade.checks.length > 0 && (
+        <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              <Target className="h-3.5 w-3.5 text-cyan-500" />
+              Execution vs. Target ({report.executionGrade.intendedSession})
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                report.executionGrade.overallTone === 'positive'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : report.executionGrade.overallTone === 'caution'
+                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+              }`}
+            >
+              {report.executionGrade.overallLabel}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {report.executionGrade.checks.map((chk) => (
+              <div
+                key={chk.label}
+                className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                  chk.status === 'pass'
+                    ? 'border-emerald-500/20 bg-emerald-500/[0.04]'
+                    : 'border-amber-500/25 bg-amber-500/[0.05]'
+                }`}
+              >
+                {chk.status === 'pass' ? (
+                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                ) : (
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                )}
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-white">{chk.label}</div>
+                  <div className="mt-0.5 text-[11px] leading-snug text-slate-600 dark:text-slate-300">
+                    {chk.detail}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Quick Comparison Chips */}
       {report.chips.length > 0 && (
