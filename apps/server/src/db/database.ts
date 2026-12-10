@@ -13,6 +13,7 @@ import {
   type PriorBlockState,
   type ProfileSnapshot,
   type RiderSex,
+  type SchedulePattern,
   type StrengthExercise,
   type WorkoutLap,
   type WorkoutStreams,
@@ -43,6 +44,7 @@ export interface CreateProfileInput {
   sleepNeedHours?: number | null;
   strideLengthM?: number | null;
   timezone?: string | null;
+  schedulePattern?: SchedulePattern;
   powerZones?: ZoneDefinition[];
   hrZones?: ZoneDefinition[];
   notes?: string | null;
@@ -89,6 +91,7 @@ interface RawProfileRow {
   sleep_need_hours: number | null;
   stride_length_m: number | null;
   timezone: string | null;
+  schedule_pattern: string | null;
   power_zones_json: string;
   hr_zones_json: string;
   notes: string | null;
@@ -200,6 +203,7 @@ function mapProfileRow(row: RawProfileRow): ProfileSnapshot {
     sleepNeedHours: row.sleep_need_hours ?? 7.5,
     strideLengthM: row.stride_length_m ?? 0.75,
     timezone: row.timezone ?? 'America/New_York',
+    schedulePattern: (row.schedule_pattern === 'stacked' ? 'stacked' : 'separate') as SchedulePattern,
     powerZones: JSON.parse(row.power_zones_json) as ZoneDefinition[],
     hrZones: JSON.parse(row.hr_zones_json) as ZoneDefinition[],
     notes: row.notes,
@@ -490,6 +494,9 @@ export class VeloDatabase {
     if (!profileCols.has('timezone')) {
       this.db.exec("ALTER TABLE profile_snapshots ADD COLUMN timezone TEXT DEFAULT 'America/New_York'");
     }
+    if (!profileCols.has('schedule_pattern')) {
+      this.db.exec("ALTER TABLE profile_snapshots ADD COLUMN schedule_pattern TEXT DEFAULT 'separate'");
+    }
 
     const workoutCols = new Set(
       (this.db.prepare('PRAGMA table_info(workouts)').all() as Array<{ name: string }>).map(
@@ -560,9 +567,9 @@ export class VeloDatabase {
         effective_date, ftp_watts, weight_kg, max_hr, resting_hr, lthr,
         birth_year, sex, lt1_power_watts, lt1_hr_bpm, ftp_source, lthr_source,
         gradual_intensity_guard, medical_context_note, typical_weekly_tss, prior_block_state,
-        sleep_need_hours, stride_length_m, timezone,
+        sleep_need_hours, stride_length_m, timezone, schedule_pattern,
         power_zones_json, hr_zones_json, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(effective_date) DO UPDATE SET
         ftp_watts = excluded.ftp_watts,
         weight_kg = excluded.weight_kg,
@@ -582,6 +589,7 @@ export class VeloDatabase {
         sleep_need_hours = excluded.sleep_need_hours,
         stride_length_m = excluded.stride_length_m,
         timezone = excluded.timezone,
+        schedule_pattern = excluded.schedule_pattern,
         power_zones_json = excluded.power_zones_json,
         hr_zones_json = excluded.hr_zones_json,
         notes = excluded.notes
@@ -607,6 +615,7 @@ export class VeloDatabase {
       input.sleepNeedHours ?? 7.5,
       input.strideLengthM ?? 0.75,
       input.timezone?.trim() || 'America/New_York',
+      input.schedulePattern === 'stacked' ? 'stacked' : 'separate',
       JSON.stringify(powerZones),
       JSON.stringify(hrZones),
       input.notes ?? null

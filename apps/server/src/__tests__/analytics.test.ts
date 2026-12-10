@@ -1380,4 +1380,208 @@ describe('Power & Physiological Analytics', () => {
     expect(proj!.totalPlannedCost).toBe(14 + 18); // Z2 ride (14) + leg strength (18) = 32
     expect(proj!.projectedEndOfDay).toBe(38);
   });
+
+  it('Round 3 §E1–E3: plan/card unification, schedulePattern preference, dose scaling by resources band, and non-punitive compliance loop', () => {
+    const profile: ProfileSnapshot = {
+      ...TEST_PROFILE,
+      ftpWatts: 153,
+      weightKg: 83.5,
+      maxHr: 170,
+      restingHr: 58,
+      lthr: 150,
+      lt1PowerWatts: 120,
+      lt1HrBpm: 125,
+      birthYear: 1958,
+      sex: 'male',
+      typicalWeeklyTss: 300,
+      priorBlockState: 'normal',
+      schedulePattern: 'separate',
+      timezone: 'America/New_York',
+    };
+
+    const mkRide = (
+      id: number,
+      date: string,
+      opts: Partial<WorkoutSummary> = {}
+    ): WorkoutSummary => ({
+      id,
+      fileHash: `e-${id}`,
+      sourceFilename: `e-${id}.fit`,
+      startedAt: `${date}T14:00:00Z`,
+      endedAt: `${date}T15:00:00Z`,
+      title: `Ride ${id}`,
+      workoutType: 'endurance',
+      workoutTypeManual: false,
+      rpe: 5,
+      notes: null,
+      isDemo: false,
+      routeName: null,
+      durationSec: 3600,
+      movingSec: 3600,
+      distanceM: 28000,
+      elevationGainM: 200,
+      elevationLossM: 200,
+      avgPower: 112,
+      maxPower: 180,
+      normalizedPower: 115,
+      intensityFactor: 0.75,
+      tss: 56,
+      tssSource: 'power',
+      variabilityIndex: 1.03,
+      workKj: 400,
+      wPerKg: 1.38,
+      eftpWatts: 153,
+      avgHr: 118,
+      maxHr: 124,
+      efficiencyFactor: 0.97,
+      aerobicDecouplingPct: 2.8,
+      avgCadence: 85,
+      maxCadence: 96,
+      avgSpeedMps: 7.8,
+      maxSpeedMps: 11,
+      draftStats: {
+        hasDraft: false,
+        avgDraftPct: null,
+        maxDraftPct: null,
+        draftingTimeSec: 0,
+        draftingPctOfRide: null,
+        avgPowerDrafting: null,
+        avgPowerSolo: null,
+      },
+      firstHalf: null,
+      secondHalf: null,
+      calories: 400,
+      hasPower2: false,
+      hasLrBalance: false,
+      hasCoreTemp: false,
+      hasGps: false,
+      startLat: null,
+      startLng: null,
+      bounds: null,
+      ftpUsed: 153,
+      weightUsedKg: 83.5,
+      lthrUsed: 150,
+      mmp: [],
+      powerZones: [],
+      hrZones: [
+        { zone: 1, name: 'Z1', shortName: 'Z1', color: '#94a3b8', seconds: 600, pct: 16.7 },
+        { zone: 2, name: 'Z2', shortName: 'Z2', color: '#3b82f6', seconds: 2900, pct: 80.5 },
+        { zone: 3, name: 'Z3', shortName: 'Z3', color: '#10b981', seconds: 100, pct: 2.8 },
+      ],
+      isCroppedSubset: false,
+      parentWorkoutId: null,
+      strengthExercises: [],
+      createdAt: `${date}T15:05:00Z`,
+      ...opts,
+    });
+
+    const dummyRes = (score: number, band: 'high' | 'good' | 'moderate' | 'low' | 'very_low') => ({
+      date: '2026-12-10',
+      timezone: 'America/New_York',
+      score,
+      rawScore: score,
+      band,
+      bandLabel:
+        band === 'high'
+          ? ('High' as const)
+          : band === 'good'
+            ? ('Good' as const)
+            : band === 'moderate'
+              ? ('Moderate' as const)
+              : band === 'low'
+                ? ('Low' as const)
+                : ('Very Low' as const),
+      trendDelta7d: 0,
+      avg7d: score,
+      confidence: 'full' as const,
+      missingInputs: [],
+      capsApplied: [],
+      jeopardyFlags: [],
+      components: [],
+      yesterdaySteps: {
+        date: '2026-12-09',
+        totalSteps: 7000,
+        activityStepsSubtracted: 0,
+        nonActivitySteps: 7000,
+        medianNonActivitySteps: 7000,
+        stepPenalty: 0,
+      },
+      projection: null,
+      history28d: [],
+    });
+
+    // 1) Clean execution -> compliance credits good execution; Moderate resources (58) -> ~70% dose scaling
+    const cleanRide = mkRide(1, '2026-12-09');
+    const modRec = computeNextWorkoutRecommendation({
+      allWorkouts: [cleanRide],
+      pmc: [
+        {
+          date: '2026-12-10',
+          tss: 0,
+          ctl: 35,
+          atl: 36,
+          tsb: -1,
+          formZone: 'gray',
+          acwr: 1.03,
+          ctlRampRate: 1,
+          pmcConfidence: 0.7,
+          isCalibrating: false,
+          tsbRange: null,
+        },
+      ],
+      profile,
+      resources: dummyRes(58, 'moderate'),
+      referenceDate: '2026-12-10',
+    });
+    expect(modRec.compliance?.status).toBe('on_target');
+    expect(modRec.compliance?.adjustedToday).toBe(false);
+    expect(modRec.cycling.doseScalePct).toBe(70);
+    expect(modRec.cycling.durationLabel).toContain('~70%');
+    expect(modRec.weeklyPlan?.preferredPattern).toBe('separate');
+    // Today tile in weekly plan must mirror BOTH Z2 + Legs (single source of truth)
+    const todayTile = modRec.weeklyPlan?.days.find((d) => d.status === 'today');
+    expect(todayTile?.title).toContain('Legs');
+
+    // 2) Hot aerobic ride yesterday (>15% above HR cap) -> compliance adjusts today calmly
+    const hotRide = mkRide(2, '2026-12-09', {
+      avgHr: 132,
+      hrZones: [
+        { zone: 2, name: 'Z2', shortName: 'Z2', color: '#3b82f6', seconds: 2200, pct: 61 },
+        { zone: 3, name: 'Z3', shortName: 'Z3', color: '#10b981', seconds: 1400, pct: 39 },
+      ],
+    });
+    const hotRec = computeNextWorkoutRecommendation({
+      allWorkouts: [hotRide],
+      pmc: [],
+      profile,
+      resources: dummyRes(82, 'high'),
+      referenceDate: '2026-12-10',
+    });
+    expect(hotRec.compliance?.status).toBe('ran_hot');
+    expect(hotRec.compliance?.adjustedToday).toBe(true);
+    expect(hotRec.cycling.intensityTag).toBe('endurance');
+
+    // 3) Low resources (42) -> Easy Spin only (<=45 min, <85 W, HR cap <=120) & no leg strength
+    const lowRec = computeNextWorkoutRecommendation({
+      allWorkouts: [cleanRide],
+      pmc: [],
+      profile,
+      resources: dummyRes(42, 'low'),
+      referenceDate: '2026-12-10',
+    });
+    expect(lowRec.cycling.intensityTag).toBe('recovery');
+    expect(lowRec.cycling.durationLabel).toContain('45');
+    expect(lowRec.strength.intensityTag).toBe('mobility');
+
+    // 4) Very low resources (30) -> Full Rest + symptom check
+    const veryLowRec = computeNextWorkoutRecommendation({
+      allWorkouts: [cleanRide],
+      pmc: [],
+      profile,
+      resources: dummyRes(30, 'very_low'),
+      referenceDate: '2026-12-10',
+    });
+    expect(veryLowRec.cycling.intensityTag).toBe('rest');
+    expect(veryLowRec.cycling.safetyNote).toContain('symptom');
+  });
 });

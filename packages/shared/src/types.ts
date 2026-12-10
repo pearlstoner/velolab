@@ -62,6 +62,7 @@ export interface ZoneDefinition {
 
 export type AnchorSource = 'estimated' | 'tested';
 export type PriorBlockState = 'normal' | 'hard_block' | 'break';
+export type SchedulePattern = 'separate' | 'stacked';
 
 export interface ProfileSnapshot {
   id: number;
@@ -96,6 +97,8 @@ export interface ProfileSnapshot {
   strideLengthM?: number | null;
   /** Canonical IANA timezone (e.g. 'America/New_York') used for all local-date calculations */
   timezone?: string | null;
+  /** Preferred weekly template: 'separate' (hard ride & legs 72h apart, default) or 'stacked' (same day, ride first) */
+  schedulePattern?: SchedulePattern;
   powerZones: ZoneDefinition[];
   hrZones: ZoneDefinition[];
   notes: string | null;
@@ -227,9 +230,25 @@ export interface WeeklyPlanSummary {
   consecutiveBuildWeeks: number;
   daysSinceLastIntensity: number | null;
   nextIntensityWindowDays: number;
+  /** Preferred schedule pattern from profile ('separate' | 'stacked') */
+  preferredPattern?: SchedulePattern;
   days: WeeklyPlanDay[];
   /** Alternative stacked schedule (hard ride + legs same day) for optional toggle */
   stackedDays?: WeeklyPlanDay[];
+}
+
+export interface ComplianceSummary {
+  status: 'on_target' | 'ran_hot' | 'spacing_tight' | 'no_recent_ride';
+  /** Percentage of last aerobic ride spent above the Z2/LT1 HR cap (null if N/A) */
+  pctTimeAboveHrCap: number | null;
+  /** Actual TSS of last ride vs target dose window (±20% tolerance) */
+  doseStatus: 'on_target' | 'above_target' | 'below_target' | 'unknown';
+  /** Number of <48h hard-session spacing violations in last 7d */
+  spacingViolations7d: number;
+  /** Calm, non-punitive feedback (credits good execution or informs today's adjustment) */
+  message: string;
+  /** True when compliance directly scaled or softened today's prescription */
+  adjustedToday: boolean;
 }
 
 export interface NextSessionPrescription {
@@ -237,6 +256,9 @@ export interface NextSessionPrescription {
   intensityTag: 'rest' | 'recovery' | 'endurance' | 'tempo' | 'intensity' | 'strength' | 'mobility';
   title: string;
   durationLabel: string;
+  /** Explicit dose scale applied by Morning Resources band (e.g. 100, 70, 40, 0) */
+  doseScalePct?: number;
+  doseScaleLabel?: string | null;
   targetPowerLabel: string | null;
   targetHrLabel: string | null;
   /** One-line physiological purpose of this session */
@@ -263,6 +285,7 @@ export interface NextWorkoutRecommendation {
   /** True when rider has not yet saved Talk-Test LT1 anchors */
   needsLt1Prompt?: boolean;
   lookbackDays: number;
+  compliance?: ComplianceSummary;
   weeklyPlan?: WeeklyPlanSummary;
   cycling: NextSessionPrescription;
   strength: NextSessionPrescription;

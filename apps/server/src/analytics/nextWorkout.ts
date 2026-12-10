@@ -5,6 +5,7 @@ import {
   computeZoneRanges,
   getAgeBracket,
   type AcuteLoadSummary,
+  type ComplianceSummary,
   type DailyWellness,
   type MorningResourcesSummary,
   type MuscleGroup,
@@ -12,12 +13,13 @@ import {
   type NextWorkoutRecommendation,
   type PmcPoint,
   type ProfileSnapshot,
+  type SchedulePattern,
   type WeeklyPlanDay,
   type WeeklyPlanSummary,
   type WellnessBaseline,
   type WorkoutSummary,
 } from '@velolab/shared';
-import { computeAcuteLoadSummary } from './pmc.js';
+import { computeAcuteLoadSummary, effectiveWorkoutTss, isHardSessionForLoad } from './pmc.js';
 
 function daysBetween(earlierIsoDate: string, laterIsoDate: string): number {
   const a = new Date(`${earlierIsoDate.slice(0, 10)}T00:00:00Z`).getTime();
@@ -347,7 +349,136 @@ export function computeNextWorkoutRecommendation(params: {
     latestPmc != null &&
     latestPmc.tsb < (isMasters60 ? -15 : -22);
 
-  // Overall readiness state (Agreement Rule + Morning Resources bands; TSB alone NEVER triggers 'strained')
+  // ── 0) Compliance Loop (pinned metrics + non-punitive, credit-giving voice) ──
+  const computeCompliance = (): ComplianceSummary => {
+    const recentHardDates: string[] = [];
+    const seenHard = new Set<string>();
+    for (const w of recentAll) {
+      if (!isHardSessionForLoad(w)) continue;
+      const d = w.startedAt.slice(0, 10);
+      if (!seenHard.has(d)) {
+        seenHard.add(d);
+        recentHardDates.push(d);
+      }
+    }
+    recentHardDates.sort();
+    let spacingViolations7d = 0;
+    for (let i = 1; i < recentHardDates.length; i++) {
+      if (daysBetween(recentHardDates[i - 1], recentHardDates[i]) <= 1) {
+        spacingViolations7d += 1;
+      }
+    }
+
+    const latestRecentRide = recentRides[recentRides.length - 1] ?? null;
+    if (!latestRecentRide) {
+      return {
+        status: 'no_recent_ride',
+        pctTimeAboveHrCap: null,
+        doseStatus: 'unknown',
+        spacingViolations7d,
+        message: 'No recent rides in the last 7 days — start cleanly within your aerobic caps.',
+        adjustedToday: false,
+      };
+    }
+
+    // % of ride time above HR cap (for aerobic/steady rides)
+    const isAerobicRide =
+      (latestRecentRide.intensityFactor ?? 0.75) <= 0.82 ||
+      latestRecentRide.workoutType === 'endurance' ||
+      latestRecentRide.workoutType === 'recovery';
+    let pctTimeAboveHrCap: number | null = null;
+    const totalHrSec = latestRecentRide.hrZones.reduce((s, z) => s + z.seconds, 0);
+    if (isAerobicRide && totalHrSec >= 300) {
+      const aboveZ2Sec = latestRecentRide.hrZones
+        .filter((z) => z.zone >= 3)
+        .reduce((s, z) => s + z.seconds, 0);
+      pctTimeAboveHrCap = Math.round((aboveZ2Sec / totalHrSec) * 100);
+    } else if (isAerobicRide && latestRecentRide.avgHr != null) {
+      pctTimeAboveHrCap = latestRecentRide.avgHr > z2HrCap ? 55 : 0;
+    }
+
+    // Actual TSS vs expected session dose (±20% tolerance)
+    const actualTss = effectiveWorkoutTss(latestRecentRide);
+    const targetTss = isHardRide(latestRecentRide) ? 85 : 55;
+    const doseStatus: ComplianceSummary['doseStatus'] =
+      actualTss <= 0
+        ? 'unknown'
+        : actualTss > targetTss * 1.2
+          ? 'above_target'
+          : actualTss < targetTss * 0.8
+            ? 'below_target'
+            : 'on_target';
+
+    const ranHot =
+      (pctTimeAboveHrCap != null && pctTimeAboveHrCap > 15) ||
+      (isAerobicRide && latestRecentRide.avgHr != null && latestRecentRide.avgHr > z2HrCap);
+    const isYesterdayOrToday =
+      daysSinceLastRide != null && daysSinceLastRide <= 1;
+
+    if (ranHot && isYesterdayOrToday) {
+      const capDetail =
+        pctTimeAboveHrCap != null && pctTimeAboveHrCap > 0
+          ? ` (${pctTimeAboveHrCap}% of ride > ${z2HrCap} bpm cap)`
+          : '';
+      return {
+        status: 'ran_hot',
+        pctTimeAboveHrCap,
+        doseStatus,
+        spacingViolations7d,
+        message: `Your last ride ran a bit hot above cap${capDetail}, so today stays aerobic to let your legs absorb it cleanly.`,
+        adjustedToday: true,
+      };
+    }
+
+    if (spacingViolations7d > 0) {
+      return {
+        status: 'spacing_tight',
+        pctTimeAboveHrCap,
+        doseStatus,
+        spacingViolations7d,
+        message: `Two hard sessions landed within 48 hours this week, so today leans aerobic/easy to protect recovery spacing.`,
+        adjustedToday: true,
+      };
+    }
+
+    // Credit good execution!
+    return {
+      status: 'on_target',
+      pctTimeAboveHrCap,
+      doseStatus,
+      spacingViolations7d: 0,
+      message: `Clean execution on your last ride (${Math.round(actualTss)} TSS${
+        pctTimeAboveHrCap != null ? `, ${pctTimeAboveHrCap}% above ${z2HrCap} bpm cap` : ''
+      }) — disciplined pacing keeps today's plan right on track.`,
+      adjustedToday: false,
+    };
+  };
+
+  const compliance = computeCompliance();
+
+  // Explicit Dose Scale from Morning Resources Band (E2)
+  const doseScalePct: number = !resources
+    ? 100
+    : resources.band === 'very_low'
+      ? 0
+      : resources.band === 'low'
+        ? 40
+        : resources.band === 'moderate'
+          ? 70
+          : 100;
+  const doseScaleLabel: string | null = !resources
+    ? null
+    : resources.band === 'very_low'
+      ? 'Rest (Resources < 35)'
+      : resources.band === 'low'
+        ? 'Easy Spin Only (Resources 35–49)'
+        : resources.band === 'moderate'
+          ? '~70% Strain (Resources 50–64)'
+          : resources.band === 'good'
+            ? 'As Written (Resources 65–79)'
+            : 'Full Dose (Resources 80–100)';
+
+  // Overall readiness state (Agreement Rule + Morning Resources bands + Compliance; TSB alone NEVER triggers 'strained')
   type ReadinessState = 'strained' | 'cautious' | 'ready' | 'primed';
   let readinessState: ReadinessState = 'ready';
   if (
@@ -361,6 +492,7 @@ export function computeNextWorkoutRecommendation(params: {
     acuteLoad.agreementState === 'peripheral_load' ||
     acuteLoad.agreementState === 'caution_mixed' ||
     acuteLoad.rampCaution ||
+    compliance.adjustedToday ||
     (resources != null && resources.band === 'moderate') ||
     tsbDeep ||
     tsbModerateFatigue ||
@@ -456,19 +588,28 @@ export function computeNextWorkoutRecommendation(params: {
       );
     }
 
-    const suggestFullRest = daysSinceLastRide != null && daysSinceLastRide <= 1;
+    const suggestFullRest =
+      (resources != null && resources.band === 'very_low') ||
+      (daysSinceLastRide != null && daysSinceLastRide <= 1 && resources?.band !== 'low');
+    const easyCapBpm = Math.min(120, Math.max(115, easyHrCap));
+    const easyMaxW = Math.min(85, pZ1.maxVal ?? Math.round(ftp * 0.55));
     cycling = suggestFullRest
       ? {
           category: 'cycling',
           intensityTag: 'rest',
           title: 'Full Rest Day or 20-Min Mobility',
           durationLabel: 'Off the bike',
+          doseScalePct,
+          doseScaleLabel,
           targetPowerLabel: null,
           targetHrLabel: null,
           purpose: 'Lets your cardiovascular system and muscles absorb recent training and rebuild stronger.',
           failureMode: 'Sneaking in a "quick tempo ride" when recovery signals are asking for rest.',
-          safetyNote: null,
-          focusAreas: ['Sleep', 'Hydration', 'Light Stretching'],
+          safetyNote:
+            resources?.band === 'very_low'
+              ? 'Very low resources (<35) — check for short sleep, elevated overnight RHR, or early illness symptoms before resuming training.'
+              : null,
+          focusAreas: ['Sleep', 'Hydration', 'Symptom Check'],
           summary:
             'Give your nervous system and legs a clean day off so recent training turns into fitness gains.',
           reasons,
@@ -479,13 +620,15 @@ export function computeNextWorkoutRecommendation(params: {
           category: 'cycling',
           intensityTag: 'recovery',
           title: 'Easy Recovery Spin (Zone 1)',
-          durationLabel: '30–45 min (<25 TSS)',
-          targetPowerLabel: `< ${pZ1.maxVal ?? Math.round(ftp * 0.55)} W (Z1, <${pct(pZ1.maxPct, 0.55)}% FTP)`,
-          targetHrLabel: `HR cap ≤ ${easyHrCap} bpm (lower is fine)`,
+          durationLabel: '≤ 45 min (<25 TSS)',
+          doseScalePct,
+          doseScaleLabel,
+          targetPowerLabel: `< ${easyMaxW} W (Z1, <${pct(pZ1.maxPct, 0.55)}% FTP)`,
+          targetHrLabel: `HR cap ≤ ${easyCapBpm} bpm (lower is fine)`,
           purpose: 'Promotes blood flow and clears leg heaviness without adding aerobic or muscular debt.',
           failureMode: 'Pushing into Zone 2 or chasing hills — success means finishing fresher than you started.',
           safetyNote: null,
-          focusAreas: ['80–90 rpm Easy Spin', 'RPE 1–2', '<25 TSS'],
+          focusAreas: ['80–90 rpm Easy Spin', 'RPE 1–2', '≤ 45 min'],
           summary:
             'Flush residual fatigue with genuinely effortless spinning — keep resistance light and cadence smooth.',
           reasons,
@@ -508,6 +651,9 @@ export function computeNextWorkoutRecommendation(params: {
           resources.band === 'moderate' ? ' — dose scaled to ~70% strain' : ''
         }.`
       );
+    }
+    if (compliance.status !== 'no_recent_ride') {
+      reasons.push(compliance.message);
     }
     if (denseLoadSignal && !poorSleepSignal && !lowHrvSignal) {
       reasons.push(
@@ -546,11 +692,16 @@ export function computeNextWorkoutRecommendation(params: {
       reasons.push(`Form (TSB ${latestPmc.tsb.toFixed(1)}) favors aerobic volume over extra intensity.`);
     }
 
+    const isModerateDose = doseScalePct === 70;
     cycling = {
       category: 'cycling',
       intensityTag: 'endurance',
-      title: 'Steady Zone 2 Aerobic Base Ride',
-      durationLabel: '50–75 min',
+      title: isModerateDose
+        ? 'Shortened Zone 2 Aerobic Ride (~70% Dose)'
+        : 'Steady Zone 2 Aerobic Base Ride',
+      durationLabel: isModerateDose ? '35–50 min (~70% dose)' : '50–75 min',
+      doseScalePct,
+      doseScaleLabel,
       targetPowerLabel: lt1Power
         ? `${z2PowerFloor}–${z2PowerCeiling} W (LT1 power ceiling)`
         : `${z2PowerFloor}–${z2PowerCeiling} W (Z2, ${pct(pZ2.minPct, 0.55)}–${pct(pZ2.maxPct, 0.75)}% FTP)`,
@@ -825,7 +976,28 @@ export function computeNextWorkoutRecommendation(params: {
     };
   }
 
-  // ── 3) Actuals-Reconciled 7-Day Weekly Plan (Separate & Stacked Modes) ────
+  // Attach doseScalePct & compliance credit to cycling/strength if not already set
+  if (cycling.doseScalePct === undefined) {
+    cycling.doseScalePct = doseScalePct;
+    cycling.doseScaleLabel = doseScaleLabel;
+  }
+  if (
+    compliance.status === 'on_target' &&
+    !cycling.reasons.includes(compliance.message)
+  ) {
+    cycling.reasons = [compliance.message, ...cycling.reasons];
+  }
+  if (strength.doseScalePct === undefined) {
+    strength.doseScalePct = doseScalePct;
+    strength.doseScaleLabel = doseScaleLabel;
+  }
+  if (doseScalePct === 70 && strength.intensityTag === 'strength') {
+    strength.durationLabel = '25–35 min (~70% dose · 2 sets)';
+  }
+
+  // ── 3) Actuals-Reconciled 7-Day Weekly Plan (Single Source of Truth with Cards) ──
+  const preferredPattern: SchedulePattern =
+    profile.schedulePattern === 'stacked' ? 'stacked' : 'separate';
   const weekStart = isoMondayOf(asOfDate);
   const weekEnd = addDaysIso(weekStart, 6);
 
@@ -988,43 +1160,87 @@ export function computeNextWorkoutRecommendation(params: {
         };
       }
 
-      // Today (no workout logged yet) -> align directly with live prescription
+      // Today (no workout logged yet) -> strictly mirrors BOTH cycling & strength cards (single source of truth!)
       if (date === asOfDate) {
-        const todayRole: WeeklyPlanDay['role'] =
-          cycling.intensityTag === 'rest'
-            ? 'rest'
-            : cycling.intensityTag === 'intensity' || cycling.intensityTag === 'tempo'
-              ? 'quality'
-              : cycling.intensityTag === 'recovery'
-                ? 'easy_hike'
-                : 'z2';
+        const strIsLegs =
+          strength.intensityTag === 'strength' && /lower|leg|full/i.test(strength.title);
+        const strIsUpper =
+          strength.intensityTag === 'strength' && !strIsLegs;
+        const cycIsRest = cycling.intensityTag === 'rest';
+        const cycIsQuality =
+          cycling.intensityTag === 'intensity' || cycling.intensityTag === 'tempo';
+
+        let todayRole: WeeklyPlanDay['role'] = 'z2';
+        let todayTitle = 'Zone 2 Base';
+        if (cycIsRest && !strIsLegs && !strIsUpper) {
+          todayRole = 'rest';
+          todayTitle = 'Rest Day';
+        } else if (cycIsQuality && strIsLegs) {
+          todayRole = 'quality';
+          todayTitle = 'Quality + Legs';
+        } else if (cycIsQuality) {
+          todayRole = 'quality';
+          todayTitle = cycling.intensityTag === 'tempo' ? 'Tempo / SS' : 'VO2 Touch';
+        } else if (strIsLegs && cycIsRest) {
+          todayRole = 'legs';
+          todayTitle = 'Fresh Legs';
+        } else if (strIsLegs) {
+          todayRole = 'legs';
+          todayTitle = cycling.intensityTag === 'recovery' ? 'Easy + Legs' : 'Z2 + Legs';
+        } else if (cycling.intensityTag === 'recovery') {
+          todayRole = 'easy_hike';
+          todayTitle = strIsUpper ? 'Easy + Upper' : 'Easy Spin';
+        } else {
+          todayRole = 'z2';
+          todayTitle = strIsUpper ? 'Z2 + Upper' : 'Zone 2 Base';
+        }
+
+        const todaySubtitle =
+          todayRole === 'rest'
+            ? 'Recovery priority'
+            : doseScalePct === 70
+              ? `~70% dose · ${cycling.durationLabel}`
+              : cycling.intensityTag === 'endurance'
+                ? z2Short
+                : cycling.durationLabel;
+
         return {
           dayLabel,
           date,
           status: 'today',
           role: todayRole,
-          title:
-            cycling.intensityTag === 'rest'
-              ? 'Rest Day'
-              : cycling.intensityTag === 'recovery'
-                ? 'Easy Spin'
-                : cycling.intensityTag === 'endurance'
-                  ? 'Zone 2 Base'
-                  : cycling.intensityTag === 'tempo'
-                    ? 'Tempo / SS'
-                    : 'VO2 Touch',
-          subtitle:
-            cycling.intensityTag === 'rest'
-              ? 'Recovery priority'
-              : cycling.intensityTag === 'endurance'
-                ? z2Short
-                : cycling.durationLabel,
+          title: todayTitle,
+          subtitle: todaySubtitle,
           loggedSummary: null,
         };
       }
 
-      // Upcoming future day: if quality was already done earlier this week, keep future days aerobic/legs/rest
-      if (tmpl.role === 'quality' && alreadyDidQualityThisWeek) {
+      // Upcoming future day: place quality session on the exact day matching nextIntensityWindowDays
+      const qualityUnlockDate = addDaysIso(asOfDate, nextIntensityWindowDays);
+      if (
+        !isDeloadWeek &&
+        !alreadyDidQualityThisWeek &&
+        date === qualityUnlockDate &&
+        date > asOfDate
+      ) {
+        return {
+          dayLabel,
+          date,
+          status: 'upcoming',
+          role: 'quality',
+          title: stackedMode ? 'Quality + Legs' : 'Quality Ride',
+          subtitle: stackedMode
+            ? `Ride 1st · ${pZ3.minVal}–${pZ3.maxVal} W`
+            : `50m · ${pZ3.minVal}–${pZ3.maxVal} W`,
+          loggedSummary: null,
+        };
+      }
+
+      // If quality was already done earlier this week (or unlocks on a different future day), keep template quality day aerobic
+      if (
+        tmpl.role === 'quality' &&
+        (alreadyDidQualityThisWeek || (qualityUnlockDate > asOfDate && qualityUnlockDate <= weekEnd && date !== qualityUnlockDate))
+      ) {
         return {
           dayLabel,
           date,
@@ -1055,6 +1271,7 @@ export function computeNextWorkoutRecommendation(params: {
     consecutiveBuildWeeks,
     daysSinceLastIntensity,
     nextIntensityWindowDays,
+    preferredPattern,
     days: buildDays(false),
     stackedDays: buildDays(true),
   };
@@ -1068,6 +1285,7 @@ export function computeNextWorkoutRecommendation(params: {
     provisionalLt1HrCap,
     needsLt1Prompt,
     lookbackDays,
+    compliance,
     weeklyPlan,
     cycling,
     strength,

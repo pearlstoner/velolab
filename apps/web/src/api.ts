@@ -27,6 +27,7 @@ import type {
   RideCpMetrics,
   RideReport,
   RiderSex,
+  SchedulePattern,
   SegmentAnalytics,
   StrengthExercise,
   WellnessBaseline,
@@ -121,6 +122,7 @@ export interface SaveProfilePayload {
   sleepNeedHours?: number | null;
   strideLengthM?: number | null;
   timezone?: string | null;
+  schedulePattern?: SchedulePattern;
   powerZones?: ZoneDefinition[];
   hrZones?: ZoneDefinition[];
   notes?: string | null;

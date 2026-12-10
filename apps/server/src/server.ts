@@ -1271,6 +1271,7 @@ export async function buildServer(
       typeof body.timezone === 'string' && body.timezone.trim().length > 0
         ? body.timezone.trim()
         : 'America/New_York';
+    const schedulePattern = body.schedulePattern === 'stacked' ? 'stacked' : 'separate';
 
     const snapshot = db.createProfileSnapshot({
       effectiveDate: body.effectiveDate,
@@ -1292,6 +1293,7 @@ export async function buildServer(
       sleepNeedHours,
       strideLengthM,
       timezone,
+      schedulePattern,
       powerZones: body.powerZones,
       hrZones: body.hrZones,
       notes: body.notes ?? null,
@@ -1344,6 +1346,7 @@ export async function buildServer(
       sleepNeedHours: current.sleepNeedHours ?? 7.5,
       strideLengthM: current.strideLengthM ?? 0.75,
       timezone: current.timezone ?? 'America/New_York',
+      schedulePattern: current.schedulePattern ?? 'separate',
       powerZones: current.powerZones,
       hrZones: current.hrZones,
       notes: `Calibrated from ${implied.bestEstimate?.label ?? 'multi-duration'} implied eFTP (${implied.impliedFtpWatts} W)`,

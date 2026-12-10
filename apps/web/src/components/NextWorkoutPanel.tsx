@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bike,
   CalendarDays,
@@ -85,9 +85,16 @@ const PrescriptionCard: React.FC<{ session: NextSessionPrescription }> = ({ sess
           {isCycling ? <Bike className="h-4 w-4" /> : <Dumbbell className="h-4 w-4" />}
           {isCycling ? 'Next Cycling Session' : 'Next Strength / Cross-Training'}
         </div>
-        <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${badge.className}`}>
-          {badge.label}
-        </span>
+        <div className="flex items-center gap-1.5">
+          {session.doseScaleLabel && (
+            <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+              {session.doseScaleLabel}
+            </span>
+          )}
+          <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${badge.className}`}>
+            {badge.label}
+          </span>
+        </div>
       </div>
 
       <h3 className="mt-2 text-sm font-bold text-slate-900 dark:text-white">{session.title}</h3>
@@ -181,11 +188,56 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
   currentProfile,
   onProfileUpdated,
 }) => {
-  const [planMode, setPlanMode] = useState<'separate' | 'stacked'>('separate');
+  const [planMode, setPlanMode] = useState<'separate' | 'stacked'>(
+    recommendation?.weeklyPlan?.preferredPattern ?? currentProfile?.schedulePattern ?? 'separate'
+  );
   const [dismissedLt1, setDismissedLt1] = useState(false);
   const [lt1HrInput, setLt1HrInput] = useState('125');
   const [lt1PowerInput, setLt1PowerInput] = useState('118');
   const [savingLt1, setSavingLt1] = useState(false);
+
+  useEffect(() => {
+    const pref = recommendation?.weeklyPlan?.preferredPattern ?? currentProfile?.schedulePattern;
+    if (pref === 'separate' || pref === 'stacked') {
+      setPlanMode(pref);
+    }
+  }, [recommendation?.weeklyPlan?.preferredPattern, currentProfile?.schedulePattern]);
+
+  const handleSelectPlanMode = async (nextMode: 'separate' | 'stacked') => {
+    setPlanMode(nextMode);
+    if (!currentProfile) return;
+    try {
+      await api.saveProfile({
+        effectiveDate: currentProfile.effectiveDate,
+        ftpWatts: currentProfile.ftpWatts,
+        weightKg: currentProfile.weightKg,
+        maxHr: currentProfile.maxHr,
+        restingHr: currentProfile.restingHr,
+        lthr: currentProfile.lthr,
+        birthYear: currentProfile.birthYear,
+        sex: currentProfile.sex,
+        lt1PowerWatts: currentProfile.lt1PowerWatts ?? null,
+        lt1HrBpm: currentProfile.lt1HrBpm ?? null,
+        ftpSource: currentProfile.ftpSource ?? 'estimated',
+        lthrSource: currentProfile.lthrSource ?? 'estimated',
+        gradualIntensityGuard: currentProfile.gradualIntensityGuard ?? false,
+        medicalContextNote: currentProfile.medicalContextNote ?? null,
+        typicalWeeklyTss: currentProfile.typicalWeeklyTss ?? null,
+        priorBlockState: currentProfile.priorBlockState ?? 'normal',
+        sleepNeedHours: currentProfile.sleepNeedHours ?? 7.5,
+        strideLengthM: currentProfile.strideLengthM ?? 0.75,
+        timezone: currentProfile.timezone ?? 'America/New_York',
+        schedulePattern: nextMode,
+        powerZones: currentProfile.powerZones,
+        hrZones: currentProfile.hrZones,
+        notes: currentProfile.notes,
+        recalculate: false,
+      });
+      onProfileUpdated?.();
+    } catch {
+      // keep optimistic UI state
+    }
+  };
 
   if (!recommendation) return null;
 
@@ -341,6 +393,32 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
         </form>
       )}
 
+      {/* Compliance Loop Feedback (non-punitive, credits good execution) */}
+      {recommendation.compliance && recommendation.compliance.status !== 'no_recent_ride' && (
+        <div
+          className={`mb-4 flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 text-xs ${
+            recommendation.compliance.status === 'on_target'
+              ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-800 dark:text-emerald-200'
+              : 'border-cyan-500/25 bg-cyan-500/[0.06] text-slate-700 dark:text-slate-200'
+          }`}
+        >
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+              recommendation.compliance.status === 'on_target'
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+            }`}
+          >
+            {recommendation.compliance.status === 'on_target'
+              ? 'Execution On Target'
+              : recommendation.compliance.status === 'ran_hot'
+                ? 'Pacing Adjustment'
+                : 'Spacing Adjustment'}
+          </span>
+          <span>{recommendation.compliance.message}</span>
+        </div>
+      )}
+
       {/* 7-Day Masters Weekly Rhythm Strip */}
       {recommendation.weeklyPlan && activePlanDays.length > 0 && (
         <div className="mb-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
@@ -355,7 +433,7 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
                 <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[10px] font-bold dark:border-slate-700 dark:bg-slate-900">
                   <button
                     type="button"
-                    onClick={() => setPlanMode('separate')}
+                    onClick={() => void handleSelectPlanMode('separate')}
                     className={`rounded-md px-2 py-0.5 transition ${
                       planMode === 'separate'
                         ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
@@ -366,7 +444,7 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPlanMode('stacked')}
+                    onClick={() => void handleSelectPlanMode('stacked')}
                     className={`rounded-md px-2 py-0.5 transition ${
                       planMode === 'stacked'
                         ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
