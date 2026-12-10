@@ -4,6 +4,7 @@ import {
   ageFromBirthYear,
   computeZoneRanges,
   getAgeBracket,
+  type AcuteLoadSummary,
   type DailyWellness,
   type MuscleGroup,
   type NextSessionPrescription,
@@ -15,6 +16,7 @@ import {
   type WellnessBaseline,
   type WorkoutSummary,
 } from '@velolab/shared';
+import { computeAcuteLoadSummary } from './pmc.js';
 
 function daysBetween(earlierIsoDate: string, laterIsoDate: string): number {
   const a = new Date(`${earlierIsoDate.slice(0, 10)}T00:00:00Z`).getTime();
@@ -76,6 +78,7 @@ export function computeNextWorkoutRecommendation(params: {
   profile: ProfileSnapshot;
   wellnessEntries?: DailyWellness[];
   wellnessBaseline?: WellnessBaseline | null;
+  acuteLoad?: AcuteLoadSummary | null;
   referenceDate?: string;
 }): NextWorkoutRecommendation {
   const {
@@ -190,18 +193,28 @@ export function computeNextWorkoutRecommendation(params: {
         ? Math.max(100, provisionalLt1HrCap - 6)
         : (hrZ1.maxVal ?? Math.round(lthr * 0.81));
 
-  // History span & PMC warm-up check
+  const acuteLoad =
+    params.acuteLoad ??
+    computeAcuteLoadSummary({
+      allWorkouts,
+      pmc,
+      profile,
+      wellnessEntries,
+      wellnessBaseline,
+      referenceDate: asOfDate,
+    });
+
+  // History span & PMC calibration check (real-data weight >= 0.6 at ~38 real days)
   let historySpanDays = 0;
   if (nonCropped.length >= 2) {
     historySpanDays = daysBetween(
       nonCropped[0].startedAt.slice(0, 10),
-      nonCropped[nonCropped.length - 1].startedAt.slice(0, 10)
+      asOfDate
     );
   }
-  const pmcCalibrating =
-    latestPmc != null && (latestPmc.ctl < 15 || historySpanDays < 21);
+  const pmcCalibrating = latestPmc != null ? latestPmc.isCalibrating : true;
   const weeksToCalibratePmc = pmcCalibrating
-    ? Math.max(1, Math.ceil(Math.max(0, 21 - historySpanDays) / 7))
+    ? Math.max(1, Math.ceil(Math.max(0, 38 - historySpanDays) / 7))
     : 0;
 
   // 7-day lookback workouts
@@ -271,16 +284,13 @@ export function computeNextWorkoutRecommendation(params: {
   const recentZ2Hours = recentZ2Sec / 3600;
   const recentZ4PlusMin = recentZ4PlusSec / 60;
 
-  // Overnight wellness signals & explicit 2-of-3 Morning Readiness Test
+  // Overnight wellness signals & explicit 2-of-3 Morning Readiness Test (aligned with pinned thresholds)
   const sleepAvg7d = wellnessBaseline?.sleepAvg7d ?? null;
   const latestSleep = wellnessBaseline?.latestSleepHours ?? null;
   const hrvStatus = wellnessBaseline?.hrvStatus ?? 'unknown';
   const latestHrv = wellnessBaseline?.latestHrv ?? null;
   const hrvBandLow = wellnessBaseline?.hrvBandLow ?? null;
-  const rhrElevated =
-    wellnessBaseline?.latestRestingHr != null &&
-    wellnessBaseline?.rhrAvg30d != null &&
-    wellnessBaseline.latestRestingHr >= wellnessBaseline.rhrAvg30d + 3;
+  const rhrElevated = acuteLoad.wellnessSignals.rhrElevated;
 
   const recentHrvEntries = [...wellnessEntries]
     .filter((w) => w.hrv != null)
@@ -292,11 +302,16 @@ export function computeNextWorkoutRecommendation(params: {
       : 0;
 
   const poorSleepSignal =
-    (latestSleep != null && latestSleep < 6.0) ||
+    acuteLoad.wellnessSignals.sleepShort ||
     (sleepAvg7d != null && sleepAvg7d < 6.3);
-  const lowHrvSignal = hrvStatus === 'below' || recentLowHrvDays >= 2;
+  const lowHrvSignal = acuteLoad.wellnessSignals.hrvSuppressed || recentLowHrvDays >= 2;
   const latestRpeHigh = lastRide?.rpe != null && lastRide.rpe >= 8;
-  const denseLoadSignal = recentTss7d >= 320 || latestRpeHigh || rhrElevated;
+  const denseLoadSignal =
+    acuteLoad.loadRatioStatus !== 'normal' ||
+    acuteLoad.monotonyRisk ||
+    acuteLoad.rampCaution ||
+    latestRpeHigh ||
+    rhrElevated;
 
   const morningFlags: string[] = [];
   if (poorSleepSignal) morningFlags.push('short sleep');
@@ -306,15 +321,15 @@ export function computeNextWorkoutRecommendation(params: {
       latestRpeHigh
         ? `high recent RPE (${lastRide!.rpe}/10)`
         : rhrElevated
-          ? 'elevated overnight HR'
-          : `dense 7-day load (${Math.round(recentTss7d)} TSS)`
+          ? 'elevated overnight HR (+5 bpm)'
+          : `dense 7-day load (${Math.round(acuteLoad.tss7d)} TSS, ${acuteLoad.loadRatio7d.toFixed(2)}×)`
     );
   }
   const twoOfThreeFired = morningFlags.length >= 2;
 
   const wellnessStrained =
     recentLowHrvDays >= 2 ||
-    (hrvStatus === 'below' && (poorSleepSignal || rhrElevated));
+    (lowHrvSignal && (poorSleepSignal || rhrElevated));
   const wellnessStrong =
     (hrvStatus === 'above' || hrvStatus === 'normal') &&
     (sleepAvg7d == null || sleepAvg7d >= 7.0) &&
@@ -329,12 +344,20 @@ export function computeNextWorkoutRecommendation(params: {
     latestPmc != null &&
     latestPmc.tsb < (isMasters60 ? -15 : -22);
 
-  // Overall readiness state (incorporates explicit 2-of-3 morning test)
+  // Overall readiness state (Agreement Rule: TSB alone NEVER triggers 'strained' / critical)
   type ReadinessState = 'strained' | 'cautious' | 'ready' | 'primed';
   let readinessState: ReadinessState = 'ready';
-  if (wellnessStrained || twoOfThreeFired || tsbDeep) {
+  if (
+    acuteLoad.agreementState === 'systemic_critical' ||
+    wellnessStrained ||
+    twoOfThreeFired
+  ) {
     readinessState = 'strained';
   } else if (
+    acuteLoad.agreementState === 'peripheral_load' ||
+    acuteLoad.agreementState === 'caution_mixed' ||
+    acuteLoad.rampCaution ||
+    tsbDeep ||
     tsbModerateFatigue ||
     hrvStatus === 'below' ||
     poorSleepSignal ||
@@ -354,7 +377,8 @@ export function computeNextWorkoutRecommendation(params: {
     readinessState === 'strained'
       ? 'Recovery Priority'
       : readinessState === 'cautious'
-        ? denseLoadSignal && !poorSleepSignal && !lowHrvSignal
+        ? acuteLoad.agreementState === 'peripheral_load' ||
+          (denseLoadSignal && !poorSleepSignal && !lowHrvSignal)
           ? 'Peripheral Load — Keep It Aerobic'
           : 'Keep It Aerobic / Easy'
         : readinessState === 'primed'
@@ -457,8 +481,11 @@ export function computeNextWorkoutRecommendation(params: {
     const reasons: string[] = [];
     if (denseLoadSignal && !poorSleepSignal && !lowHrvSignal) {
       reasons.push(
-        `Peripheral training load is elevated (${Math.round(recentTss7d)} TSS in 7d) while overnight sleep/HRV look calm — easy aerobic work clears muscular fatigue cleanly.`
+        `Peripheral training load is elevated (${Math.round(acuteLoad.tss7d)} TSS in 7d, ${acuteLoad.loadRatio7d.toFixed(2)}× typical) while overnight sleep/HRV look calm — easy aerobic work clears muscular fatigue cleanly.`
       );
+    }
+    if (acuteLoad.rampCaution && acuteLoad.rampReason) {
+      reasons.push(`Ramp guardrail active: ${acuteLoad.rampReason}.`);
     }
     if (daysSinceLastHardRide != null && daysSinceLastHardRide <= 2) {
       reasons.push(

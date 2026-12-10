@@ -7,6 +7,16 @@ import {
 } from '@velolab/shared';
 import { useApp } from '../context/AppContext';
 
+interface SparklineConfig {
+  /** Up to 28 daily numeric points (null gaps allowed) */
+  values: (number | null)[];
+  color?: string;
+  /** Optional horizontal baseline reference (e.g. 30d HRV avg or 0 TSB) */
+  baseline?: number | null;
+  /** Optional label like '28d' */
+  label?: string;
+}
+
 interface MetricCardProps {
   metricKey: MetricKey;
   label?: string;
@@ -14,8 +24,78 @@ interface MetricCardProps {
   sublabel?: string;
   badge?: { text: string; color: string };
   accentColor?: string;
+  sparkline?: SparklineConfig;
   context: MetricExplainerContext;
 }
+
+const InlineSparkline: React.FC<{ config: SparklineConfig }> = ({ config }) => {
+  const valid = config.values.filter((v): v is number => v != null && Number.isFinite(v));
+  if (valid.length < 2) return null;
+
+  const w = 88;
+  const h = 24;
+  const padY = 3;
+  const allVals = config.baseline != null ? [...valid, config.baseline] : valid;
+  const min = Math.min(...allVals);
+  const max = Math.max(...allVals);
+  const span = max - min || 1;
+  const n = config.values.length;
+
+  const toX = (i: number) => (n > 1 ? (i / (n - 1)) * w : w / 2);
+  const toY = (v: number) => h - padY - ((v - min) / span) * (h - padY * 2);
+
+  let d = '';
+  let lastValid = false;
+  let lastPt: { x: number; y: number } | null = null;
+  for (let i = 0; i < n; i++) {
+    const v = config.values[i];
+    if (v == null || !Number.isFinite(v)) {
+      lastValid = false;
+      continue;
+    }
+    const x = toX(i);
+    const y = toY(v);
+    d += `${lastValid ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
+    lastValid = true;
+    lastPt = { x, y };
+  }
+
+  const stroke = config.color ?? '#64748b';
+  const baseY = config.baseline != null ? toY(config.baseline) : null;
+
+  return (
+    <div className="flex flex-col items-end shrink-0" title={`${config.label ?? '28d'} trend`}>
+      <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="overflow-visible">
+        {baseY != null && (
+          <line
+            x1={0}
+            y1={baseY}
+            x2={w}
+            y2={baseY}
+            stroke={stroke}
+            strokeOpacity={0.28}
+            strokeDasharray="2 2"
+            strokeWidth={1}
+          />
+        )}
+        <path
+          d={d}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        {lastPt && <circle cx={lastPt.x} cy={lastPt.y} r={2.2} fill={stroke} />}
+      </svg>
+      {config.label && (
+        <span className="mt-0.5 text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+          {config.label}
+        </span>
+      )}
+    </div>
+  );
+};
 
 export const MetricCard: React.FC<MetricCardProps> = ({
   metricKey,
@@ -24,6 +104,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   sublabel,
   badge,
   accentColor,
+  sparkline,
   context,
 }) => {
   const { openExplainer } = useApp();
@@ -54,21 +135,24 @@ export const MetricCard: React.FC<MetricCardProps> = ({
         </span>
       </div>
 
-      <div className="mt-2 flex items-baseline gap-2">
-        <span
-          className="text-2xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white"
-          style={accentColor ? { color: accentColor } : undefined}
-        >
-          {value}
-        </span>
-        {badge && (
+      <div className="mt-2 flex items-end justify-between gap-2">
+        <div className="min-w-0 flex flex-wrap items-baseline gap-2">
           <span
-            className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
-            style={{ backgroundColor: `${badge.color}20`, color: badge.color }}
+            className="text-2xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white"
+            style={accentColor ? { color: accentColor } : undefined}
           >
-            {badge.text}
+            {value}
           </span>
-        )}
+          {badge && (
+            <span
+              className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+              style={{ backgroundColor: `${badge.color}20`, color: badge.color }}
+            >
+              {badge.text}
+            </span>
+          )}
+        </div>
+        {sparkline && <InlineSparkline config={sparkline} />}
       </div>
 
       {sublabel && (

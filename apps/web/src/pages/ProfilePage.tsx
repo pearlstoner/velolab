@@ -40,6 +40,7 @@ import {
   type AnchorSource,
   type IntervalsSyncConfig,
   type MmpPoint,
+  type PriorBlockState,
   type ProfileSnapshot,
   type RiderSex,
   type ZoneDefinition,
@@ -88,6 +89,8 @@ export const ProfilePage: React.FC = () => {
   const [lthrSource, setLthrSource] = useState<AnchorSource>('estimated');
   const [gradualIntensityGuard, setGradualIntensityGuard] = useState(false);
   const [medicalContextNote, setMedicalContextNote] = useState('');
+  const [typicalWeeklyTss, setTypicalWeeklyTss] = useState('');
+  const [priorBlockState, setPriorBlockState] = useState<PriorBlockState>('normal');
   const [notes, setNotes] = useState('');
   const [powerZones, setPowerZones] = useState<ZoneDefinition[]>(DEFAULT_POWER_ZONES);
   const [hrZones, setHrZones] = useState<ZoneDefinition[]>(DEFAULT_HR_ZONES);
@@ -108,6 +111,8 @@ export const ProfilePage: React.FC = () => {
     setLthrSource(snap.lthrSource === 'tested' ? 'tested' : 'estimated');
     setGradualIntensityGuard(Boolean(snap.gradualIntensityGuard));
     setMedicalContextNote(snap.medicalContextNote ?? '');
+    setTypicalWeeklyTss(snap.typicalWeeklyTss != null ? String(Math.round(snap.typicalWeeklyTss)) : '');
+    setPriorBlockState(snap.priorBlockState ?? 'normal');
     setNotes(snap.notes ?? '');
     setPowerZones(snap.powerZones.length > 0 ? snap.powerZones : DEFAULT_POWER_ZONES);
     setHrZones(snap.hrZones.length > 0 ? snap.hrZones : DEFAULT_HR_ZONES);
@@ -224,6 +229,8 @@ export const ProfilePage: React.FC = () => {
         lthrSource,
         gradualIntensityGuard,
         medicalContextNote: medicalContextNote.trim() || null,
+        typicalWeeklyTss: typicalWeeklyTss.trim() ? Math.round(Number(typicalWeeklyTss)) : null,
+        priorBlockState,
         powerZones,
         hrZones,
         notes: notes.trim() || null,
@@ -930,6 +937,42 @@ export const ProfilePage: React.FC = () => {
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
             </div>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Typical Weekly TSS (PMC Prior)
+              </span>
+              <input
+                type="number"
+                min={50}
+                max={1200}
+                placeholder="e.g. 300 (default)"
+                value={typicalWeeklyTss}
+                onChange={(e) => setTypicalWeeklyTss(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+              <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                Seeds cold-start CTL (weekly ÷ 7) and anchors your 7-day load ratio. Decays naturally over 42 real days.
+              </span>
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                State Entering History (ATL Seed)
+              </span>
+              <select
+                value={priorBlockState}
+                onChange={(e) => setPriorBlockState(e.target.value as PriorBlockState)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              >
+                <option value="normal">Steady / Normal (ATL = 1.0× CTL)</option>
+                <option value="hard_block">Coming off Hard Block (ATL = 1.3× CTL)</option>
+                <option value="break">Returning from Break (ATL = 0.5× CTL)</option>
+              </select>
+              <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                Adjusts Day-1 acute fatigue prior so early TSB reflects how fresh or loaded you started.
+              </span>
+            </label>
           </div>
 
           {/* Anchor Audit Summary Table */}

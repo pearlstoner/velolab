@@ -25,6 +25,7 @@ import {
 } from '../analytics/metrics.js';
 import { computeEftpFromMmp, computeMmpCurve } from '../analytics/mmp.js';
 import {
+  computeAcuteLoadSummary,
   computePeriodComparison,
   computePersonalRecords,
   computePmcSeries,
@@ -221,11 +222,14 @@ describe('Power & Physiological Analytics', () => {
 
     const pmc = computePmcSeries(workouts, '2026-01-01', '2026-01-10');
     expect(pmc).toHaveLength(10);
-    // Day 1: CTL = 0 + 100/42 = 2.4, ATL = 0 + 100/7 = 14.3
-    expect(pmc[0].ctl).toBeCloseTo(2.4, 1);
-    expect(pmc[0].atl).toBeCloseTo(14.3, 1);
-    // Day 2 enters with negative TSB = 2.4 - 14.3 = -11.9 (optimal build)
-    expect(pmc[1].tsb).toBeLessThan(-10);
+    // Default prior: typicalWeeklyTss = 300 -> ctlSeed = 42.857, atlSeed = 42.857
+    // Day 1: CTL = 42.857 + (100 - 42.857)/42 = 44.2, ATL = 42.857 + (100 - 42.857)/7 = 51.0
+    expect(pmc[0].ctl).toBeCloseTo(44.2, 1);
+    expect(pmc[0].atl).toBeCloseTo(51.0, 1);
+    // Day 2 enters with negative TSB = 44.2 - 51.0 = -6.8 (calibrating)
+    expect(pmc[1].tsb).toBeCloseTo(-6.8, 1);
+    expect(pmc[0].isCalibrating).toBe(true);
+    expect(pmc[0].formZone).toBe('calibrating');
 
     const prs = computePersonalRecords(workouts);
     const pr5m = prs.records.find((r) => r.key === 'mmp_5m');
@@ -568,6 +572,9 @@ describe('Power & Physiological Analytics', () => {
         formZone: 'fresh' as const,
         acwr: 0.67,
         ctlRampRate: 2.0,
+        pmcConfidence: 0.75,
+        isCalibrating: false,
+        tsbRange: null,
       },
     ];
 
@@ -605,7 +612,7 @@ describe('Power & Physiological Analytics', () => {
     expect(restedReport.insights.some((i) => i.id === 'form_fresh')).toBe(true);
     expect(restedReport.insights.some((i) => i.id === 'wellness_recovery_strong')).toBe(true);
 
-    // Cold-start PMC (CTL < 15 / < 21d history): TSB < -20 should show calibration note, not deep fatigue alarm
+    // Cold-start PMC (calibrating): TSB < -20 should show calibration note, not deep fatigue alarm
     const pmcColdStart = [
       {
         date: '2026-03-05',
@@ -613,9 +620,12 @@ describe('Power & Physiological Analytics', () => {
         ctl: 7.2,
         atl: 35.0,
         tsb: -27.8,
-        formZone: 'high_risk' as const,
+        formZone: 'calibrating' as const,
         acwr: 4.86,
         ctlRampRate: 7.2,
+        pmcConfidence: 0.12,
+        isCalibrating: true,
+        tsbRange: [-36.6, -19.0] as [number, number],
       },
     ];
     const coldStartReport = computeCoachingReport({
@@ -740,7 +750,7 @@ describe('Power & Physiological Analytics', () => {
         }),
       ],
       pmc: [
-        { date: '2026-04-05', tss: 0, ctl: 8, atl: 34, tsb: -26, formZone: 'high_risk', acwr: 4.25, ctlRampRate: 8 },
+        { date: '2026-04-05', tss: 0, ctl: 8, atl: 34, tsb: -26, formZone: 'calibrating', acwr: 4.25, ctlRampRate: 8, pmcConfidence: 0.05, isCalibrating: true, tsbRange: [-35.5, -16.5] },
       ],
       profile: profile68,
       wellnessEntries: goodWellness,
@@ -761,7 +771,7 @@ describe('Power & Physiological Analytics', () => {
         mkSession(1, '2026-04-04', { workoutType: 'threshold', intensityFactor: 0.94, tss: 98 }),
       ],
       pmc: [
-        { date: '2026-04-05', tss: 0, ctl: 8, atl: 34, tsb: -26, formZone: 'high_risk', acwr: 4.25, ctlRampRate: 8 },
+        { date: '2026-04-05', tss: 0, ctl: 8, atl: 34, tsb: -26, formZone: 'calibrating', acwr: 4.25, ctlRampRate: 8, pmcConfidence: 0.05, isCalibrating: true, tsbRange: [-35.5, -16.5] },
       ],
       profile: {
         ...profile68,
@@ -784,7 +794,7 @@ describe('Power & Physiological Analytics', () => {
         mkSession(12, '2026-04-03', { workoutType: 'endurance', tss: 60 }),
       ],
       pmc: [
-        { date: '2026-04-05', tss: 0, ctl: 28, atl: 24, tsb: 4, formZone: 'gray', acwr: 0.86, ctlRampRate: 2.5 },
+        { date: '2026-04-05', tss: 0, ctl: 28, atl: 24, tsb: 4, formZone: 'gray', acwr: 0.86, ctlRampRate: 2.5, pmcConfidence: 0.75, isCalibrating: false, tsbRange: null },
       ],
       profile: profile68,
       wellnessEntries: goodWellness,
@@ -806,7 +816,7 @@ describe('Power & Physiological Analytics', () => {
     const strainedRec = computeNextWorkoutRecommendation({
       allWorkouts: [mkSession(20, '2026-04-04', { workoutType: 'endurance', tss: 60 })],
       pmc: [
-        { date: '2026-04-05', tss: 0, ctl: 25, atl: 30, tsb: -5, formZone: 'gray', acwr: 1.2, ctlRampRate: 2 },
+        { date: '2026-04-05', tss: 0, ctl: 25, atl: 30, tsb: -5, formZone: 'gray', acwr: 1.2, ctlRampRate: 2, pmcConfidence: 0.75, isCalibrating: false, tsbRange: null },
       ],
       profile: profile68,
       wellnessEntries: strainedWellness,
@@ -827,7 +837,7 @@ describe('Power & Physiological Analytics', () => {
         mkSession(32, '2026-03-24', { tss: 220 }),
       ],
       pmc: [
-        { date: '2026-03-31', tss: 0, ctl: 26, atl: 25, tsb: 1, formZone: 'gray', acwr: 0.96, ctlRampRate: 3 },
+        { date: '2026-03-31', tss: 0, ctl: 26, atl: 25, tsb: 1, formZone: 'gray', acwr: 0.96, ctlRampRate: 3, pmcConfidence: 0.75, isCalibrating: false, tsbRange: null },
       ],
       profile: profile68,
       wellnessEntries: goodWellness,
@@ -910,7 +920,7 @@ describe('Power & Physiological Analytics', () => {
     ];
     const legPriorityRec = computeNextWorkoutRecommendation({
       allWorkouts: twoUpperSessions,
-      pmc: [{ date: '2026-04-05', tss: 0, ctl: 20, atl: 18, tsb: 2, formZone: 'gray', acwr: 0.9, ctlRampRate: 2 }],
+      pmc: [{ date: '2026-04-05', tss: 0, ctl: 20, atl: 18, tsb: 2, formZone: 'gray', acwr: 0.9, ctlRampRate: 2, pmcConfidence: 0.75, isCalibrating: false, tsbRange: null }],
       profile: { ...profile68, lt1PowerWatts: 120, lt1HrBpm: 125 },
       wellnessEntries: goodWellness,
       wellnessBaseline: goodBaseline,
@@ -935,5 +945,237 @@ describe('Power & Physiological Analytics', () => {
     expect(goals.flaggedStrengthSetCount).toBe(1);
     expect(goals.wPerKgFromWatts).toBeGreaterThan(0);
     expect(goals.wPerKgFromWeight).toBeGreaterThan(0);
+  });
+
+  it('Round 3 §A: seeded PMC ATL prior states, narrowing TSB range, strength-inclusive acute load, agreement rule, and Dec 2–10 replay', () => {
+    const mkWork = (
+      id: number,
+      date: string,
+      opts: Partial<WorkoutSummary> = {}
+    ): WorkoutSummary => ({
+      id,
+      fileHash: `r3-${id}`,
+      sourceFilename: `r3-${id}.fit`,
+      startedAt: `${date}T10:00:00Z`,
+      endedAt: `${date}T11:00:00Z`,
+      title: `Session ${id}`,
+      workoutType: 'endurance',
+      workoutTypeManual: false,
+      rpe: 6,
+      notes: null,
+      isDemo: false,
+      routeName: null,
+      durationSec: 3600,
+      movingSec: 3600,
+      distanceM: 28000,
+      elevationGainM: 250,
+      elevationLossM: 250,
+      avgPower: 115,
+      maxPower: 220,
+      normalizedPower: 120,
+      intensityFactor: 0.78,
+      tss: 60,
+      tssSource: 'power',
+      variabilityIndex: 1.04,
+      workKj: 414,
+      wPerKg: 1.44,
+      eftpWatts: 153,
+      avgHr: 122,
+      maxHr: 145,
+      efficiencyFactor: 0.98,
+      aerobicDecouplingPct: 3.1,
+      avgCadence: 84,
+      maxCadence: 98,
+      avgSpeedMps: 7.8,
+      maxSpeedMps: 12,
+      draftStats: {
+        hasDraft: false,
+        avgDraftPct: null,
+        maxDraftPct: null,
+        draftingTimeSec: 0,
+        draftingPctOfRide: null,
+        avgPowerDrafting: null,
+        avgPowerSolo: null,
+      },
+      firstHalf: null,
+      secondHalf: null,
+      calories: 414,
+      hasPower2: false,
+      hasLrBalance: false,
+      hasCoreTemp: false,
+      hasGps: false,
+      startLat: null,
+      startLng: null,
+      bounds: null,
+      ftpUsed: 153,
+      weightUsedKg: 83.5,
+      lthrUsed: 150,
+      mmp: [],
+      powerZones: [],
+      hrZones: [],
+      isCroppedSubset: false,
+      parentWorkoutId: null,
+      strengthExercises: [],
+      createdAt: `${date}T11:00:00Z`,
+      ...opts,
+    });
+
+    // 1) Prove Day-1 ATL strictly differs between normal (1.0x), hard_block (1.3x), and break (0.5x),
+    //    and synthetic prior days are never returned in the series.
+    const singleDay = [mkWork(1, '2026-12-02', { tss: 70 })];
+    const pmcNormal = computePmcSeries(singleDay, undefined, '2026-12-02', {
+      typicalWeeklyTss: 245, // CTL seed = 35
+      priorBlockState: 'normal',
+    });
+    const pmcHard = computePmcSeries(singleDay, undefined, '2026-12-02', {
+      typicalWeeklyTss: 245,
+      priorBlockState: 'hard_block',
+    });
+    const pmcBreak = computePmcSeries(singleDay, undefined, '2026-12-02', {
+      typicalWeeklyTss: 245,
+      priorBlockState: 'break',
+    });
+    expect(pmcNormal).toHaveLength(1);
+    expect(pmcNormal[0].date).toBe('2026-12-02'); // No synthetic days leaked
+    expect(pmcBreak[0].atl).toBeLessThan(pmcNormal[0].atl);
+    expect(pmcNormal[0].atl).toBeLessThan(pmcHard[0].atl);
+    expect(pmcBreak[0].tsb).toBeGreaterThan(pmcNormal[0].tsb);
+    expect(pmcNormal[0].tsb).toBeGreaterThan(pmcHard[0].tsb);
+
+    // 2) Prove TSB uncertainty range narrows as pmcConfidence grows, and form zones activate at >= 0.6
+    const longSpan = [
+      mkWork(2, '2026-10-01', { tss: 60 }),
+      mkWork(3, '2026-11-15', { tss: 60 }),
+    ];
+    const pmcLong = computePmcSeries(longSpan, '2026-10-01', '2026-11-15', {
+      typicalWeeklyTss: 300,
+    });
+    const day3 = pmcLong[2];
+    const day35 = pmcLong[34];
+    const day42 = pmcLong[41];
+    expect(day3.isCalibrating).toBe(true);
+    expect(day35.isCalibrating).toBe(true);
+    expect(day3.tsbRange).not.toBeNull();
+    expect(day35.tsbRange).not.toBeNull();
+    const widthDay3 = day3.tsbRange![1] - day3.tsbRange![0];
+    const widthDay35 = day35.tsbRange![1] - day35.tsbRange![0];
+    expect(widthDay35).toBeLessThan(widthDay3);
+    expect(day42.pmcConfidence).toBeGreaterThanOrEqual(0.6);
+    expect(day42.isCalibrating).toBe(false);
+    expect(day42.tsbRange).toBeNull();
+    expect(day42.formZone).not.toBe('calibrating');
+
+    // 3) Replay Dec 2–10 acceptance scenario:
+    //    438 TSS across Dec 2–9 (including a leg-strength session), CTL seed 35 (245/wk),
+    //    and 8.35h sleep + HRV in baseline on Dec 10.
+    const decWorkouts: WorkoutSummary[] = [
+      mkWork(10, '2026-12-02', { tss: 78, intensityFactor: 0.86, workoutType: 'sweet_spot' }),
+      mkWork(11, '2026-12-03', { tss: 64, intensityFactor: 0.78, workoutType: 'endurance' }),
+      mkWork(12, '2026-12-04', {
+        workoutType: 'strength',
+        tss: 42,
+        intensityFactor: null,
+        strengthExercises: [{ name: 'Squat', muscleGroup: 'legs', sets: 3, reps: 8, weightKg: 60 }],
+      }),
+      mkWork(13, '2026-12-05', { tss: 92, intensityFactor: 0.9, workoutType: 'threshold' }),
+      mkWork(14, '2026-12-06', { tss: 58, intensityFactor: 0.75, workoutType: 'endurance' }),
+      mkWork(15, '2026-12-07', { tss: 62, intensityFactor: 0.76, workoutType: 'endurance' }),
+      mkWork(16, '2026-12-08', { tss: 42, intensityFactor: 0.72, workoutType: 'endurance' }),
+      // Dec 9 rest (0 TSS), total Dec 2–9 = 438 TSS
+    ];
+    const pmcDec = computePmcSeries(decWorkouts, '2026-12-02', '2026-12-10', {
+      typicalWeeklyTss: 245, // CTL seed = 35
+      priorBlockState: 'normal',
+    });
+    const dec10 = pmcDec[pmcDec.length - 1];
+    expect(dec10.date).toBe('2026-12-10');
+    // TSB ≈ -5 (definitely not -30.6 and no red high_risk zone!)
+    expect(dec10.tsb).toBeGreaterThan(-12);
+    expect(dec10.tsb).toBeLessThan(2);
+    expect(dec10.isCalibrating).toBe(true);
+    expect(dec10.formZone).toBe('calibrating');
+
+    const mkWell = (date: string, sleepHrs: number, hrv: number, rhr: number): DailyWellness => ({
+      date,
+      sleepSecs: Math.round(sleepHrs * 3600),
+      sleepScore: 85,
+      sleepQuality: 4,
+      hrv,
+      hrvSdnn: null,
+      restingHr: rhr,
+      weightKg: 83.5,
+      steps: 8000,
+      readiness: 80,
+      source: 'intervals',
+      updatedAt: `${date}T08:00:00Z`,
+    });
+    const calmWellness = [
+      mkWell('2026-12-05', 7.5, 42, 48),
+      mkWell('2026-12-06', 7.6, 44, 48),
+      mkWell('2026-12-07', 7.4, 41, 49),
+      mkWell('2026-12-08', 7.8, 43, 48),
+      mkWell('2026-12-09', 7.9, 45, 47),
+      mkWell('2026-12-10', 8.35, 44, 48),
+    ];
+    const calmBaseline = computeWellnessBaseline(calmWellness);
+    const profile68: ProfileSnapshot = {
+      ...TEST_PROFILE,
+      ftpWatts: 153,
+      weightKg: 83.5,
+      maxHr: 170,
+      restingHr: 58,
+      lthr: 150,
+      birthYear: 1958,
+      sex: 'male',
+      typicalWeeklyTss: 245,
+      priorBlockState: 'normal',
+    };
+
+    const acuteDec = computeAcuteLoadSummary({
+      allWorkouts: decWorkouts,
+      pmc: pmcDec,
+      profile: profile68,
+      wellnessEntries: calmWellness,
+      wellnessBaseline: calmBaseline,
+      referenceDate: '2026-12-10',
+    });
+    // Leg-strength session (42 TSS) is included in 7-day load (Dec 4..10 = 42+92+58+62+42 = 296)
+    // and counted as a hard day alongside the threshold ride!
+    expect(acuteDec.tss7d).toBe(296);
+    expect(acuteDec.hardDays7d).toBe(2); // Dec 4 legs + Dec 5 threshold
+    expect(acuteDec.loadRatio7d).toBeGreaterThan(1.2);
+    expect(acuteDec.agreementState).toBe('peripheral_load');
+    expect(acuteDec.agreementLabel).toBe('Peripheral Load — Keep It Aerobic');
+
+    const recDec10 = computeNextWorkoutRecommendation({
+      allWorkouts: decWorkouts,
+      pmc: pmcDec,
+      profile: profile68,
+      wellnessEntries: calmWellness,
+      wellnessBaseline: calmBaseline,
+      acuteLoad: acuteDec,
+      referenceDate: '2026-12-10',
+    });
+    expect(recDec10.readinessLabel).toBe('Peripheral Load — Keep It Aerobic');
+    expect(recDec10.readinessTone).not.toBe('caution');
+
+    // 4) Agreement Rule: systemic_critical ONLY when high load AND pinned wellness thresholds agree
+    //    (HRV < band low, RHR >= +5 bpm, sleep < 6.5h)
+    const strainedDecWellness = [
+      ...calmWellness.slice(0, -1),
+      mkWell('2026-12-10', 5.8, 31, 54), // sleep < 6.5h, HRV < bandLow, RHR +6 bpm over ~48
+    ];
+    const acuteStrained = computeAcuteLoadSummary({
+      allWorkouts: decWorkouts,
+      pmc: pmcDec,
+      profile: profile68,
+      wellnessEntries: strainedDecWellness,
+      wellnessBaseline: computeWellnessBaseline(strainedDecWellness),
+      referenceDate: '2026-12-10',
+    });
+    expect(acuteStrained.wellnessSignals.hrvSuppressed).toBe(true);
+    expect(acuteStrained.wellnessSignals.rhrElevated).toBe(true);
+    expect(acuteStrained.wellnessSignals.sleepShort).toBe(true);
+    expect(acuteStrained.agreementState).toBe('systemic_critical');
   });
 });

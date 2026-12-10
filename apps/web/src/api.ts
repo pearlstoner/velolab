@@ -1,4 +1,5 @@
 import type {
+  AcuteLoadSummary,
   AnchorSource,
   CoachingReport,
   DailyWellness,
@@ -13,6 +14,7 @@ import type {
   PeriodSummary,
   PersonalRecord,
   PmcPoint,
+  PriorBlockState,
   ProfileSnapshot,
   RecoveryEstimate,
   RecoveryPerformanceComparison,
@@ -63,6 +65,7 @@ export interface OverviewResponse {
   period: PeriodSummary;
   comparisonPeriod: PeriodSummary | null;
   pmc: PmcPoint[];
+  acuteLoad?: AcuteLoadSummary;
   allTimeMmp: MmpPoint[];
   personalRecords: PersonalRecord[];
   prsByWorkoutId: Record<number, PersonalRecord[]>;
@@ -106,6 +109,8 @@ export interface SaveProfilePayload {
   lthrSource?: AnchorSource;
   gradualIntensityGuard?: boolean;
   medicalContextNote?: string | null;
+  typicalWeeklyTss?: number | null;
+  priorBlockState?: PriorBlockState;
   powerZones?: ZoneDefinition[];
   hrZones?: ZoneDefinition[];
   notes?: string | null;

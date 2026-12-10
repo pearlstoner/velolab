@@ -61,6 +61,7 @@ export interface ZoneDefinition {
 }
 
 export type AnchorSource = 'estimated' | 'tested';
+export type PriorBlockState = 'normal' | 'hard_block' | 'break';
 
 export interface ProfileSnapshot {
   id: number;
@@ -85,6 +86,10 @@ export interface ProfileSnapshot {
   gradualIntensityGuard?: boolean;
   /** Optional rider health/medical context note */
   medicalContextNote?: string | null;
+  /** Prior typical weekly TSS used to seed cold-start PMC (defaults to 300 if unset) */
+  typicalWeeklyTss?: number | null;
+  /** Prior training state entering logged history: normal (1.0x ATL), hard_block (1.3x), break (0.5x) */
+  priorBlockState?: PriorBlockState;
   powerZones: ZoneDefinition[];
   hrZones: ZoneDefinition[];
   notes: string | null;
@@ -419,7 +424,7 @@ export interface WorkoutStreams {
   coreTempC: (number | null)[];
 }
 
-export type FormZone = 'high_risk' | 'optimal' | 'gray' | 'fresh' | 'transition';
+export type FormZone = 'high_risk' | 'optimal' | 'gray' | 'fresh' | 'transition' | 'calibrating';
 
 export interface PmcPoint {
   date: string; // YYYY-MM-DD
@@ -430,6 +435,68 @@ export interface PmcPoint {
   acwr: number | null; // ATL / CTL (null when CTL < 10)
   ctlRampRate: number | null; // CTL_today - CTL_7d_ago (pts/week)
   formZone: FormZone;
+  /** Real-data weight fraction (0..1); decays synthetic prior naturally over 42 real days */
+  pmcConfidence: number;
+  /** True while pmcConfidence < 0.6 — form-zone alarm colors are suppressed */
+  isCalibrating: boolean;
+  /** Uncertainty range [low, high] around TSB while calibrating; narrows as pmcConfidence grows; null once calibrated */
+  tsbRange: [number, number] | null;
+}
+
+export type FatigueAgreementState =
+  | 'systemic_critical'
+  | 'peripheral_load'
+  | 'caution_mixed'
+  | 'normal';
+
+export interface AcuteLoadSummary {
+  asOfDate: string;
+  /** Total 7-day load (all workouts including rides, strength, hikes) */
+  tss7d: number;
+  /** Previous 7-day load (days -14 to -8), or null if no prior real-week data */
+  prevTss7d: number | null;
+  /** Typical weekly TSS used as baseline (profile.typicalWeeklyTss ?? 300) */
+  typicalWeeklyTss: number;
+  /** Whether typicalWeeklyTss came from profile or default 300 estimate */
+  typicalWeeklyTssIsEstimate: boolean;
+  /** CTL seed used for cold-start prior (typicalWeeklyTss / 7) */
+  ctlSeed: number;
+  /** ATL seed entering Day 1 of real history */
+  atlSeed: number;
+  /** 7-day load / typicalWeeklyTss */
+  loadRatio7d: number;
+  /** 'normal' | 'spike' (>1.25) | 'jeopardy' (>1.50) */
+  loadRatioStatus: 'normal' | 'spike' | 'jeopardy';
+  /** Week-over-week load % change when prior week had real load (>50 TSS), else null */
+  wowRampPct: number | null;
+  /** True when WoW load > +20% OR (calibrated CTL ramp > 5 pts/wk) */
+  rampCaution: boolean;
+  rampReason: string | null;
+  /** Foster monotony = mean(daily load 7d) / SD(daily load 7d) */
+  monotony7d: number;
+  /** Foster strain = tss7d * monotony7d */
+  strain7d: number;
+  /** True when monotony > 2.0 alongside elevated load (loadRatio7d > 1.15) */
+  monotonyRisk: boolean;
+  /** Hard sessions (quality ride, TSS >= 90, or leg strength) in rolling 7d & 14d */
+  hardDays7d: number;
+  hardDays14d: number;
+  /** Number of <48h back-to-back hard-session spacing violations in last 14d */
+  spacingViolations14d: number;
+  /** Explicit wellness signals evaluated against pinned thresholds */
+  wellnessSignals: {
+    hrvSuppressed: boolean;
+    rhrElevated: boolean;
+    sleepShort: boolean;
+    firedLabels: string[];
+  };
+  /** Explicit Agreement Rule verdict — TSB alone can never produce systemic_critical */
+  agreementState: FatigueAgreementState;
+  agreementLabel: string;
+  agreementDetail: string;
+  /** Latest real-data confidence fraction (0..1) */
+  pmcConfidence: number;
+  isCalibrating: boolean;
 }
 
 export interface MonodCpModel {

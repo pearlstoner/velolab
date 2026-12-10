@@ -10,6 +10,7 @@ import {
   type GeoBounds,
   type HalfSplitStats,
   type MmpPoint,
+  type PriorBlockState,
   type ProfileSnapshot,
   type RiderSex,
   type StrengthExercise,
@@ -37,6 +38,8 @@ export interface CreateProfileInput {
   lthrSource?: AnchorSource;
   gradualIntensityGuard?: boolean;
   medicalContextNote?: string | null;
+  typicalWeeklyTss?: number | null;
+  priorBlockState?: PriorBlockState;
   powerZones?: ZoneDefinition[];
   hrZones?: ZoneDefinition[];
   notes?: string | null;
@@ -78,6 +81,8 @@ interface RawProfileRow {
   lthr_source: string | null;
   gradual_intensity_guard: number | null;
   medical_context_note: string | null;
+  typical_weekly_tss: number | null;
+  prior_block_state: string | null;
   power_zones_json: string;
   hr_zones_json: string;
   notes: string | null;
@@ -179,6 +184,12 @@ function mapProfileRow(row: RawProfileRow): ProfileSnapshot {
     lthrSource: (row.lthr_source === 'tested' ? 'tested' : 'estimated') as AnchorSource,
     gradualIntensityGuard: Boolean(row.gradual_intensity_guard),
     medicalContextNote: row.medical_context_note ?? null,
+    typicalWeeklyTss: row.typical_weekly_tss ?? null,
+    priorBlockState: (
+      row.prior_block_state === 'hard_block' || row.prior_block_state === 'break'
+        ? row.prior_block_state
+        : 'normal'
+    ) as PriorBlockState,
     powerZones: JSON.parse(row.power_zones_json) as ZoneDefinition[],
     hrZones: JSON.parse(row.hr_zones_json) as ZoneDefinition[],
     notes: row.notes,
@@ -453,6 +464,12 @@ export class VeloDatabase {
     if (!profileCols.has('medical_context_note')) {
       this.db.exec('ALTER TABLE profile_snapshots ADD COLUMN medical_context_note TEXT');
     }
+    if (!profileCols.has('typical_weekly_tss')) {
+      this.db.exec('ALTER TABLE profile_snapshots ADD COLUMN typical_weekly_tss REAL');
+    }
+    if (!profileCols.has('prior_block_state')) {
+      this.db.exec("ALTER TABLE profile_snapshots ADD COLUMN prior_block_state TEXT DEFAULT 'normal'");
+    }
 
     const workoutCols = new Set(
       (this.db.prepare('PRAGMA table_info(workouts)').all() as Array<{ name: string }>).map(
@@ -519,9 +536,9 @@ export class VeloDatabase {
       INSERT INTO profile_snapshots (
         effective_date, ftp_watts, weight_kg, max_hr, resting_hr, lthr,
         birth_year, sex, lt1_power_watts, lt1_hr_bpm, ftp_source, lthr_source,
-        gradual_intensity_guard, medical_context_note,
+        gradual_intensity_guard, medical_context_note, typical_weekly_tss, prior_block_state,
         power_zones_json, hr_zones_json, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(effective_date) DO UPDATE SET
         ftp_watts = excluded.ftp_watts,
         weight_kg = excluded.weight_kg,
@@ -536,6 +553,8 @@ export class VeloDatabase {
         lthr_source = excluded.lthr_source,
         gradual_intensity_guard = excluded.gradual_intensity_guard,
         medical_context_note = excluded.medical_context_note,
+        typical_weekly_tss = excluded.typical_weekly_tss,
+        prior_block_state = excluded.prior_block_state,
         power_zones_json = excluded.power_zones_json,
         hr_zones_json = excluded.hr_zones_json,
         notes = excluded.notes
@@ -556,6 +575,8 @@ export class VeloDatabase {
       input.lthrSource ?? 'estimated',
       input.gradualIntensityGuard ? 1 : 0,
       input.medicalContextNote ?? null,
+      input.typicalWeeklyTss ?? null,
+      input.priorBlockState ?? 'normal',
       JSON.stringify(powerZones),
       JSON.stringify(hrZones),
       input.notes ?? null

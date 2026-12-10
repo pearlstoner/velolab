@@ -6,6 +6,7 @@ import {
   estimateVo2Max,
   evaluateVo2Max,
   getAgeBracket,
+  type AcuteLoadSummary,
   type CoachingInsight,
   type CoachingReport,
   type CoachingWeeklySummary,
@@ -16,6 +17,7 @@ import {
   type WellnessBaseline,
   type WorkoutSummary,
 } from '@velolab/shared';
+import { computeAcuteLoadSummary } from './pmc.js';
 
 function avg(nums: number[]): number | null {
   if (nums.length === 0) return null;
@@ -35,6 +37,7 @@ export function computeCoachingReport(params: {
   profile: ProfileSnapshot;
   wellnessEntries?: DailyWellness[];
   wellnessBaseline?: WellnessBaseline | null;
+  acuteLoad?: AcuteLoadSummary | null;
 }): CoachingReport {
   const {
     periodWorkouts,
@@ -45,6 +48,15 @@ export function computeCoachingReport(params: {
     wellnessEntries = [],
     wellnessBaseline = null,
   } = params;
+  const acuteLoad =
+    params.acuteLoad ??
+    computeAcuteLoadSummary({
+      allWorkouts,
+      pmc,
+      profile,
+      wellnessEntries,
+      wellnessBaseline,
+    });
   const age = ageFromBirthYear(profile.birthYear);
   const isMasters60 = age != null && age >= 60;
   const isMasters50 = age != null && age >= 50;
@@ -299,68 +311,50 @@ export function computeCoachingReport(params: {
     }
   }
 
-  // 4) Fatigue, Form (TSB) & Masters Recovery Spacing
+  // 4) Fatigue, Form (TSB), Agreement Rule & Acute Load Intelligence
   const latestPmc = pmc[pmc.length - 1] ?? null;
   if (latestPmc) {
     const tsbLimit = isMasters60 ? -20 : -30;
-    const nonCroppedAll = allWorkouts.filter((w) => !w.isCroppedSubset);
-    let historySpanDays = 0;
-    if (nonCroppedAll.length >= 2) {
-      const timestamps = nonCroppedAll.map((w) =>
-        new Date(w.startedAt.slice(0, 10)).getTime()
-      );
-      historySpanDays = Math.round(
-        (Math.max(...timestamps) - Math.min(...timestamps)) / 86400000
-      );
-    }
-    const isPmcWarmingUp = latestPmc.ctl < 15 || historySpanDays < 21;
+    const isPmcWarmingUp = latestPmc.isCalibrating;
 
-    if (latestPmc.tsb < tsbLimit) {
+    if (acuteLoad.agreementState === 'systemic_critical') {
+      insights.push({
+        id: 'fatigue_high',
+        category: 'do_less',
+        tone: 'caution',
+        title: 'Systemic Fatigue — Rest Needed',
+        metricBadge: `${Math.round(acuteLoad.tss7d)} TSS (${acuteLoad.loadRatio7d.toFixed(2)}×) · Wellness Low`,
+        summary: acuteLoad.agreementDetail,
+        action: 'Take 1–2 rest days or a gentle 30-min Z1 spin so your body absorbs the recent work.',
+      });
+    } else if (latestPmc.tsb < tsbLimit) {
       if (isPmcWarmingUp) {
-        const wellnessNote =
-          sleepAvg7d != null || latestHrv != null
-            ? ` Your overnight signals (${[
-                sleepAvg7d != null ? `${sleepAvg7d.toFixed(1)}h 7d sleep` : null,
-                latestHrv != null ? `HRV ${Math.round(latestHrv)} ms` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}) are a more reliable recovery guide right now.`
-            : '';
+        const rangeLabel = latestPmc.tsbRange
+          ? ` (${latestPmc.tsbRange[0].toFixed(0)} to ${latestPmc.tsbRange[1].toFixed(0)})`
+          : '';
         insights.push({
           id: 'pmc_calibrating',
           category: 'do_more',
           tone: 'focus',
           title: 'PMC Baseline Still Calibrating',
-          metricBadge: `CTL ${latestPmc.ctl.toFixed(1)} · TSB ${latestPmc.tsb.toFixed(1)}`,
-          summary: `Form (TSB ${latestPmc.tsb.toFixed(1)}) looks artificially deep because Fitness (CTL) starts at 0 and takes 3–4 weeks of logged rides to catch up to your true baseline.${wellnessNote}`,
+          metricBadge: `TSB ${latestPmc.tsb.toFixed(1)}${rangeLabel} · ${Math.round(latestPmc.pmcConfidence * 100)}% real`,
+          summary: `Form (TSB ${latestPmc.tsb.toFixed(1)}) is still calibrating from your typical-week prior (${Math.round(latestPmc.pmcConfidence * 100)}% real-data weight). Form zones activate at 60% real weight.`,
           action:
-            'Keep logging rides and tag RPE in the Workout Journal; guide recovery by overnight HRV, sleep, and how your legs feel until CTL stabilizes.',
+            'Guide recovery by 7-day load ratio, overnight HRV/RHR, sleep, and how your legs feel until PMC finishes calibrating.',
         });
       } else {
-        const wellnessCorroboration =
-          recoveryStrain || sleepShort7d
-            ? ` Overnight wellness (${[
-                sleepAvg7d != null ? `${sleepAvg7d.toFixed(1)}h 7d sleep` : null,
-                hrvStatus === 'below' && latestHrv != null ? `HRV ${Math.round(latestHrv)} ms` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}) backs this up.`
-            : '';
+        // Agreement Rule: TSB alone NEVER implies systemic critical fatigue when wellness is calm
         insights.push({
-          id: 'fatigue_high',
+          id: 'fatigue_peripheral',
           category: 'do_less',
-          tone: 'caution',
-          title: 'Back Off — Fatigue Is Running High',
-          metricBadge: `TSB ${latestPmc.tsb.toFixed(1)}`,
-          summary:
-            (isMasters60
-              ? `Your Form (TSB ${latestPmc.tsb.toFixed(1)}) has dipped below the −20 guideline for ${bracket.label} riders. Deep fatigue blunts adaptation.`
-              : `Your Form (TSB ${latestPmc.tsb.toFixed(1)}) is in the high-risk overreaching zone.`) +
-            wellnessCorroboration,
-          action: 'Take 1–2 rest days or a gentle 30-min Z1 spin so your body absorbs the recent work.',
+          tone: 'focus',
+          title: 'Peripheral Load — Keep It Aerobic',
+          metricBadge: `TSB ${latestPmc.tsb.toFixed(1)} · Wellness Calm`,
+          summary: `Your Form (TSB ${latestPmc.tsb.toFixed(1)}) shows accumulated training load, but overnight sleep, HRV, and RHR remain calm. This points to peripheral/muscular fatigue rather than systemic overload.`,
+          action: 'Keep rides aerobic (Zone 2) or take an easy spin until legs feel snappy again.',
         });
       }
-    } else if (latestPmc.tsb >= 5 && latestPmc.tsb <= 25 && allWorkouts.length >= 5) {
+    } else if (!isPmcWarmingUp && latestPmc.tsb >= 5 && latestPmc.tsb <= 25 && allWorkouts.length >= 5) {
       if (recoveryStrain || (hrvStatus === 'below' && sleepShort7d)) {
         insights.push({
           id: 'form_fresh_mixed',
@@ -475,37 +469,27 @@ export function computeCoachingReport(params: {
     }
   }
 
-  // 4c) Dense 7-day Load Spike Check (flags high TSS/IF weeks before fatigue snowballs)
-  const cyclingRides = rides.filter((w) => w.workoutType !== 'strength' && w.workoutType !== 'hike');
-  if (cyclingRides.length >= 2) {
-    const latestRideDate = cyclingRides[cyclingRides.length - 1].startedAt.slice(0, 10);
-    const latestTs = new Date(`${latestRideDate}T00:00:00Z`).getTime();
-    const last7dRides = cyclingRides.filter((w) => {
-      const ts = new Date(`${w.startedAt.slice(0, 10)}T00:00:00Z`).getTime();
-      return latestTs - ts <= 7 * 86400000;
+  // 4c) Dense 7-day Load Spike, Monotony & Ramp Check (works with limited history, incl. strength)
+  if (acuteLoad.loadRatioStatus !== 'normal' || acuteLoad.monotonyRisk || acuteLoad.rampCaution) {
+    const badgeParts = [
+      `${Math.round(acuteLoad.tss7d)} TSS (${acuteLoad.loadRatio7d.toFixed(2)}×)`,
+      acuteLoad.monotonyRisk ? `Monotony ${acuteLoad.monotony7d.toFixed(1)}` : null,
+    ].filter(Boolean);
+    insights.push({
+      id: 'dense_load_week',
+      category: 'do_less',
+      tone: acuteLoad.loadRatioStatus === 'jeopardy' ? 'caution' : 'focus',
+      title:
+        acuteLoad.loadRatioStatus === 'jeopardy'
+          ? 'High 7-Day Load Jeopardy (>1.5× Typical)'
+          : acuteLoad.monotonyRisk
+            ? 'High Training Monotony & Strain'
+            : 'Dense 7-Day Load Spike',
+      metricBadge: badgeParts.join(' · '),
+      summary: `${acuteLoad.agreementDetail}${acuteLoad.rampReason ? ` ${acuteLoad.rampReason}.` : ''}`,
+      action:
+        'Follow this block with 1–2 full rest days or gentle Zone 2 spins (rest days also lower Foster monotony and protect adaptation).',
     });
-    const tss7d = last7dRides.reduce((s, w) => s + (w.tss ?? 0), 0);
-    const avgIf7d = avg(
-      last7dRides.map((w) => w.intensityFactor).filter((v): v is number => v != null)
-    );
-    const ctlNow = latestPmc?.ctl ?? 0;
-    if (
-      (tss7d >= 300 && avgIf7d != null && avgIf7d >= 0.85) ||
-      (ctlNow < 20 && tss7d >= 260 && last7dRides.length >= 3)
-    ) {
-      insights.push({
-        id: 'dense_load_week',
-        category: 'do_less',
-        tone: 'caution',
-        title: 'Dense 7-Day Load Spike',
-        metricBadge: `${Math.round(tss7d)} TSS · ${last7dRides.length} rides`,
-        summary: `You stacked ${Math.round(tss7d)} TSS across ${last7dRides.length} rides in 7 days${
-          avgIf7d != null ? ` (avg IF ${avgIf7d.toFixed(2)})` : ''
-        } on a CTL of ${ctlNow.toFixed(1)}. High-density weeks carry elevated peripheral fatigue risk.`,
-        action:
-          'Follow this block with 1–2 full rest days or gentle Zone 2 spins so your muscles and joints absorb the work cleanly.',
-      });
-    }
   }
 
   // 5) Cadence & Pacing Smoothness

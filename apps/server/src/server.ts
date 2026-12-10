@@ -39,6 +39,7 @@ import {
 import { computeImpliedProfileMetrics } from './analytics/implied.js';
 import { mergeMmpCurves } from './analytics/mmp.js';
 import {
+  computeAcuteLoadSummary,
   computePeriodComparison,
   computePeriodSummary,
   computePersonalRecords,
@@ -506,7 +507,11 @@ export async function buildServer(
       const cpMetrics = streams ? computeRideCpAndWBal(streams, cpModel).metrics : null;
 
       const prsForWorkout = byWorkoutId[id] ?? [];
-      const pmcAll = computePmcSeries(allWorkouts);
+      const latestProfile = db.getProfileForDate(new Date().toISOString().slice(0, 10));
+      const pmcAll = computePmcSeries(allWorkouts, undefined, undefined, {
+        typicalWeeklyTss: latestProfile.typicalWeeklyTss,
+        priorBlockState: latestProfile.priorBlockState,
+      });
       const allWellness = db.listDailyWellness();
       const wellnessBaseline = computeWellnessBaseline(allWellness);
       const dayWellness = db.getDailyWellnessByDate(workout.startedAt.slice(0, 10));
@@ -788,17 +793,24 @@ export async function buildServer(
     const startDate = request.query.startDate || defaultStart;
     const endDate = request.query.endDate || today;
 
-    const period = computePeriodSummary(allWorkouts, startDate, endDate);
+    const currentProfile = db.getProfileForDate(today);
+    const pmcSeed = {
+      typicalWeeklyTss: currentProfile.typicalWeeklyTss,
+      priorBlockState: currentProfile.priorBlockState,
+    };
+
+    const period = computePeriodSummary(allWorkouts, startDate, endDate, pmcSeed);
     const comparisonPeriod =
       request.query.compareStartDate && request.query.compareEndDate
         ? computePeriodSummary(
             allWorkouts,
             request.query.compareStartDate,
-            request.query.compareEndDate
+            request.query.compareEndDate,
+            pmcSeed
           )
         : null;
 
-    const pmc = computePmcSeries(allWorkouts, startDate, endDate);
+    const pmc = computePmcSeries(allWorkouts, startDate, endDate, pmcSeed);
     const allTimeMmp = mergeMmpCurves(allWorkouts.map((w) => w.mmp));
     const { records: personalRecords, byWorkoutId: prsByWorkoutId } =
       computePersonalRecords(allWorkouts);
@@ -807,7 +819,6 @@ export async function buildServer(
       const d = w.startedAt.slice(0, 10);
       return d >= startDate && d <= endDate;
     });
-    const currentProfile = db.getProfileForDate(today);
     const weeklyTrend = buildWeeklyTrend(periodWorkouts, currentProfile);
     const eftpSuggestions = findEftpSuggestions(allWorkouts, currentProfile);
     const impliedProfile = computeImpliedProfileMetrics(allWorkouts, currentProfile);
@@ -818,6 +829,14 @@ export async function buildServer(
       (w) => w.date >= startDate && w.date <= endDate
     );
     const wellnessBaseline = computeWellnessBaseline(allWellness);
+    const acuteLoad = computeAcuteLoadSummary({
+      allWorkouts,
+      pmc,
+      profile: currentProfile,
+      wellnessEntries: allWellness,
+      wellnessBaseline,
+      referenceDate: today,
+    });
     const performanceComparison = computeRecoveryPerformanceComparison(
       periodWorkouts,
       allWellness,
@@ -831,6 +850,7 @@ export async function buildServer(
       profile: currentProfile,
       wellnessEntries: periodWellness,
       wellnessBaseline,
+      acuteLoad,
     });
     const nextWorkout = computeNextWorkoutRecommendation({
       allWorkouts,
@@ -838,6 +858,7 @@ export async function buildServer(
       profile: currentProfile,
       wellnessEntries: allWellness,
       wellnessBaseline,
+      acuteLoad,
       referenceDate: today,
     });
     const goals = computeGoalsSummary({
@@ -851,6 +872,7 @@ export async function buildServer(
       period,
       comparisonPeriod,
       pmc,
+      acuteLoad,
       allTimeMmp,
       personalRecords,
       prsByWorkoutId,
@@ -984,10 +1006,15 @@ export async function buildServer(
       return reply.code(400).send({ error: 'aStart, aEnd, bStart, bEnd are required' });
     }
     const allWorkouts = db.listWorkouts();
+    const currentProfile = db.getProfileForDate(new Date().toISOString().slice(0, 10));
     const comparison = computePeriodComparison(
       allWorkouts,
       { startDate: aStart, endDate: aEnd },
-      { startDate: bStart, endDate: bEnd }
+      { startDate: bStart, endDate: bEnd },
+      {
+        typicalWeeklyTss: currentProfile.typicalWeeklyTss,
+        priorBlockState: currentProfile.priorBlockState,
+      }
     );
     return { comparison };
   });
@@ -1082,6 +1109,18 @@ export async function buildServer(
         : null;
     const ftpSource = body.ftpSource === 'tested' ? 'tested' : 'estimated';
     const lthrSource = body.lthrSource === 'tested' ? 'tested' : 'estimated';
+    const typicalWeeklyTss =
+      body.typicalWeeklyTss !== undefined &&
+      body.typicalWeeklyTss !== null &&
+      String(body.typicalWeeklyTss) !== '' &&
+      Number.isFinite(Number(body.typicalWeeklyTss)) &&
+      Number(body.typicalWeeklyTss) > 0
+        ? Math.round(Number(body.typicalWeeklyTss))
+        : null;
+    const priorBlockState =
+      body.priorBlockState === 'hard_block' || body.priorBlockState === 'break'
+        ? body.priorBlockState
+        : 'normal';
 
     const snapshot = db.createProfileSnapshot({
       effectiveDate: body.effectiveDate,
@@ -1098,6 +1137,8 @@ export async function buildServer(
       lthrSource,
       gradualIntensityGuard: Boolean(body.gradualIntensityGuard),
       medicalContextNote: body.medicalContextNote?.trim() || null,
+      typicalWeeklyTss,
+      priorBlockState,
       powerZones: body.powerZones,
       hrZones: body.hrZones,
       notes: body.notes ?? null,
@@ -1145,6 +1186,8 @@ export async function buildServer(
       lthrSource: applyHr && implied.suggestedLthr ? 'estimated' : current.lthrSource ?? 'estimated',
       gradualIntensityGuard: current.gradualIntensityGuard ?? false,
       medicalContextNote: current.medicalContextNote ?? null,
+      typicalWeeklyTss: current.typicalWeeklyTss ?? null,
+      priorBlockState: current.priorBlockState ?? 'normal',
       powerZones: current.powerZones,
       hrZones: current.hrZones,
       notes: `Calibrated from ${implied.bestEstimate?.label ?? 'multi-duration'} implied eFTP (${implied.impliedFtpWatts} W)`,

@@ -77,8 +77,19 @@ const WORKOUT_TYPE_COLORS: Record<WorkoutType, string> = {
   other: '#94a3b8',
 };
 
-function getFormBadge(tsb: number | null): { text: string; color: string } | undefined {
+function getFormBadge(
+  tsb: number | null,
+  isCalibrating = false,
+  pmcConfidence?: number
+): { text: string; color: string } | undefined {
   if (tsb == null) return undefined;
+  if (isCalibrating) {
+    const pct = pmcConfidence != null ? Math.round(pmcConfidence * 100) : null;
+    return {
+      text: pct != null ? `Calibrating (${pct}%)` : 'Calibrating',
+      color: '#64748b',
+    };
+  }
   if (tsb < -30) return { text: 'High Risk', color: '#ef4444' };
   if (tsb < -10) return { text: 'Optimal Build', color: '#10b981' };
   if (tsb < 5) return { text: 'Grey Zone', color: '#94a3b8' };
@@ -96,6 +107,8 @@ const DEFAULT_PMC_VIS: Record<string, boolean> = {
   ctl: true,
   atl: true,
   tsb: true,
+  hrv: false,
+  sleep: false,
 };
 
 const DEFAULT_MMP_VIS: Record<string, boolean> = {
@@ -135,6 +148,8 @@ const PMC_TOGGLE_ITEMS: ChartSeriesToggleItem[] = [
   { key: 'atl', label: 'Fatigue (ATL)', color: '#f43f5e' },
   { key: 'tsb', label: 'Form (TSB)', color: '#10b981', variant: 'dashed' },
   { key: 'tss', label: 'Daily TSS', color: '#94a3b8' },
+  { key: 'hrv', label: 'Overnight HRV (ms)', color: '#a855f7', variant: 'dashed' },
+  { key: 'sleep', label: 'Sleep (hrs)', color: '#6366f1', variant: 'dashed' },
 ];
 
 const WEEKLY_TOGGLE_ITEMS: ChartSeriesToggleItem[] = [
@@ -180,6 +195,26 @@ export const DashboardPage: React.FC = () => {
   // Demo actions
   const [demoBusy, setDemoBusy] = useState(false);
   const [calibratingFtp, setCalibratingFtp] = useState(false);
+
+  // One-time dismissible Typical Weekly TSS prior prompt (nags once, persisted in localStorage)
+  const [typicalTssPromptDismissed, setTypicalTssPromptDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('velolab_typical_tss_prompt_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [typicalTssInput, setTypicalTssInput] = useState('300');
+  const [savingTypicalTss, setSavingTypicalTss] = useState(false);
+
+  const dismissTypicalTssPrompt = () => {
+    setTypicalTssPromptDismissed(true);
+    try {
+      window.localStorage.setItem('velolab_typical_tss_prompt_dismissed', '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   // Feed filters
   const [search, setSearch] = useState('');
@@ -319,12 +354,47 @@ export const DashboardPage: React.FC = () => {
   const tooltipBorder = isDark ? '#334155' : '#e2e8f0';
   const tooltipText = isDark ? '#f8fafc' : '#0f172a';
 
-  // PMC ECharts Option
+  // PMC ECharts Option (with optional Overnight HRV / Sleep wellness overlay & calibrating shading)
   const pmcOption = useMemo<EChartsOption>(() => {
     const pts = overview?.pmc ?? [];
+    const wellnessByDate = new Map(
+      (overview?.wellness?.entries ?? []).map((w) => [w.date, w])
+    );
     const showLines = Boolean(pmcVis.ctl || pmcVis.atl || pmcVis.tsb);
     const showTss = Boolean(pmcVis.tss);
+    const showHrv = Boolean(pmcVis.hrv);
+    const showSleep = Boolean(pmcVis.sleep);
+    const showWellnessRight = showHrv || showSleep;
     const series: NonNullable<EChartsOption['series']> = [];
+
+    // Identify calibrating span for subtle translucent shading
+    const firstCalIdx = pts.findIndex((p) => p.isCalibrating);
+    let lastCalIdx = -1;
+    for (let i = pts.length - 1; i >= 0; i--) {
+      if (pts[i].isCalibrating) {
+        lastCalIdx = i;
+        break;
+      }
+    }
+    const calMarkArea =
+      firstCalIdx >= 0 && lastCalIdx >= firstCalIdx
+        ? {
+            silent: true,
+            itemStyle: {
+              color: isDark ? 'rgba(148,163,184,0.07)' : 'rgba(148,163,184,0.10)',
+            },
+            label: {
+              show: true,
+              position: 'insideTopLeft' as const,
+              color: textColor,
+              fontSize: 10,
+              formatter: 'Calibrating (<60% real weight)',
+            },
+            data: [[{ xAxis: pts[firstCalIdx].date }, { xAxis: pts[lastCalIdx].date }]] as [
+              [{ xAxis: string }, { xAxis: string }],
+            ],
+          }
+        : undefined;
 
     if (showTss) {
       series.push({
@@ -360,6 +430,7 @@ export const DashboardPage: React.FC = () => {
             ],
           },
         },
+        markArea: calMarkArea,
         data: pts.map((p) => Number(p.ctl.toFixed(1))),
       });
     }
@@ -385,6 +456,40 @@ export const DashboardPage: React.FC = () => {
         data: pts.map((p) => Number(p.tsb.toFixed(1))),
       });
     }
+    if (showHrv) {
+      series.push({
+        name: 'Overnight HRV (ms)',
+        type: 'line',
+        yAxisIndex: 2,
+        smooth: true,
+        connectNulls: true,
+        symbolSize: 4,
+        itemStyle: { color: '#a855f7' },
+        lineStyle: { width: 1.75, type: 'dashed', color: '#a855f7' },
+        data: pts.map((p) => {
+          const w = wellnessByDate.get(p.date);
+          return w?.hrv != null ? Math.round(w.hrv) : null;
+        }),
+      });
+    }
+    if (showSleep) {
+      series.push({
+        name: 'Sleep (hrs)',
+        type: 'line',
+        yAxisIndex: 2,
+        smooth: true,
+        connectNulls: true,
+        symbolSize: 4,
+        itemStyle: { color: '#6366f1' },
+        lineStyle: { width: 1.75, type: 'dotted', color: '#6366f1' },
+        data: pts.map((p) => {
+          const w = wellnessByDate.get(p.date);
+          return w?.sleepSecs != null && w.sleepSecs > 0
+            ? Number((w.sleepSecs / 3600).toFixed(1))
+            : null;
+        }),
+      });
+    }
 
     return {
       backgroundColor: 'transparent',
@@ -394,7 +499,12 @@ export const DashboardPage: React.FC = () => {
         borderColor: tooltipBorder,
         textStyle: { color: tooltipText, fontSize: 12 },
       },
-      grid: { left: showLines ? 46 : 16, right: showTss ? 46 : 16, top: 24, bottom: 48 },
+      grid: {
+        left: showLines ? 46 : 16,
+        right: showTss || showWellnessRight ? 52 : 16,
+        top: 24,
+        bottom: 48,
+      },
       dataZoom: [
         { type: 'inside' },
         {
@@ -425,16 +535,25 @@ export const DashboardPage: React.FC = () => {
         },
         {
           type: 'value',
-          show: showTss,
+          show: showTss && !showWellnessRight,
           name: 'Daily TSS',
           nameTextStyle: { color: textColor, fontSize: 10 },
           splitLine: { show: !showLines, lineStyle: { color: splitLineColor } },
           axisLabel: { color: textColor, fontSize: 11 },
         },
+        {
+          type: 'value',
+          show: showWellnessRight,
+          position: 'right',
+          name: showHrv && showSleep ? 'HRV / Sleep' : showHrv ? 'HRV (ms)' : 'Sleep (hrs)',
+          nameTextStyle: { color: textColor, fontSize: 10 },
+          splitLine: { show: false },
+          axisLabel: { color: textColor, fontSize: 11 },
+        },
       ],
       series,
     };
-  }, [overview?.pmc, pmcVis, isDark, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
+  }, [overview?.pmc, overview?.wellness?.entries, pmcVis, isDark, textColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText]);
 
   // MMP Power Curve ECharts Option (with Monod-Scherrer CP + W'/t overlay)
   const mmpOption = useMemo<EChartsOption>(() => {
@@ -1190,12 +1309,25 @@ export const DashboardPage: React.FC = () => {
   });
   const vo2Rating = evaluateVo2Max(vo2Est?.value ?? null, riderAge, profile.sex);
   const latestPmc = overview!.pmc.length > 0 ? overview!.pmc[overview!.pmc.length - 1] : null;
+  const acuteLoad = overview!.acuteLoad ?? null;
   const recovery = overview!.recovery;
   const cpModel = overview!.cpModel;
   const wellnessBaseline = overview!.wellness?.baseline ?? null;
   const hasWellness =
     wellnessBaseline != null &&
     (wellnessBaseline.latestHrv != null || wellnessBaseline.latestSleepHours != null);
+
+  // 28-day inline sparklines for top headline metrics
+  const pmcLast28 = overview!.pmc.slice(-28);
+  const spark28Tsb = pmcLast28.map((p) => p.tsb);
+  const spark28Ctl = pmcLast28.map((p) => p.ctl);
+  const spark28Atl = pmcLast28.map((p) => p.atl);
+  const spark28Tss = pmcLast28.map((p) => p.tss);
+  const wellnessLast28 = (overview!.wellness?.entries ?? []).slice(-28);
+  const spark28Hrv = wellnessLast28.map((w) => w.hrv);
+  const spark28Sleep = wellnessLast28.map((w) =>
+    w.sleepSecs != null && w.sleepSecs > 0 ? Number((w.sleepSecs / 3600).toFixed(2)) : null
+  );
   const weeklyRowsDesc = [...(overview?.weeklyTrend ?? [])].reverse();
   const currentWeekZ2Hours = weeklyRowsDesc[0]?.z2Hours ?? 0;
   const periodActiveKcal = workouts
@@ -1330,11 +1462,11 @@ export const DashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* 6 Explainable KPI Cards */}
-      <section>
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      {/* ── 1) TODAY'S DECISION: PRESCRIPTION, READINESS & DAILY HEADLINE METRICS ── */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Performance Overview · Click any metric for live formula &amp; coaching
+            Today&apos;s Readiness &amp; Prescription · Click any metric for formula &amp; context
           </h1>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-slate-500 dark:text-slate-400">
             <a
@@ -1362,11 +1494,6 @@ export const DashboardPage: React.FC = () => {
                 {formatElevation(period.totalElevationGainM, units)}
               </strong>
             </span>
-            <span>
-              <strong className="text-slate-800 dark:text-slate-200">
-                {formatKj(period.totalWorkKj)}
-              </strong>
-            </span>
             {periodActiveKcal > 0 && (
               <span>
                 <strong className="text-orange-600 dark:text-orange-400">
@@ -1377,47 +1504,114 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
-          <MetricCard
-            metricKey="ctl"
-            label="Fitness (CTL)"
-            value={period.endCtl != null ? period.endCtl.toFixed(1) : '—'}
-            sublabel="42-day chronic load"
-            accentColor="#38bdf8"
-            context={{
-              value: period.endCtl,
-              ctl: period.endCtl,
-              atl: period.endAtl,
-              tsb: period.endTsb,
-              age: riderAge,
-              sex: profile.sex,
-            }}
-          />
-          <MetricCard
-            metricKey="atl"
-            label="Fatigue (ATL)"
-            value={period.endAtl != null ? period.endAtl.toFixed(1) : '—'}
-            sublabel="7-day acute load"
-            accentColor="#f43f5e"
-            context={{
-              value: period.endAtl,
-              ctl: period.endCtl,
-              atl: period.endAtl,
-              tsb: period.endTsb,
-              age: riderAge,
-              sex: profile.sex,
-            }}
-          />
+        {/* One-time dismissible Typical Weekly TSS Prior Prompt (nags once, never weekly) */}
+        {profile.typicalWeeklyTss == null && !typicalTssPromptDismissed && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/90 px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900/80">
+            <div className="min-w-0 flex-1">
+              <span className="font-bold text-slate-900 dark:text-white">
+                Seed your PMC prior (one-time):
+              </span>{' '}
+              <span className="text-slate-600 dark:text-slate-300">
+                What&apos;s your typical weekly TSS (rides + strength)? We&apos;re estimating 300 until you set it.
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={50}
+                max={1200}
+                value={typicalTssInput}
+                onChange={(e) => setTypicalTssInput(e.target.value)}
+                className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                aria-label="Typical weekly TSS"
+              />
+              <button
+                type="button"
+                disabled={savingTypicalTss}
+                onClick={async () => {
+                  const val = Math.round(Number(typicalTssInput));
+                  if (!Number.isFinite(val) || val < 50) return;
+                  setSavingTypicalTss(true);
+                  try {
+                    await api.saveProfile({
+                      effectiveDate: profile.effectiveDate,
+                      ftpWatts: profile.ftpWatts,
+                      weightKg: profile.weightKg,
+                      maxHr: profile.maxHr,
+                      restingHr: profile.restingHr,
+                      lthr: profile.lthr,
+                      birthYear: profile.birthYear,
+                      sex: profile.sex,
+                      lt1PowerWatts: profile.lt1PowerWatts ?? null,
+                      lt1HrBpm: profile.lt1HrBpm ?? null,
+                      ftpSource: profile.ftpSource ?? 'estimated',
+                      lthrSource: profile.lthrSource ?? 'estimated',
+                      gradualIntensityGuard: profile.gradualIntensityGuard ?? false,
+                      medicalContextNote: profile.medicalContextNote ?? null,
+                      typicalWeeklyTss: val,
+                      priorBlockState: profile.priorBlockState ?? 'normal',
+                      powerZones: profile.powerZones,
+                      hrZones: profile.hrZones,
+                      notes: profile.notes,
+                      recalculate: false,
+                    });
+                    dismissTypicalTssPrompt();
+                    refreshData();
+                  } finally {
+                    setSavingTypicalTss(false);
+                  }
+                }}
+                className="rounded-lg bg-cyan-600 px-3 py-1 text-xs font-bold text-white transition hover:bg-cyan-500 disabled:opacity-50"
+              >
+                {savingTypicalTss ? 'Saving…' : 'Save'}
+              </button>
+              <button
+                type="button"
+                onClick={dismissTypicalTssPrompt}
+                className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+              >
+                Skip (use 300)
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Dynamic Next Workout Recommendation (Cycling + Strength/Cross-Training) */}
+        <NextWorkoutPanel
+          recommendation={overview?.nextWorkout}
+          currentProfile={overview?.currentProfile}
+          onProfileUpdated={refreshData}
+        />
+
+        {/* Daily-Decision Headline Metrics (every tile carries 28d sparkline + baseline + confidence) */}
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
           <MetricCard
             metricKey="tsb"
             label="Form (TSB)"
             value={
               period.endTsb != null
-                ? `${period.endTsb > 0 ? '+' : ''}${period.endTsb.toFixed(1)}`
+                ? latestPmc?.isCalibrating && latestPmc.tsbRange
+                  ? `${latestPmc.tsbRange[0] > 0 ? '+' : ''}${latestPmc.tsbRange[0].toFixed(0)} to ${latestPmc.tsbRange[1] > 0 ? '+' : ''}${latestPmc.tsbRange[1].toFixed(0)}`
+                  : `${period.endTsb > 0 ? '+' : ''}${period.endTsb.toFixed(1)}`
                 : '—'
             }
-            badge={getFormBadge(period.endTsb)}
-            sublabel="CTL − ATL readiness"
+            badge={getFormBadge(
+              period.endTsb,
+              latestPmc?.isCalibrating ?? false,
+              latestPmc?.pmcConfidence
+            )}
+            sublabel={
+              latestPmc?.isCalibrating && period.endTsb != null
+                ? `Est. ${period.endTsb > 0 ? '+' : ''}${period.endTsb.toFixed(1)} · CTL ${period.endCtl?.toFixed(1) ?? '—'} / ATL ${period.endAtl?.toFixed(1) ?? '—'}`
+                : `CTL ${period.endCtl?.toFixed(1) ?? '—'} − ATL ${period.endAtl?.toFixed(1) ?? '—'}`
+            }
+            accentColor={latestPmc?.isCalibrating ? '#64748b' : undefined}
+            sparkline={{
+              values: spark28Tsb,
+              color: latestPmc?.isCalibrating ? '#64748b' : '#10b981',
+              baseline: 0,
+              label: '28d',
+            }}
             context={{
               value: period.endTsb,
               ctl: period.endCtl,
@@ -1427,13 +1621,357 @@ export const DashboardPage: React.FC = () => {
               sex: profile.sex,
             }}
           />
+
+          <MetricCard
+            metricKey="ctl"
+            label="Fitness (CTL)"
+            value={period.endCtl != null ? period.endCtl.toFixed(1) : '—'}
+            badge={
+              latestPmc?.isCalibrating
+                ? { text: `${Math.round(latestPmc.pmcConfidence * 100)}% real`, color: '#64748b' }
+                : rampBadge
+            }
+            sublabel={
+              acuteLoad
+                ? `Prior ${acuteLoad.ctlSeed.toFixed(0)} · ATL ${period.endAtl?.toFixed(1) ?? '—'}`
+                : '42-day chronic load'
+            }
+            accentColor="#38bdf8"
+            sparkline={{
+              values: spark28Ctl,
+              color: '#38bdf8',
+              baseline: acuteLoad?.ctlSeed ?? null,
+              label: '28d',
+            }}
+            context={{
+              value: period.endCtl,
+              ctl: period.endCtl,
+              atl: period.endAtl,
+              tsb: period.endTsb,
+              age: riderAge,
+              sex: profile.sex,
+            }}
+          />
+
+          {hasWellness && wellnessBaseline ? (
+            <>
+              <MetricCard
+                metricKey="hrv"
+                label="Overnight HRV"
+                value={
+                  wellnessBaseline.latestHrv != null
+                    ? `${Math.round(wellnessBaseline.latestHrv)} ms`
+                    : '—'
+                }
+                badge={
+                  wellnessBaseline.hrvStatus === 'normal'
+                    ? { text: 'In Baseline', color: '#10b981' }
+                    : wellnessBaseline.hrvStatus === 'above'
+                      ? { text: 'Well Recovered', color: '#3b82f6' }
+                      : wellnessBaseline.hrvStatus === 'below'
+                        ? { text: 'Below Baseline', color: '#f59e0b' }
+                        : undefined
+                }
+                sublabel={
+                  wellnessBaseline.hrvBandLow != null && wellnessBaseline.hrvBandHigh != null
+                    ? `Band ${Math.round(wellnessBaseline.hrvBandLow)}–${Math.round(wellnessBaseline.hrvBandHigh)} ms · RHR ${
+                        wellnessBaseline.latestRestingHr != null
+                          ? `${Math.round(wellnessBaseline.latestRestingHr)} bpm`
+                          : '—'
+                      }`
+                    : wellnessBaseline.latestDate ?? 'Synced via Intervals.icu'
+                }
+                accentColor="#10b981"
+                sparkline={{
+                  values: spark28Hrv,
+                  color: '#10b981',
+                  baseline: wellnessBaseline.hrvAvg30d,
+                  label: '28d',
+                }}
+                context={{
+                  value: wellnessBaseline.latestHrv,
+                  hrvBandLow: wellnessBaseline.hrvBandLow,
+                  hrvBandHigh: wellnessBaseline.hrvBandHigh,
+                  hrvAvg30d: wellnessBaseline.hrvAvg30d,
+                  age: riderAge,
+                  sex: profile.sex,
+                }}
+              />
+              <MetricCard
+                metricKey="sleep"
+                label="Last Night's Sleep"
+                value={
+                  wellnessBaseline.latestSleepHours != null
+                    ? `${wellnessBaseline.latestSleepHours.toFixed(1)} hrs`
+                    : '—'
+                }
+                badge={
+                  wellnessBaseline.sleepAvg7d != null
+                    ? {
+                        text: `7d ${wellnessBaseline.sleepAvg7d.toFixed(1)}h`,
+                        color:
+                          wellnessBaseline.sleepAvg7d >= 7.0
+                            ? '#10b981'
+                            : wellnessBaseline.sleepAvg7d >= 6.2
+                              ? '#3b82f6'
+                              : '#f59e0b',
+                      }
+                    : undefined
+                }
+                sublabel={
+                  wellnessBaseline.latestDate
+                    ? `${wellnessBaseline.latestDate} · Target 7.5h`
+                    : 'Synced via Intervals.icu'
+                }
+                accentColor="#6366f1"
+                sparkline={{
+                  values: spark28Sleep,
+                  color: '#6366f1',
+                  baseline: 7.5,
+                  label: '28d',
+                }}
+                context={{
+                  value: wellnessBaseline.latestSleepHours,
+                  sleepScore: wellnessBaseline.latestSleepScore,
+                  sleepAvg7d: wellnessBaseline.sleepAvg7d,
+                  age: riderAge,
+                  sex: profile.sex,
+                }}
+              />
+            </>
+          ) : (
+            <>
+              <MetricCard
+                metricKey="atl"
+                label="Fatigue (ATL)"
+                value={period.endAtl != null ? period.endAtl.toFixed(1) : '—'}
+                sublabel="7-day acute load"
+                accentColor="#f43f5e"
+                sparkline={{
+                  values: spark28Atl,
+                  color: '#f43f5e',
+                  baseline: acuteLoad?.atlSeed ?? null,
+                  label: '28d',
+                }}
+                context={{
+                  value: period.endAtl,
+                  ctl: period.endCtl,
+                  atl: period.endAtl,
+                  tsb: period.endTsb,
+                  age: riderAge,
+                  sex: profile.sex,
+                }}
+              />
+              <MetricCard
+                metricKey="tss"
+                label="7-Day Load"
+                value={acuteLoad ? `${Math.round(acuteLoad.tss7d)}` : Math.round(period.totalTss).toLocaleString('en-US')}
+                sublabel={
+                  acuteLoad
+                    ? `${acuteLoad.loadRatio7d.toFixed(2)}× typical (${Math.round(acuteLoad.typicalWeeklyTss)} TSS)`
+                    : `${period.rideCount} rides in range`
+                }
+                accentColor="#f97316"
+                sparkline={{
+                  values: spark28Tss,
+                  color: '#f97316',
+                  label: '28d',
+                }}
+                context={{
+                  value: acuteLoad?.tss7d ?? period.totalTss,
+                  tss: acuteLoad?.tss7d ?? period.totalTss,
+                  durationSec: period.totalDurationSec,
+                  normalizedPower: period.avgNormalizedPower,
+                  intensityFactor: period.avgIntensityFactor,
+                  ftpWatts: profile.ftpWatts,
+                  age: riderAge,
+                  sex: profile.sex,
+                }}
+              />
+            </>
+          )}
+        </div>
+
+        {/* Acute Load & Agreement Rule Strip (works reliably even while PMC is calibrating) */}
+        {acuteLoad && (
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  7-Day Load Ratio
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    acuteLoad.loadRatioStatus === 'jeopardy'
+                      ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                      : acuteLoad.loadRatioStatus === 'spike'
+                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                        : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {acuteLoad.loadRatioStatus === 'jeopardy'
+                    ? 'Jeopardy (>1.5×)'
+                    : acuteLoad.loadRatioStatus === 'spike'
+                      ? 'Spike (>1.25×)'
+                      : 'In Range'}
+                </span>
+              </div>
+              <div className="mt-1.5 text-xl font-extrabold tabular-nums text-slate-900 dark:text-white">
+                {acuteLoad.loadRatio7d.toFixed(2)}×
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                {Math.round(acuteLoad.tss7d)} TSS (rides + gym) ÷ {Math.round(acuteLoad.typicalWeeklyTss)} typical
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Foster Monotony &amp; Strain
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    acuteLoad.monotonyRisk
+                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                      : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {acuteLoad.monotonyRisk ? 'Overreach Risk' : 'Varied'}
+                </span>
+              </div>
+              <div className="mt-1.5 text-xl font-extrabold tabular-nums text-slate-900 dark:text-white">
+                {acuteLoad.monotony7d.toFixed(2)}{' '}
+                <span className="text-xs font-semibold text-slate-400">
+                  · Strain {Math.round(acuteLoad.strain7d)}
+                </span>
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Rest days lower monotony (flag &gt; 2.0 with high load)
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Hard-Day Density
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    acuteLoad.spacingViolations14d > 0
+                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                      : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {acuteLoad.spacingViolations14d > 0
+                    ? `${acuteLoad.spacingViolations14d}× <48h`
+                    : 'Well Spaced'}
+                </span>
+              </div>
+              <div className="mt-1.5 text-xl font-extrabold tabular-nums text-slate-900 dark:text-white">
+                {acuteLoad.hardDays7d} <span className="text-xs font-semibold text-slate-400">/ 7d</span>{' '}
+                · {acuteLoad.hardDays14d} <span className="text-xs font-semibold text-slate-400">/ 14d</span>
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Quality rides, TSS ≥ 90 &amp; leg strength
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Load × Wellness Check
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    acuteLoad.agreementState === 'systemic_critical'
+                      ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                      : acuteLoad.agreementState === 'peripheral_load'
+                        ? 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400'
+                        : acuteLoad.agreementState === 'caution_mixed'
+                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                          : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {acuteLoad.agreementState === 'systemic_critical'
+                    ? 'Systemic'
+                    : acuteLoad.agreementState === 'peripheral_load'
+                      ? 'Peripheral'
+                      : acuteLoad.agreementState === 'caution_mixed'
+                        ? 'Watch'
+                        : 'Aligned'}
+                </span>
+              </div>
+              <div className="mt-1.5 truncate text-sm font-extrabold text-slate-900 dark:text-white">
+                {acuteLoad.agreementLabel}
+              </div>
+              <div className="mt-0.5 line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400">
+                {acuteLoad.agreementDetail}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ── 2) LOAD & FATIGUE CHART WITH WELLNESS OVERLAY (DIRECTLY BENEATH PRESCRIPTION) ── */}
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Training Load &amp; Recovery Context (PMC)
+              </h2>
+              {latestPmc?.isCalibrating && (
+                <span className="rounded-full bg-slate-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  Calibrating · {Math.round(latestPmc.pmcConfidence * 100)}% real weight
+                </span>
+              )}
+              <ChartInfoButton
+                title="Performance Management Chart (PMC)"
+                whatItShows="Tracks long-term Fitness (CTL, 42-day), short-term Fatigue (ATL, 7-day), Form (TSB = CTL − ATL), Daily TSS, plus optional Overnight HRV and Sleep overlays."
+                howToRead="Blue rising = fitness building. Red spiking = recent hard training. Shaded region marks early calibration (<60% real-data weight) where form zones stay muted."
+                target="Build CTL steadily (≤ 5 pts/week for Masters 60+, ≤ 8 pts/week otherwise) and pair load spikes with overnight HRV/sleep to tell peripheral from systemic fatigue."
+              />
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Fitness (CTL), Fatigue (ATL), Form (TSB), Daily TSS &amp; toggleable Overnight HRV / Sleep overlay
+            </p>
+          </div>
+        </div>
+        <ChartSeriesToggleBar
+          items={
+            hasWellness
+              ? PMC_TOGGLE_ITEMS
+              : PMC_TOGGLE_ITEMS.filter((it) => it.key !== 'hrv' && it.key !== 'sleep')
+          }
+          visible={pmcVis}
+          onToggle={(key) => toggleVis(setPmcVis, key)}
+          onReset={() => setPmcVis(DEFAULT_PMC_VIS)}
+          isCustomized={isVisCustomized(pmcVis, DEFAULT_PMC_VIS)}
+          className="mb-2"
+        />
+        <EChart option={pmcOption} className="h-[310px] w-full" />
+      </section>
+
+      {/* ── 3) PERSONAL TREND COACH INSIGHTS ── */}
+      <CoachingInsightsPanel report={overview?.coaching} />
+
+      {/* ── 4) DEEP ANALYTICS (ON DEMAND, BELOW DAILY DECISION FLOW) ── */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Deep Analytics · Period Physiology, Zones, Power Curve &amp; Goals
+          </h2>
+        </div>
+
+        {/* Period Summary & Load Intelligence Strip */}
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
           <MetricCard
             metricKey="tss"
             label="Period TSS"
             value={Math.round(period.totalTss).toLocaleString('en-US')}
             sublabel={
               period.rideCount > 0
-                ? `${Math.round(period.totalTss / period.rideCount)} avg / ride`
+                ? `${Math.round(period.totalTss / period.rideCount)} avg / ride · ${formatKj(period.totalWorkKj)}`
                 : 'No rides in range'
             }
             accentColor="#f97316"
@@ -1522,8 +2060,7 @@ export const DashboardPage: React.FC = () => {
           />
         </div>
 
-        {/* Training Load Intelligence & Critical Power Strip */}
-        <div className="mt-3.5 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
           <MetricCard
             metricKey="acwr"
             label="ACWR (ATL ÷ CTL)"
@@ -1579,7 +2116,7 @@ export const DashboardPage: React.FC = () => {
                 ? 'Needs PMC history'
                 : recovery.hoursToZeroTsb === 0
                   ? `TSB ${recovery.currentTsb >= 0 ? '+' : ''}${recovery.currentTsb.toFixed(1)} · Ready to train`
-                  : recovery.currentCtl < 15
+                  : latestPmc?.isCalibrating || recovery.currentCtl < 15
                     ? `Acute ride recovery · click ? for math`
                     : `~${recovery.daysToZeroTsb.toFixed(1)}d to TSB ≥ 0 (click ? for math)`
             }
@@ -1618,102 +2155,10 @@ export const DashboardPage: React.FC = () => {
             }}
           />
         </div>
-
-        {/* Overnight HRV & Sleep Readiness Strip (shown once synced from Intervals.icu) */}
-        {hasWellness && wellnessBaseline && (
-          <div className="mt-3.5 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <MetricCard
-              metricKey="hrv"
-              label="Overnight HRV (Suunto)"
-              value={
-                wellnessBaseline.latestHrv != null
-                  ? `${Math.round(wellnessBaseline.latestHrv)} ms`
-                  : '—'
-              }
-              badge={
-                wellnessBaseline.hrvStatus === 'normal'
-                  ? { text: 'In Baseline', color: '#10b981' }
-                  : wellnessBaseline.hrvStatus === 'above'
-                    ? { text: 'Well Recovered', color: '#3b82f6' }
-                    : wellnessBaseline.hrvStatus === 'below'
-                      ? { text: 'Below Baseline', color: '#f59e0b' }
-                      : undefined
-              }
-              sublabel={
-                wellnessBaseline.hrvBandLow != null && wellnessBaseline.hrvBandHigh != null
-                  ? `30d baseline ${Math.round(wellnessBaseline.hrvBandLow)}–${Math.round(wellnessBaseline.hrvBandHigh)} ms · ${
-                      wellnessBaseline.latestRestingHr != null
-                        ? `Overnight HR ${Math.round(wellnessBaseline.latestRestingHr)} bpm`
-                        : wellnessBaseline.latestDate ?? ''
-                    }`
-                  : wellnessBaseline.latestDate ?? 'Synced via Intervals.icu'
-              }
-              accentColor="#10b981"
-              context={{
-                value: wellnessBaseline.latestHrv,
-                hrvBandLow: wellnessBaseline.hrvBandLow,
-                hrvBandHigh: wellnessBaseline.hrvBandHigh,
-                hrvAvg30d: wellnessBaseline.hrvAvg30d,
-                age: riderAge,
-                sex: profile.sex,
-              }}
-            />
-            <MetricCard
-              metricKey="sleep"
-              label="Last Night's Sleep"
-              value={
-                wellnessBaseline.latestSleepHours != null
-                  ? `${wellnessBaseline.latestSleepHours.toFixed(1)} hrs`
-                  : '—'
-              }
-              badge={
-                wellnessBaseline.sleepAvg7d != null
-                  ? {
-                      text: `7d Avg ${wellnessBaseline.sleepAvg7d.toFixed(1)}h`,
-                      color:
-                        wellnessBaseline.sleepAvg7d >= 7.0
-                          ? '#10b981'
-                          : wellnessBaseline.sleepAvg7d >= 6.2
-                            ? '#3b82f6'
-                            : '#f59e0b',
-                    }
-                  : undefined
-              }
-              sublabel={
-                [
-                  wellnessBaseline.latestDate ?? null,
-                  wellnessBaseline.latestSleepScore != null
-                    ? `Watch est. score ${Math.round(wellnessBaseline.latestSleepScore)}`
-                    : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ') || 'Synced via Intervals.icu'
-              }
-              accentColor="#6366f1"
-              context={{
-                value: wellnessBaseline.latestSleepHours,
-                sleepScore: wellnessBaseline.latestSleepScore,
-                sleepAvg7d: wellnessBaseline.sleepAvg7d,
-                age: riderAge,
-                sex: profile.sex,
-              }}
-            />
-          </div>
-        )}
       </section>
-
-      {/* Dynamic Next Workout Recommendation (Cycling + Strength/Cross-Training) */}
-      <NextWorkoutPanel
-        recommendation={overview?.nextWorkout}
-        currentProfile={overview?.currentProfile}
-        onProfileUpdated={refreshData}
-      />
 
       {/* Goals: Stronger · Fitter · Lighter */}
       <GoalsPanel goals={overview?.goals} units={units} />
-
-      {/* Personal Trend Coach ("How You're Doing", "Do More Of", "Do Less Of") */}
-      <CoachingInsightsPanel report={overview?.coaching} />
 
       {/* Dedicated Zone vs. Time Bar Charts (Power Z1–Z7 & HR Z1–Z5) */}
       <ZoneTimeBarChart
@@ -1727,41 +2172,9 @@ export const DashboardPage: React.FC = () => {
         subtitle={`Zone vs. Time breakdown across ${period.rideCount} ride${period.rideCount === 1 ? '' : 's'} (${period.startDate} → ${period.endDate})`}
       />
 
-      {/* Main Charts: PMC + MMP */}
-      <section className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        {/* PMC Chart */}
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 xl:col-span-7">
-          <div className="mb-2 flex items-center justify-between">
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Performance Management Chart (PMC)
-                </h2>
-                <ChartInfoButton
-                  title="Performance Management Chart (PMC)"
-                  whatItShows="Tracks long-term Fitness (CTL, 42-day average TSS), short-term Fatigue (ATL, 7-day average TSS), Form (TSB = CTL − ATL), and daily ride TSS bars."
-                  howToRead="Blue rising = fitness building. Red spiking = recent hard training. Green (Form) above 0 means fresh; −5 to −20 is the productive build zone."
-                  target="Build CTL steadily (≤ 5 pts/week for Masters 60+, ≤ 8 pts/week otherwise) and schedule an easy recovery week every 3–4 weeks."
-                />
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Fitness (CTL), Fatigue (ATL), Form (TSB) &amp; Daily TSS
-              </p>
-            </div>
-          </div>
-          <ChartSeriesToggleBar
-            items={PMC_TOGGLE_ITEMS}
-            visible={pmcVis}
-            onToggle={(key) => toggleVis(setPmcVis, key)}
-            onReset={() => setPmcVis(DEFAULT_PMC_VIS)}
-            isCustomized={isVisCustomized(pmcVis, DEFAULT_PMC_VIS)}
-            className="mb-2"
-          />
-          <EChart option={pmcOption} className="h-[320px] w-full" />
-        </div>
-
-        {/* MMP Power Curve */}
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 xl:col-span-5">
+      {/* MMP Power Curve */}
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+        <div>
           <div className="mb-2 flex items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">

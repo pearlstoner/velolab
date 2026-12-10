@@ -1,14 +1,31 @@
 import type {
+  AcuteLoadSummary,
+  DailyWellness,
+  FatigueAgreementState,
   FormZone,
   PeriodComparison,
   PeriodSummary,
   PersonalRecord,
   PmcPoint,
+  PriorBlockState,
+  ProfileSnapshot,
   RecoveryEstimate,
+  WellnessBaseline,
   WorkoutSummary,
   ZoneDistributionEntry,
 } from '@velolab/shared';
 import { mergeMmpCurves } from './mmp.js';
+
+export const DEFAULT_TYPICAL_WEEKLY_TSS = 300;
+export const PMC_CALIBRATION_CONFIDENCE = 0.6;
+export const DEFAULT_SLEEP_NEED_HOURS = 7.5;
+export const RHR_ELEVATED_DELTA_BPM = 5;
+export const SYNTHETIC_PRIOR_DAYS = 42;
+
+export interface PmcSeedOptions {
+  typicalWeeklyTss?: number | null;
+  priorBlockState?: PriorBlockState | null;
+}
 
 function round(v: number, digits = 1): number {
   const f = 10 ** digits;
@@ -21,7 +38,83 @@ function addDays(isoDate: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-export function classifyFormZone(tsb: number): FormZone {
+function daysBetween(earlierIsoDate: string, laterIsoDate: string): number {
+  const a = new Date(`${earlierIsoDate.slice(0, 10)}T00:00:00Z`).getTime();
+  const b = new Date(`${laterIsoDate.slice(0, 10)}T00:00:00Z`).getTime();
+  return Math.round((b - a) / 86400000);
+}
+
+/**
+ * Resolves the effective daily TSS contribution of any workout (rides, strength, hikes).
+ * Ensures strength sessions without power/HR TSS still count via session-RPE estimate.
+ */
+export function effectiveWorkoutTss(w: WorkoutSummary): number {
+  if (w.tss != null && Number.isFinite(w.tss) && w.tss > 0) return w.tss;
+  if (w.workoutType === 'strength' || w.workoutType === 'hike') {
+    const rpe = w.rpe != null ? Math.min(10, Math.max(1, w.rpe)) : 6;
+    const rpeFactor = (rpe / 10) ** 1.35 * 75;
+    return round((Math.max(600, w.durationSec) / 3600) * rpeFactor, 1);
+  }
+  return 0;
+}
+
+/**
+ * Classifies whether a session counts as a "hard day" for rolling 7/14-day density
+ * and <48h spacing checks (quality ride, TSS >= 90, or leg strength).
+ */
+export function isHardSessionForLoad(w: WorkoutSummary): boolean {
+  if (w.isCroppedSubset) return false;
+  if (w.workoutType === 'strength') {
+    const hasLegs = w.strengthExercises.some(
+      (ex) => ex.muscleGroup === 'legs' || ex.muscleGroup === 'full_body'
+    );
+    if (hasLegs) return true;
+    // If strength exercises weren't tagged yet, count high-RPE gym sessions
+    return w.strengthExercises.length === 0 && (w.rpe ?? 0) >= 7;
+  }
+  if (w.workoutType === 'hike') {
+    return effectiveWorkoutTss(w) >= 90;
+  }
+  return (
+    (w.intensityFactor ?? 0) >= 0.85 ||
+    effectiveWorkoutTss(w) >= 90 ||
+    w.workoutType === 'threshold' ||
+    w.workoutType === 'vo2max' ||
+    w.workoutType === 'race'
+  );
+}
+
+export function resolvePmcSeeds(seed?: PmcSeedOptions | null): {
+  typicalWeeklyTss: number;
+  isEstimate: boolean;
+  ctlSeed: number;
+  atlSeed: number;
+  priorBlockState: PriorBlockState;
+} {
+  const hasCustom =
+    seed?.typicalWeeklyTss != null &&
+    Number.isFinite(seed.typicalWeeklyTss) &&
+    seed.typicalWeeklyTss > 0;
+  const typicalWeeklyTss = hasCustom ? seed!.typicalWeeklyTss! : DEFAULT_TYPICAL_WEEKLY_TSS;
+  const priorBlockState: PriorBlockState =
+    seed?.priorBlockState === 'hard_block' || seed?.priorBlockState === 'break'
+      ? seed.priorBlockState
+      : 'normal';
+  const ctlSeed = typicalWeeklyTss / 7;
+  const atlMultiplier =
+    priorBlockState === 'hard_block' ? 1.3 : priorBlockState === 'break' ? 0.5 : 1.0;
+  const atlSeed = ctlSeed * atlMultiplier;
+  return {
+    typicalWeeklyTss,
+    isEstimate: !hasCustom,
+    ctlSeed,
+    atlSeed,
+    priorBlockState,
+  };
+}
+
+export function classifyFormZone(tsb: number, isCalibrating = false): FormZone {
+  if (isCalibrating) return 'calibrating';
   if (tsb < -30) return 'high_risk';
   if (tsb < -10) return 'optimal';
   if (tsb < 5) return 'gray';
@@ -30,47 +123,76 @@ export function classifyFormZone(tsb: number): FormZone {
 }
 
 /**
- * Computes daily Performance Management Chart (CTL 42d, ATL 7d, TSB) from the first
- * workout date through endDate (defaulting to today UTC), then optionally slices to
- * [startDate, endDate] so custom date ranges preserve accurate historical warm-up.
+ * Computes daily Performance Management Chart (CTL 42d, ATL 7d, TSB) seeded with a
+ * 42-day synthetic prior before the first real workout (synthetic days are never
+ * returned as training). Direct EMA state initialization entering Day 1 ensures
+ * `normal` (1.0x), `hard_block` (1.3x), and `break` (0.5x) ATL seeds take full effect.
+ *
+ * `pmcConfidence` = 1 - (41/42)^realDays tracks real-data weight; while < 0.6,
+ * form zones are suppressed (`calibrating`) and `tsbRange` narrows dynamically
+ * proportional to `(1 - pmcConfidence)`.
  */
 export function computePmcSeries(
   workouts: WorkoutSummary[],
   startDate?: string,
-  endDate?: string
+  endDate?: string,
+  seed?: PmcSeedOptions | null
 ): PmcPoint[] {
   const active = workouts.filter((w) => !w.isCroppedSubset);
   if (active.length === 0) return [];
 
   const dailyTss = new Map<string, number>();
-  let minDate = active[0].startedAt.slice(0, 10);
-  let maxRideDate = minDate;
+  let firstRealDate = active[0].startedAt.slice(0, 10);
+  let maxRideDate = firstRealDate;
 
   for (const w of active) {
     const day = w.startedAt.slice(0, 10);
-    if (day < minDate) minDate = day;
+    if (day < firstRealDate) firstRealDate = day;
     if (day > maxRideDate) maxRideDate = day;
-    dailyTss.set(day, (dailyTss.get(day) ?? 0) + (w.tss ?? 0));
+    dailyTss.set(day, (dailyTss.get(day) ?? 0) + effectiveWorkoutTss(w));
   }
 
+  const { ctlSeed, atlSeed } = resolvePmcSeeds(seed);
+
   const todayIso = new Date().toISOString().slice(0, 10);
-  const seriesStart = startDate && startDate < minDate ? startDate : minDate;
   const seriesEnd = endDate ?? (maxRideDate > todayIso ? maxRideDate : todayIso);
 
-  const series: PmcPoint[] = [];
-  let ctl = 0;
-  let atl = 0;
+  // Build 42 synthetic prior days before firstRealDate (internal only — stripped from output)
+  const syntheticCtlHistory: number[] = [];
+  let ctl = ctlSeed;
+  for (let i = 0; i < SYNTHETIC_PRIOR_DAYS; i++) {
+    ctl = ctl + (ctlSeed - ctl) / 42;
+    syntheticCtlHistory.push(ctl);
+  }
+  // Directly initialize ATL entering Day 1 so hard_block (1.3x) / break (0.5x) / normal (1.0x)
+  // take exact effect rather than decaying away during the 42-day synthetic warm-up.
+  let atl = atlSeed;
 
-  let cursor = seriesStart;
+  const series: PmcPoint[] = [];
+  let cursor = firstRealDate;
+  let realDayIdx = 0;
+
   while (cursor <= seriesEnd) {
+    realDayIdx += 1;
     const tss = round(dailyTss.get(cursor) ?? 0, 1);
     const tsb = ctl - atl; // Standard TrainingPeaks convention: Form entering today
     ctl = ctl + (tss - ctl) / 42;
     atl = atl + (tss - atl) / 7;
 
+    const pmcConfidence = round(Math.min(1, Math.max(0, 1 - (41 / 42) ** realDayIdx)), 3);
+    const isCalibrating = pmcConfidence < PMC_CALIBRATION_CONFIDENCE;
+    const halfWidth = isCalibrating
+      ? Math.max(2, round(10 * (1 - pmcConfidence), 1))
+      : null;
+    const tsbRange: [number, number] | null =
+      halfWidth !== null ? [round(tsb - halfWidth, 1), round(tsb + halfWidth, 1)] : null;
+
     const acwr = ctl >= 10 ? round(atl / ctl, 2) : null;
-    const prev7 = series.length >= 7 ? series[series.length - 7] : null;
-    const ctlRampRate = prev7 ? round(ctl - prev7.ctl, 1) : null;
+    const prev7Ctl =
+      series.length >= 7
+        ? series[series.length - 7].ctl
+        : syntheticCtlHistory[syntheticCtlHistory.length - (7 - series.length)] ?? ctlSeed;
+    const ctlRampRate = round(ctl - prev7Ctl, 1);
 
     series.push({
       date: cursor,
@@ -80,7 +202,10 @@ export function computePmcSeries(
       tsb: round(tsb, 1),
       acwr,
       ctlRampRate,
-      formZone: classifyFormZone(tsb),
+      formZone: classifyFormZone(tsb, isCalibrating),
+      pmcConfidence,
+      isCalibrating,
+      tsbRange,
     });
 
     cursor = addDays(cursor, 1);
@@ -91,6 +216,221 @@ export function computePmcSeries(
     if (endDate && p.date > endDate) return false;
     return true;
   });
+}
+
+/**
+ * Computes acute fatigue metrics that work reliably even with limited history:
+ * - 7-day load (all workouts incl. strength) / typicalWeeklyTss (>1.25 spike, >1.50 jeopardy)
+ * - Foster monotony (mean / SD of 7 daily loads) and strain (7d load * monotony)
+ * - Hard-day density (rolling 7d & 14d) and <48h spacing violations
+ * - Week-over-week ramp (>20%) and calibrated CTL ramp (>5 pts/wk)
+ * - Explicit Agreement Rule: fatigue is "systemic_critical" ONLY when load AND wellness agree.
+ */
+export function computeAcuteLoadSummary(params: {
+  allWorkouts: WorkoutSummary[];
+  pmc: PmcPoint[];
+  profile: ProfileSnapshot;
+  wellnessEntries?: DailyWellness[];
+  wellnessBaseline?: WellnessBaseline | null;
+  referenceDate?: string;
+}): AcuteLoadSummary {
+  const {
+    allWorkouts,
+    pmc,
+    profile,
+    wellnessBaseline = null,
+  } = params;
+
+  const active = allWorkouts
+    .filter((w) => !w.isCroppedSubset)
+    .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+
+  const latestPmc = pmc[pmc.length - 1] ?? null;
+  const asOfDate =
+    params.referenceDate ??
+    latestPmc?.date ??
+    wellnessBaseline?.latestDate ??
+    active[active.length - 1]?.startedAt.slice(0, 10) ??
+    new Date().toISOString().slice(0, 10);
+
+  const seeds = resolvePmcSeeds({
+    typicalWeeklyTss: profile.typicalWeeklyTss,
+    priorBlockState: profile.priorBlockState,
+  });
+
+  // Build daily load map (all workouts: cycling, strength, hikes)
+  const dailyLoad = new Map<string, number>();
+  for (const w of active) {
+    const d = w.startedAt.slice(0, 10);
+    dailyLoad.set(d, (dailyLoad.get(d) ?? 0) + effectiveWorkoutTss(w));
+  }
+
+  // Rolling 7-day daily loads ending on asOfDate (asOfDate - 6 .. asOfDate)
+  const loads7d: number[] = [];
+  for (let offset = 6; offset >= 0; offset--) {
+    const d = addDays(asOfDate, -offset);
+    loads7d.push(round(dailyLoad.get(d) ?? 0, 1));
+  }
+  const tss7d = round(loads7d.reduce((a, b) => a + b, 0), 1);
+
+  // Previous 7-day window (asOfDate - 13 .. asOfDate - 7)
+  const firstRealDate = active[0]?.startedAt.slice(0, 10) ?? null;
+  const prevWindowStart = addDays(asOfDate, -13);
+  const hasPriorWeekHistory = firstRealDate != null && firstRealDate <= addDays(asOfDate, -10);
+  let prevTss7d: number | null = null;
+  if (hasPriorWeekHistory) {
+    let sum = 0;
+    for (let offset = 13; offset >= 7; offset--) {
+      sum += dailyLoad.get(addDays(asOfDate, -offset)) ?? 0;
+    }
+    prevTss7d = round(sum, 1);
+  }
+  void prevWindowStart;
+
+  const loadRatio7d = round(tss7d / seeds.typicalWeeklyTss, 2);
+  const loadRatioStatus: AcuteLoadSummary['loadRatioStatus'] =
+    loadRatio7d > 1.5 ? 'jeopardy' : loadRatio7d > 1.25 ? 'spike' : 'normal';
+
+  // Foster monotony & strain
+  const mean7d = tss7d / 7;
+  const variance7d =
+    loads7d.reduce((acc, v) => acc + (v - mean7d) ** 2, 0) / 7;
+  const sd7d = Math.sqrt(variance7d);
+  // Guard when all days are identical (e.g. 0 load -> 0 monotony; identical non-zero -> capped at 4.0)
+  const monotony7d =
+    mean7d <= 0.5 ? 0 : sd7d < 1 ? 4.0 : round(Math.min(4.0, mean7d / sd7d), 2);
+  const strain7d = round(tss7d * monotony7d, 0);
+  const monotonyRisk = monotony7d > 2.0 && loadRatio7d > 1.15;
+
+  // Hard-day density (rolling 7d & 14d) + <48h spacing violations
+  const hardDates14d: string[] = [];
+  const hardDateSet = new Set<string>();
+  for (const w of active) {
+    if (!isHardSessionForLoad(w)) continue;
+    const d = w.startedAt.slice(0, 10);
+    const diff = daysBetween(d, asOfDate);
+    if (diff >= 0 && diff <= 13 && !hardDateSet.has(d)) {
+      hardDateSet.add(d);
+      hardDates14d.push(d);
+    }
+  }
+  hardDates14d.sort();
+  const hardDays14d = hardDates14d.length;
+  const hardDays7d = hardDates14d.filter((d) => daysBetween(d, asOfDate) <= 6).length;
+
+  let spacingViolations14d = 0;
+  for (let i = 1; i < hardDates14d.length; i++) {
+    if (daysBetween(hardDates14d[i - 1], hardDates14d[i]) <= 1) {
+      spacingViolations14d += 1;
+    }
+  }
+
+  // Ramp guardrail: WoW load > +20% (when prior week had >= 50 TSS) OR calibrated CTL ramp > 5/wk
+  const pmcConfidence = latestPmc?.pmcConfidence ?? 0;
+  const isCalibrating = latestPmc ? latestPmc.isCalibrating : true;
+  const wowRampPct =
+    prevTss7d != null && prevTss7d >= 50
+      ? round(((tss7d - prevTss7d) / prevTss7d) * 100, 1)
+      : null;
+  const wowRampFlag = wowRampPct != null && wowRampPct > 20;
+  const ctlRampFlag =
+    !isCalibrating && latestPmc?.ctlRampRate != null && latestPmc.ctlRampRate > 5;
+  const rampCaution = wowRampFlag || ctlRampFlag;
+  const rampReason = wowRampFlag
+    ? `7-day load jumped +${wowRampPct!.toFixed(0)}% week-over-week (${Math.round(prevTss7d!)} → ${Math.round(tss7d)} TSS, >20% guardrail)`
+    : ctlRampFlag
+      ? `CTL ramp rate +${latestPmc!.ctlRampRate!.toFixed(1)} pts/wk exceeds the 5 pts/wk Masters ceiling`
+      : null;
+
+  // Pinned Agreement Rule wellness thresholds:
+  // - HRV suppressed: below personal 30d baseline band (mean - 1 SD)
+  // - RHR elevated: >= +5 bpm over 30d baseline
+  // - Sleep short: >1h under personal sleep need (7.5h - 1.0h = < 6.5h)
+  const hrvSuppressed =
+    wellnessBaseline?.latestHrv != null &&
+    wellnessBaseline?.hrvBandLow != null &&
+    wellnessBaseline.latestHrv < wellnessBaseline.hrvBandLow;
+  const rhrElevated =
+    wellnessBaseline?.latestRestingHr != null &&
+    wellnessBaseline?.rhrAvg30d != null &&
+    wellnessBaseline.latestRestingHr >= wellnessBaseline.rhrAvg30d + RHR_ELEVATED_DELTA_BPM;
+  const sleepShort =
+    wellnessBaseline?.latestSleepHours != null &&
+    wellnessBaseline.latestSleepHours < DEFAULT_SLEEP_NEED_HOURS - 1.0;
+
+  const firedLabels: string[] = [];
+  if (hrvSuppressed && wellnessBaseline?.latestHrv != null) {
+    firedLabels.push(`HRV ${Math.round(wellnessBaseline.latestHrv)} ms (< ${Math.round(wellnessBaseline.hrvBandLow!)} ms band)`);
+  }
+  if (rhrElevated && wellnessBaseline?.latestRestingHr != null) {
+    firedLabels.push(`RHR ${Math.round(wellnessBaseline.latestRestingHr)} bpm (+${Math.round(wellnessBaseline.latestRestingHr - wellnessBaseline.rhrAvg30d!)} vs baseline)`);
+  }
+  if (sleepShort && wellnessBaseline?.latestSleepHours != null) {
+    firedLabels.push(`Sleep ${wellnessBaseline.latestSleepHours.toFixed(1)}h (>1h under ${DEFAULT_SLEEP_NEED_HOURS}h need)`);
+  }
+
+  const loadHigh =
+    loadRatioStatus !== 'normal' ||
+    monotonyRisk ||
+    rampCaution ||
+    hardDays7d >= 3 ||
+    spacingViolations14d > 0;
+  const wellnessCount = firedLabels.length;
+
+  let agreementState: FatigueAgreementState = 'normal';
+  let agreementLabel = 'Balanced Load & Recovery';
+  let agreementDetail =
+    '7-day load and overnight recovery markers are aligned within normal ranges.';
+
+  if (loadHigh && wellnessCount >= 2) {
+    agreementState = 'systemic_critical';
+    agreementLabel = 'Systemic Fatigue — Rest Needed';
+    agreementDetail = `High 7-day load (${Math.round(tss7d)} TSS, ${loadRatio7d.toFixed(2)}× typical) agrees with suppressed overnight recovery (${firedLabels.join('; ')}). Prioritize full rest.`;
+  } else if (loadHigh && wellnessCount === 0) {
+    agreementState = 'peripheral_load';
+    agreementLabel = 'Peripheral Load — Keep It Aerobic';
+    agreementDetail = `Dense recent load (${Math.round(tss7d)} TSS, ${loadRatio7d.toFixed(2)}× typical${monotonyRisk ? `, monotony ${monotony7d.toFixed(1)}` : ''}) while overnight sleep, HRV, and RHR remain calm. Muscular/peripheral fatigue — keep rides aerobic and respect spacing.`;
+  } else if (loadHigh && wellnessCount === 1) {
+    agreementState = 'caution_mixed';
+    agreementLabel = 'Elevated Load + Early Recovery Signal';
+    agreementDetail = `Recent load is elevated (${Math.round(tss7d)} TSS, ${loadRatio7d.toFixed(2)}× typical) alongside 1 overnight caution signal (${firedLabels[0]}). Dial back intensity and watch tomorrow's trend.`;
+  } else if (!loadHigh && wellnessCount >= 2) {
+    agreementState = 'caution_mixed';
+    agreementLabel = 'Recovery Dip — Ease Intensity';
+    agreementDetail = `Training load is modest (${Math.round(tss7d)} TSS), but multiple overnight signals are dipped (${firedLabels.join('; ')}). Keep today easy or rest.`;
+  }
+
+  return {
+    asOfDate,
+    tss7d,
+    prevTss7d,
+    typicalWeeklyTss: seeds.typicalWeeklyTss,
+    typicalWeeklyTssIsEstimate: seeds.isEstimate,
+    ctlSeed: round(seeds.ctlSeed, 1),
+    atlSeed: round(seeds.atlSeed, 1),
+    loadRatio7d,
+    loadRatioStatus,
+    wowRampPct,
+    rampCaution,
+    rampReason,
+    monotony7d,
+    strain7d,
+    monotonyRisk,
+    hardDays7d,
+    hardDays14d,
+    spacingViolations14d,
+    wellnessSignals: {
+      hrvSuppressed,
+      rhrElevated,
+      sleepShort,
+      firedLabels,
+    },
+    agreementState,
+    agreementLabel,
+    agreementDetail,
+    pmcConfidence,
+    isCalibrating,
+  };
 }
 
 /**
@@ -122,9 +462,9 @@ export function computeRecoveryEstimate(pmc: PmcPoint[]): RecoveryEstimate | nul
     };
   }
 
-  // Cold-start PMC guard: when CTL < 15, Banister decay exaggerates recovery (e.g. 200+ hours)
-  // because CTL hasn't had 6 weeks to build yet. Use realistic acute ride-TSS recovery instead.
-  if (currentCtl < 15) {
+  // Cold-start PMC guard: while PMC is still calibrating (<60% real-data weight),
+  // Banister decay can still reflect prior assumptions, so use acute ride-TSS recovery.
+  if (latest.isCalibrating || currentCtl < 15) {
     let lastActiveIdx = -1;
     for (let i = pmc.length - 1; i >= 0; i--) {
       if (pmc[i].tss > 0) {
@@ -315,7 +655,8 @@ function avgNonNull(values: (number | null)[], digits = 1): number | null {
 export function computePeriodSummary(
   allWorkouts: WorkoutSummary[],
   startDate: string,
-  endDate: string
+  endDate: string,
+  seed?: PmcSeedOptions | null
 ): PeriodSummary {
   const periodWorkouts = allWorkouts.filter((w) => {
     if (w.isCroppedSubset) return false;
@@ -323,7 +664,7 @@ export function computePeriodSummary(
     return d >= startDate && d <= endDate;
   });
 
-  const pmc = computePmcSeries(allWorkouts, startDate, endDate);
+  const pmc = computePmcSeries(allWorkouts, startDate, endDate, seed);
   const lastPmc = pmc.length > 0 ? pmc[pmc.length - 1] : null;
 
   let peakEftp: number | null = null;
@@ -385,10 +726,11 @@ function nullableDelta(a: number | null, b: number | null, digits = 2): number |
 export function computePeriodComparison(
   allWorkouts: WorkoutSummary[],
   rangeA: { startDate: string; endDate: string },
-  rangeB: { startDate: string; endDate: string }
+  rangeB: { startDate: string; endDate: string },
+  seed?: PmcSeedOptions | null
 ): PeriodComparison {
-  const periodA = computePeriodSummary(allWorkouts, rangeA.startDate, rangeA.endDate);
-  const periodB = computePeriodSummary(allWorkouts, rangeB.startDate, rangeB.endDate);
+  const periodA = computePeriodSummary(allWorkouts, rangeA.startDate, rangeA.endDate, seed);
+  const periodB = computePeriodSummary(allWorkouts, rangeB.startDate, rangeB.endDate, seed);
 
   return {
     periodA,
