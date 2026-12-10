@@ -14,6 +14,37 @@ function round(n: number, decimals = 2): number {
   return Math.round(n * f) / f;
 }
 
+function isPlaceholderSnapshot(snap: ProfileSnapshot): boolean {
+  const note = (snap.notes ?? '').toLowerCase();
+  if (snap.effectiveDate === '2020-01-01' && snap.ftpWatts === 250 && snap.weightKg === 75) {
+    return true;
+  }
+  if (note.includes('initial default profile')) {
+    return true;
+  }
+  if (
+    (snap.effectiveDate === '2026-10-01' && snap.ftpWatts === 245 && snap.weightKg === 76) ||
+    note.includes('base block starting test')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const LOWER_COMPOUND_RE =
+  /\b(squat|deadlift|rdl|romanian|leg press|lunge|split squat|hip thrust|step[- ]?up|trap bar)\b/i;
+const UPPER_COMPOUND_RE =
+  /\b(bench|chest press|incline press|row|pulldown|pull[- ]?up|chin[- ]?up|overhead press|shoulder press|military press|dip|dips|push[- ]?up)\b/i;
+const ISOLATION_RE =
+  /\b(curl|lateral raise|front raise|rear delt|fly|flye|extension|kickback|pushdown|calf|shrug|crunch|wrist|abductor|adductor)\b/i;
+
+function compoundLiftPriority(name: string): number {
+  if (ISOLATION_RE.test(name)) return 0;
+  if (LOWER_COMPOUND_RE.test(name)) return 3;
+  if (UPPER_COMPOUND_RE.test(name)) return 2;
+  return 1;
+}
+
 /**
  * Computes the "Stronger · Fitter · Lighter" Goals summary from stored profile snapshots,
  * Intervals.icu daily wellness weight entries, and clean (validated) strength lift sets.
@@ -26,11 +57,13 @@ export function computeGoalsSummary(params: {
 }): GoalsSummary {
   const { currentProfile, profileSnapshots, allWorkouts, wellnessEntries } = params;
 
-  // 1) Weight series (Intervals.icu wellness + profile snapshots, deduplicated by date)
+  const realSnaps = [...profileSnapshots]
+    .filter((s) => !isPlaceholderSnapshot(s))
+    .sort((a, b) => (a.effectiveDate < b.effectiveDate ? -1 : 1));
+
+  // 1) Weight series (real profile snapshots + Intervals.icu wellness, deduplicated by date)
   const weightByDate = new Map<string, { weightKg: number; source: 'wellness' | 'profile' }>();
-  for (const snap of [...profileSnapshots].sort((a, b) =>
-    a.effectiveDate < b.effectiveDate ? -1 : 1
-  )) {
+  for (const snap of realSnaps) {
     if (snap.weightKg > 30 && snap.weightKg < 250) {
       weightByDate.set(snap.effectiveDate, { weightKg: round(snap.weightKg, 1), source: 'profile' });
     }
@@ -71,16 +104,9 @@ export function computeGoalsSummary(params: {
   // 2) Evidence-based daily protein target (~1.6 g/kg/day for Masters muscle preservation)
   const dailyProteinTargetGrams = Math.round(currentWeightKg * 1.6);
 
-  // 3) W/kg headline & decomposition (watts gained vs. kilos lost)
+  // 3) W/kg headline & decomposition (watts gained vs. kilos lost) — ONLY from real snapshots
   const currentWPerKg =
     currentWeightKg > 0 ? round(currentProfile.ftpWatts / currentWeightKg, 2) : 0;
-  const sortedSnaps = [...profileSnapshots].sort((a, b) =>
-    a.effectiveDate < b.effectiveDate ? -1 : 1
-  );
-  // Skip the untouched 2020-01-01 default 250W/75kg row if real snapshots exist
-  const realSnaps = sortedSnaps.filter(
-    (s) => !(s.effectiveDate === '2020-01-01' && s.ftpWatts === 250 && s.weightKg === 75)
-  );
   const baseSnap = realSnaps.length >= 2 ? realSnaps[0] : null;
 
   let earliestWPerKg: number | null = null;
@@ -158,7 +184,12 @@ export function computeGoalsSummary(params: {
         sessionCount: item.sessions.length,
       };
     })
-    .sort((a, b) => b.sessionCount - a.sessionCount || (b.latestWeightKg ?? 0) - (a.latestWeightKg ?? 0))
+    .sort(
+      (a, b) =>
+        compoundLiftPriority(b.name) - compoundLiftPriority(a.name) ||
+        b.sessionCount - a.sessionCount ||
+        (b.latestWeightKg ?? 0) - (a.latestWeightKg ?? 0)
+    )
     .slice(0, 4);
 
   return {

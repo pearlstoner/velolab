@@ -1,4 +1,5 @@
 import {
+  DEFAULT_HR_ZONES,
   DEFAULT_POWER_ZONES,
   ageFromBirthYear,
   computeCleanStrengthStats,
@@ -231,17 +232,38 @@ export function computeCoachingReport(params: {
       const z12HrPct =
         (((period.hrZones[0]?.seconds ?? 0) + (period.hrZones[1]?.seconds ?? 0)) / totalHrSec) *
         100;
+      const hrZoneRanges = computeZoneRanges(
+        profile.lthr,
+        profile.hrZones && profile.hrZones.length >= 2 ? profile.hrZones : DEFAULT_HR_ZONES
+      );
+      const hrZ2Ceiling = hrZoneRanges[1]?.maxVal ?? Math.round(profile.lthr * 0.89);
+      const hrAlignedToLt1 =
+        profile.lt1HrBpm != null && hrZ2Ceiling <= profile.lt1HrBpm + 3;
+
       if (z12HrPct - z12Pct >= 25) {
-        insights.push({
-          id: 'zone_misalignment_hr_high',
-          category: 'do_less',
-          tone: 'focus',
-          title: 'HR Zones Shifted High vs. Power Zones',
-          metricBadge: `${z12Pct.toFixed(0)}% Z1–2 power vs ${z12HrPct.toFixed(0)}% HR`,
-          summary: `Across ${rides.length} ride${rides.length === 1 ? '' : 's'}, ${z12HrPct.toFixed(0)}% of time was in Z1–Z2 by HR vs. only ${z12Pct.toFixed(0)}% by power. This usually means LTHR (${profile.lthr} bpm) is overestimated and your cardiac fitness outpaces muscular oxidative capacity.`,
-          action:
-            'Anchor Zone 2 by power ceiling and set your Talk-Test LT1 HR cap in Profile Settings → Anchor Audit so you do not drift into tempo chasing an HR floor.',
-        });
+        if (hrAlignedToLt1) {
+          insights.push({
+            id: 'zone_aligned_tempo_at_z2_hr',
+            category: 'how_youre_doing',
+            tone: 'focus',
+            title: 'HR Zones Aligned to LT1 — Gap Reflects Tempo Pacing',
+            metricBadge: `HR Z2 ≤${hrZ2Ceiling} vs LT1 ${profile.lt1HrBpm} bpm`,
+            summary: `Your HR Z2 ceiling (${hrZ2Ceiling} bpm) now aligns with your Talk-Test LT1 (${profile.lt1HrBpm} bpm). The remaining gap (${z12Pct.toFixed(0)}% Z1–2 by power vs ${z12HrPct.toFixed(0)}% by HR across ${rides.length} rides) reflects riding tempo watts at calm Z2 heart rates — strong cardiac efficiency relative to muscular aerobic base.`,
+            action:
+              'Keep pacing easy rides by power ceiling (≤ LT1 W) rather than chasing HR up.',
+          });
+        } else {
+          insights.push({
+            id: 'zone_misalignment_hr_high',
+            category: 'do_less',
+            tone: 'focus',
+            title: 'HR Zones Shifted High vs. Power Zones',
+            metricBadge: `${z12Pct.toFixed(0)}% Z1–2 power vs ${z12HrPct.toFixed(0)}% HR`,
+            summary: `Across ${rides.length} ride${rides.length === 1 ? '' : 's'}, ${z12HrPct.toFixed(0)}% of time was in Z1–Z2 by HR vs. only ${z12Pct.toFixed(0)}% by power. This usually means LTHR (${profile.lthr} bpm) is overestimated and your cardiac fitness outpaces muscular oxidative capacity.`,
+            action:
+              'Anchor Zone 2 by power ceiling and set your Talk-Test LT1 HR cap in Profile Settings → Anchor Audit so you do not drift into tempo chasing an HR floor.',
+          });
+        }
       } else if (z12Pct - z12HrPct >= 25) {
         insights.push({
           id: 'zone_misalignment_hr_low',
@@ -285,13 +307,38 @@ export function computeCoachingReport(params: {
       );
       const z2 = pZones[1];
       const ceilingW = profile.lt1PowerWatts ?? z2.maxVal;
+
+      // Credit meaningful Z1-Z2 improvement from the latest ride
+      let prevZ12Pct: number | null = null;
+      if (rides.length >= 2) {
+        const priorRides = rides.slice(0, -1);
+        let priorTot = 0;
+        let priorZ12 = 0;
+        for (const pr of priorRides) {
+          for (const z of pr.powerZones) {
+            priorTot += z.seconds;
+            if (z.zone <= 2) priorZ12 += z.seconds;
+          }
+        }
+        if (priorTot >= 900) {
+          prevZ12Pct = (priorZ12 / priorTot) * 100;
+        }
+      }
+      const improvedSignificantly = prevZ12Pct != null && z12Pct - prevZ12Pct >= 4;
+
       insights.push({
         id: 'more_z2_base',
-        category: 'do_more',
-        tone: 'focus',
-        title: 'More Pure Zone 2 Aerobic Base',
-        metricBadge: `${z12Pct.toFixed(0)}% in Z1–Z2 (by power)`,
-        summary: `Only ${z12Pct.toFixed(0)}% of your riding time was in Z1–Z2 by power (${rides.length} rides). Building mitochondria and capillary density happens best below your LT1 aerobic ceiling.`,
+        category: improvedSignificantly ? 'how_youre_doing' : 'do_more',
+        tone: improvedSignificantly ? 'positive' : 'focus',
+        title: improvedSignificantly
+          ? 'Zone 2 Aerobic Share Rising — Keep Going'
+          : 'More Pure Zone 2 Aerobic Base',
+        metricBadge: improvedSignificantly
+          ? `${z12Pct.toFixed(0)}% Z1–Z2 (up from ${prevZ12Pct!.toFixed(0)}%)`
+          : `${z12Pct.toFixed(0)}% in Z1–Z2 (by power)`,
+        summary: improvedSignificantly
+          ? `Nice progress: Z1–Z2 time by power climbed from ${prevZ12Pct!.toFixed(0)}% to ${z12Pct.toFixed(0)}% after your latest ride (${rides.length} rides). Keep stacking disciplined aerobic rides toward a 65%+ base.`
+          : `Only ${z12Pct.toFixed(0)}% of your riding time was in Z1–Z2 by power (${rides.length} rides). Building mitochondria and capillary density happens best below your LT1 aerobic ceiling.`,
         action: `Aim for 1–2 relaxed rides per week staying below ${ceilingW} W (${z2.minVal}–${ceilingW} W) at 80–90 rpm${profile.lt1HrBpm ? ` with HR cap ≤ ${profile.lt1HrBpm} bpm` : ''}.`,
       });
     }

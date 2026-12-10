@@ -15,6 +15,7 @@ import type {
   ZoneDistributionEntry,
 } from '@velolab/shared';
 import { mergeMmpCurves } from './mmp.js';
+import { toLocalIsoDate, todayInTimezone } from './dates.js';
 
 export const DEFAULT_TYPICAL_WEEKLY_TSS = 300;
 export const PMC_CALIBRATION_CONFIDENCE = 0.6;
@@ -25,6 +26,7 @@ export const SYNTHETIC_PRIOR_DAYS = 42;
 export interface PmcSeedOptions {
   typicalWeeklyTss?: number | null;
   priorBlockState?: PriorBlockState | null;
+  timezone?: string | null;
 }
 
 function round(v: number, digits = 1): number {
@@ -141,12 +143,15 @@ export function computePmcSeries(
   const active = workouts.filter((w) => !w.isCroppedSubset);
   if (active.length === 0) return [];
 
+  const tz = seed?.timezone ?? null;
+  const localDay = (ts: string) => (tz ? toLocalIsoDate(ts, tz) : ts.slice(0, 10));
+
   const dailyTss = new Map<string, number>();
-  let firstRealDate = active[0].startedAt.slice(0, 10);
+  let firstRealDate = localDay(active[0].startedAt);
   let maxRideDate = firstRealDate;
 
   for (const w of active) {
-    const day = w.startedAt.slice(0, 10);
+    const day = localDay(w.startedAt);
     if (day < firstRealDate) firstRealDate = day;
     if (day > maxRideDate) maxRideDate = day;
     dailyTss.set(day, (dailyTss.get(day) ?? 0) + effectiveWorkoutTss(w));
@@ -154,7 +159,7 @@ export function computePmcSeries(
 
   const { ctlSeed, atlSeed } = resolvePmcSeeds(seed);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = tz ? todayInTimezone(tz) : new Date().toISOString().slice(0, 10);
   const seriesEnd = endDate ?? (maxRideDate > todayIso ? maxRideDate : todayIso);
 
   // Build 42 synthetic prior days before firstRealDate (internal only — stripped from output)
@@ -658,9 +663,10 @@ export function computePeriodSummary(
   endDate: string,
   seed?: PmcSeedOptions | null
 ): PeriodSummary {
+  const tz = seed?.timezone ?? null;
   const periodWorkouts = allWorkouts.filter((w) => {
     if (w.isCroppedSubset) return false;
-    const d = w.startedAt.slice(0, 10);
+    const d = tz ? toLocalIsoDate(w.startedAt, tz) : w.startedAt.slice(0, 10);
     return d >= startDate && d <= endDate;
   });
 

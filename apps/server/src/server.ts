@@ -54,6 +54,7 @@ import {
 import {
   computeMorningResources,
   computeResourcesProjection,
+  toLocalIsoDate,
   todayInTimezone,
 } from './analytics/resources.js';
 import {
@@ -110,7 +111,8 @@ function isoWeekMonday(isoDate: string): string {
 
 function buildWeeklyTrend(
   workouts: WorkoutSummary[],
-  profile: ProfileSnapshot
+  profile: ProfileSnapshot,
+  timezone?: string | null
 ): WeeklyTrendPoint[] {
   const byWeek = new Map<
     string,
@@ -132,7 +134,7 @@ function buildWeeklyTrend(
 
   for (const w of workouts) {
     if (w.isCroppedSubset) continue;
-    const wk = isoWeekMonday(w.startedAt.slice(0, 10));
+    const wk = isoWeekMonday(toLocalIsoDate(w.startedAt, timezone));
     let bucket = byWeek.get(wk);
     if (!bucket) {
       bucket = {
@@ -812,6 +814,7 @@ export async function buildServer(
     const pmcSeed = {
       typicalWeeklyTss: currentProfile.typicalWeeklyTss,
       priorBlockState: currentProfile.priorBlockState,
+      timezone: currentProfile.timezone,
     };
 
     const period = computePeriodSummary(allWorkouts, startDate, endDate, pmcSeed);
@@ -831,10 +834,10 @@ export async function buildServer(
       computePersonalRecords(allWorkouts);
 
     const periodWorkouts = allWorkouts.filter((w) => {
-      const d = w.startedAt.slice(0, 10);
+      const d = toLocalIsoDate(w.startedAt, currentProfile.timezone);
       return d >= startDate && d <= endDate;
     });
-    const weeklyTrend = buildWeeklyTrend(periodWorkouts, currentProfile);
+    const weeklyTrend = buildWeeklyTrend(periodWorkouts, currentProfile, currentProfile.timezone);
     const eftpSuggestions = findEftpSuggestions(allWorkouts, currentProfile);
     const impliedProfile = computeImpliedProfileMetrics(allWorkouts, currentProfile);
     const cpModel = fitMonodCpModel(allTimeMmp, currentProfile.ftpWatts);
@@ -1063,6 +1066,7 @@ export async function buildServer(
     const pmcSeed = {
       typicalWeeklyTss: currentProfile.typicalWeeklyTss,
       priorBlockState: currentProfile.priorBlockState,
+      timezone: currentProfile.timezone,
     };
     const pmcAll = computePmcSeries(allWorkouts, undefined, today, pmcSeed);
     const allWellness = db.listDailyWellness();
