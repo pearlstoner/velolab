@@ -4,12 +4,14 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_HR_ZONES,
   DEFAULT_POWER_ZONES,
+  type AnchorChangeEntry,
   type AnchorSource,
   type DailyWellness,
   type DraftStats,
   type GeoBounds,
   type HalfSplitStats,
   type MmpPoint,
+  type MorningLegsFeel,
   type PriorBlockState,
   type ProfileSnapshot,
   type RiderSex,
@@ -447,6 +449,18 @@ export class VeloDatabase {
         value TEXT NOT NULL,
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
+
+      CREATE TABLE IF NOT EXISTS anchor_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        effective_date TEXT NOT NULL,
+        field TEXT NOT NULL,
+        old_value TEXT,
+        new_value TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'user',
+        reason TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_anchor_changes_date ON anchor_changes(effective_date DESC, id DESC);
     `);
 
     // Additive Phase 4 schema migrations (safe for existing user DBs)
@@ -515,6 +529,15 @@ export class VeloDatabase {
     }
     if (!workoutCols.has('activity_steps')) {
       this.db.exec('ALTER TABLE workouts ADD COLUMN activity_steps INTEGER');
+    }
+
+    const wellnessCols = new Set(
+      (this.db.prepare('PRAGMA table_info(daily_wellness)').all() as Array<{ name: string }>).map(
+        (c) => c.name
+      )
+    );
+    if (!wellnessCols.has('morning_feel')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN morning_feel TEXT');
     }
   }
 
@@ -1085,6 +1108,7 @@ export class VeloDatabase {
       weight_kg: number | null;
       steps: number | null;
       readiness: number | null;
+      morning_feel: string | null;
       source: string;
       updated_at: string;
     }>;
@@ -1100,8 +1124,71 @@ export class VeloDatabase {
       weightKg: r.weight_kg,
       steps: r.steps,
       readiness: r.readiness,
+      morningFeel:
+        r.morning_feel === 'fresh' || r.morning_feel === 'normal' || r.morning_feel === 'heavy'
+          ? (r.morning_feel as MorningLegsFeel)
+          : null,
       source: r.source,
       updatedAt: r.updated_at,
+    }));
+  }
+
+  setMorningFeel(date: string, feel: MorningLegsFeel | null): void {
+    this.db
+      .prepare(
+        `INSERT INTO daily_wellness (date, morning_feel, source, updated_at)
+         VALUES (?, ?, 'manual', datetime('now'))
+         ON CONFLICT(date) DO UPDATE SET
+           morning_feel = excluded.morning_feel,
+           updated_at = datetime('now')`
+      )
+      .run(date, feel);
+  }
+
+  recordAnchorChanges(
+    entries: Array<{
+      effectiveDate: string;
+      field: string;
+      oldValue: string | null;
+      newValue: string;
+      source: string;
+      reason: string | null;
+    }>
+  ): void {
+    if (entries.length === 0) return;
+    const stmt = this.db.prepare(`
+      INSERT INTO anchor_changes (effective_date, field, old_value, new_value, source, reason)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    for (const e of entries) {
+      stmt.run(e.effectiveDate, e.field, e.oldValue, e.newValue, e.source, e.reason);
+    }
+  }
+
+  listAnchorChanges(limit = 50): AnchorChangeEntry[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM anchor_changes ORDER BY effective_date DESC, id DESC LIMIT ?`
+      )
+      .all(limit) as Array<{
+      id: number;
+      effective_date: string;
+      field: string;
+      old_value: string | null;
+      new_value: string;
+      source: string;
+      reason: string | null;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      effectiveDate: r.effective_date,
+      field: r.field,
+      oldValue: r.old_value,
+      newValue: r.new_value,
+      source: r.source,
+      reason: r.reason,
+      createdAt: r.created_at,
     }));
   }
 

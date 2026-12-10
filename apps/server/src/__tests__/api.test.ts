@@ -393,4 +393,68 @@ describe('VeloLab HTTP API', () => {
     expect(delRes.statusCode).toBe(200);
     expect(delRes.json().presets.some((p: { id: string }) => p.id === createdId)).toBe(false);
   });
+
+  it('Round 3 §E5–E7: logs accurate old→new anchor changes, persists 1-tap morning legs feel, and generates weekly narrative', async () => {
+    // 1) Initial profile has LTHR 170; update to 152 with reason -> accurate old/new logged
+    const p1 = await app.inject({
+      method: 'POST',
+      url: '/api/profile',
+      payload: {
+        effectiveDate: '2026-12-01',
+        ftpWatts: 153,
+        weightKg: 83.5,
+        maxHr: 170,
+        restingHr: 58,
+        lthr: 152,
+        lthrSource: 'tested',
+        anchorChangeReason: 'Field threshold test',
+      },
+    });
+    expect(p1.statusCode).toBe(200);
+
+    // Update LTHR 152 -> 150 with a new reason -> oldValue must be '152 bpm', not copy-pasted
+    const p2 = await app.inject({
+      method: 'POST',
+      url: '/api/profile',
+      payload: {
+        effectiveDate: '2026-12-10',
+        ftpWatts: 153,
+        weightKg: 83.5,
+        maxHr: 170,
+        restingHr: 58,
+        lthr: 150,
+        lthrSource: 'estimated',
+        anchorChangeReason: 'Adjusted after steady rides',
+      },
+    });
+    expect(p2.statusCode).toBe(200);
+
+    const profRes = await app.inject({ method: 'GET', url: '/api/profile' });
+    expect(profRes.statusCode).toBe(200);
+    const lthrChange = profRes
+      .json()
+      .anchorChanges.find(
+        (c: { field: string; newValue: string }) => c.field === 'LTHR' && c.newValue === '150 bpm'
+      );
+    expect(lthrChange).toBeDefined();
+    expect(lthrChange.oldValue).toBe('152 bpm');
+    expect(lthrChange.reason).toBe('Adjusted after steady rides');
+
+    // 2) 1-tap morning legs feel persists to daily_wellness and appears in overview twoOfThree
+    const feelRes = await app.inject({
+      method: 'POST',
+      url: '/api/wellness/feel',
+      payload: { feel: 'heavy' },
+    });
+    expect(feelRes.statusCode).toBe(200);
+    expect(feelRes.json().feel).toBe('heavy');
+
+    await app.inject({ method: 'POST', url: '/api/demo/seed' });
+    const ovRes = await app.inject({ method: 'GET', url: '/api/analytics/overview' });
+    expect(ovRes.statusCode).toBe(200);
+    const ov = ovRes.json();
+    expect(ov.nextWorkout.twoOfThree.morningFeel).toBe('heavy');
+    expect(ov.nextWorkout.twoOfThree.firedSignals).toContain('heavy legs (morning check-in)');
+    expect(ov.coaching.weeklySummary.narrative).toContain('Next-week priority:');
+  });
 });

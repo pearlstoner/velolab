@@ -19,6 +19,7 @@ import {
   type ChartPreset,
   type ChartRangeOption,
   type ChartScaleMode,
+  type MorningLegsFeel,
   type ProfileSnapshot,
   type StrengthExercise,
   type WorkoutStreams,
@@ -1023,6 +1024,23 @@ export async function buildServer(
     };
   });
 
+  app.post<{
+    Body: { date?: string; feel: MorningLegsFeel | null };
+  }>('/api/wellness/feel', async (request, reply) => {
+    const { feel } = request.body ?? {};
+    if (feel !== null && feel !== 'fresh' && feel !== 'normal' && feel !== 'heavy') {
+      return reply.code(400).send({ error: "feel must be 'fresh', 'normal', 'heavy', or null" });
+    }
+    const utcToday = new Date().toISOString().slice(0, 10);
+    const currentProfile = db.getProfileForDate(utcToday);
+    const date =
+      request.body?.date && /^\d{4}-\d{2}-\d{2}$/.test(request.body.date)
+        ? request.body.date
+        : todayInTimezone(currentProfile.timezone);
+    db.setMorningFeel(date, feel);
+    return { date, feel };
+  });
+
   // ── Custom Metric Chart: Full-Range Time Series Registry & Server-Side Presets ──
   app.get<{
     Querystring: { range?: string };
@@ -1201,11 +1219,20 @@ export async function buildServer(
     const mmpPool = realWorkouts.length > 0 ? realWorkouts : allWorkouts;
     const allTimeMmp = mergeMmpCurves(mmpPool.map((w) => w.mmp));
     const wellnessBaseline = computeWellnessBaseline(db.listDailyWellness());
-    return { snapshots, current, eftpSuggestions, impliedProfile, allTimeMmp, wellnessBaseline };
+    const anchorChanges = db.listAnchorChanges(50);
+    return {
+      snapshots,
+      current,
+      eftpSuggestions,
+      impliedProfile,
+      allTimeMmp,
+      wellnessBaseline,
+      anchorChanges,
+    };
   });
 
   app.post<{
-    Body: CreateProfileInput & { recalculate?: boolean };
+    Body: CreateProfileInput & { recalculate?: boolean; anchorChangeReason?: string | null };
   }>('/api/profile', async (request, reply) => {
     const body = request.body;
     if (!body?.effectiveDate || !body.ftpWatts || !body.weightKg) {
@@ -1213,6 +1240,7 @@ export async function buildServer(
         .code(400)
         .send({ error: 'effectiveDate, ftpWatts, and weightKg are required' });
     }
+    const prevProfile = db.getProfileForDate(body.effectiveDate);
     const birthYear =
       body.birthYear !== undefined && body.birthYear !== null && String(body.birthYear) !== ''
         ? Number(body.birthYear)
@@ -1303,6 +1331,43 @@ export async function buildServer(
     if (body.recalculate) {
       recalculatedCount = recalculateAllWorkouts(db);
     }
+
+    // Record accurate old -> new anchor history (never copy-pasting old notes)
+    const changeReason = body.anchorChangeReason?.trim() || null;
+    const anchorDiffs: Array<{
+      effectiveDate: string;
+      field: string;
+      oldValue: string | null;
+      newValue: string;
+      source: string;
+      reason: string | null;
+    }> = [];
+    const checkDiff = (
+      field: string,
+      oldVal: number | null | undefined,
+      newVal: number | null | undefined,
+      unit: string,
+      source: string
+    ) => {
+      if (oldVal === newVal) return;
+      if (newVal == null) return;
+      anchorDiffs.push({
+        effectiveDate: snapshot.effectiveDate,
+        field,
+        oldValue: oldVal != null ? `${Math.round(oldVal)} ${unit}` : null,
+        newValue: `${Math.round(newVal)} ${unit}`,
+        source,
+        reason: changeReason,
+      });
+    };
+    checkDiff('FTP', prevProfile.ftpWatts, snapshot.ftpWatts, 'W', snapshot.ftpSource ?? 'estimated');
+    checkDiff('LTHR', prevProfile.lthr, snapshot.lthr, 'bpm', snapshot.lthrSource ?? 'estimated');
+    checkDiff('Max HR', prevProfile.maxHr, snapshot.maxHr, 'bpm', 'user');
+    checkDiff('Resting HR', prevProfile.restingHr, snapshot.restingHr, 'bpm', 'user');
+    checkDiff('LT1 Power', prevProfile.lt1PowerWatts, snapshot.lt1PowerWatts, 'W', 'talk_test');
+    checkDiff('LT1 HR Cap', prevProfile.lt1HrBpm, snapshot.lt1HrBpm, 'bpm', 'talk_test');
+    checkDiff('Typical Weekly TSS', prevProfile.typicalWeeklyTss, snapshot.typicalWeeklyTss, 'TSS', 'user');
+    db.recordAnchorChanges(anchorDiffs);
 
     return { snapshot, recalculatedCount };
   });

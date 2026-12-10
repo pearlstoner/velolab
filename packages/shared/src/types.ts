@@ -63,6 +63,18 @@ export interface ZoneDefinition {
 export type AnchorSource = 'estimated' | 'tested';
 export type PriorBlockState = 'normal' | 'hard_block' | 'break';
 export type SchedulePattern = 'separate' | 'stacked';
+export type MorningLegsFeel = 'fresh' | 'normal' | 'heavy';
+
+export interface AnchorChangeEntry {
+  id: number;
+  effectiveDate: string;
+  field: string;
+  oldValue: string | null;
+  newValue: string;
+  source: string;
+  reason: string | null;
+  createdAt: string;
+}
 
 export interface ProfileSnapshot {
   id: number;
@@ -200,6 +212,8 @@ export interface CoachingWeeklySummary {
   sleepAvg7d: number | null;
   hrvStatus: 'above' | 'normal' | 'below' | 'unknown';
   priority: string;
+  /** Plain-language weekly narrative covering load vs plan, power zones, strength, wellness & next-week priority */
+  narrative?: string;
 }
 
 export interface CoachingReport {
@@ -285,6 +299,12 @@ export interface NextWorkoutRecommendation {
   /** True when rider has not yet saved Talk-Test LT1 anchors */
   needsLt1Prompt?: boolean;
   lookbackDays: number;
+  /** Explicit Two-of-Three Morning Readiness Rule state (E6) */
+  twoOfThree?: {
+    triggered: boolean;
+    firedSignals: string[];
+    morningFeel: MorningLegsFeel | null;
+  };
   compliance?: ComplianceSummary;
   weeklyPlan?: WeeklyPlanSummary;
   cycling: NextSessionPrescription;
@@ -751,6 +771,8 @@ export interface DailyWellness {
   weightKg: number | null;
   steps: number | null;
   readiness: number | null;
+  /** Optional 1-tap morning legs feel tag ('fresh' | 'normal' | 'heavy') for 2-of-3 readiness rule */
+  morningFeel?: MorningLegsFeel | null;
   source: string;
   updatedAt: string;
 }

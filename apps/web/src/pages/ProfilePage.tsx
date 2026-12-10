@@ -95,6 +95,22 @@ export const ProfilePage: React.FC = () => {
   const [strideLengthM, setStrideLengthM] = useState('0.75');
   const [timezone, setTimezone] = useState('America/New_York');
   const [notes, setNotes] = useState('');
+  const [anchorChangeReason, setAnchorChangeReason] = useState('');
+  const [medicalPromptDismissed, setMedicalPromptDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('velolab_medical_prompt_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const dismissMedicalPrompt = () => {
+    setMedicalPromptDismissed(true);
+    try {
+      window.localStorage.setItem('velolab_medical_prompt_dismissed', '1');
+    } catch {
+      // ignore
+    }
+  };
   const [powerZones, setPowerZones] = useState<ZoneDefinition[]>(DEFAULT_POWER_ZONES);
   const [hrZones, setHrZones] = useState<ZoneDefinition[]>(DEFAULT_HR_ZONES);
   const [recalcOnSave, setRecalcOnSave] = useState(true);
@@ -243,8 +259,10 @@ export const ProfilePage: React.FC = () => {
         powerZones,
         hrZones,
         notes: notes.trim() || null,
+        anchorChangeReason: anchorChangeReason.trim() || null,
         recalculate: recalcOnSave,
       });
+      setAnchorChangeReason('');
       setStatusMsg(
         recalcOnSave
           ? `Saved profile (${res.snapshot.effectiveDate}) and recalculated ${res.recalculatedCount} ride${res.recalculatedCount === 1 ? '' : 's'}.`
@@ -884,6 +902,23 @@ export const ProfilePage: React.FC = () => {
             </label>
           </div>
 
+          {/* One-time optional Medical / Gradual-Build Context Prompt (E4 — dismissible without penalty) */}
+          {!medicalContextNote.trim() && !gradualIntensityGuard && !medicalPromptDismissed && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3.5 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-950/60">
+              <span className="text-slate-600 dark:text-slate-300">
+                <strong className="text-slate-900 dark:text-white">Optional setup:</strong>{' '}
+                You can leave medical context blank or add a personal note below. Masters 65+ maximal sessions default to sensible gradual-build warm-ups either way.
+              </span>
+              <button
+                type="button"
+                onClick={dismissMedicalPrompt}
+                className="shrink-0 rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300"
+              >
+                Got it
+              </button>
+            </div>
+          )}
+
           {/* Talk-Test LT1 Anchors & Medical/Safety Context */}
           <div className="mt-4 grid grid-cols-1 gap-4 rounded-xl border border-cyan-500/25 bg-cyan-500/[0.04] p-4 sm:grid-cols-2 lg:grid-cols-4">
             <label className="block">
@@ -1149,6 +1184,44 @@ export const ProfilePage: React.FC = () => {
                   </tr>
                 </tbody>
               </table>
+
+              {/* Accurate Anchor Change History Log (E5) */}
+              {data.anchorChanges && data.anchorChanges.length > 0 && (
+                <div className="mt-4 border-t border-slate-200/80 pt-3 dark:border-slate-800">
+                  <div className="mb-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Anchor Change History
+                  </div>
+                  <table className="w-full text-left text-[11px]">
+                    <thead>
+                      <tr className="border-b border-slate-200/70 text-[10px] font-semibold uppercase text-slate-400 dark:border-slate-800">
+                        <th className="py-1 pr-2">Date</th>
+                        <th className="px-2 py-1">Anchor</th>
+                        <th className="px-2 py-1">Change</th>
+                        <th className="px-2 py-1">Source</th>
+                        <th className="py-1 pl-2">Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/50 tabular-nums dark:divide-slate-800/60">
+                      {data.anchorChanges.slice(0, 12).map((ch) => (
+                        <tr key={ch.id}>
+                          <td className="py-1 pr-2 font-mono text-slate-500">{ch.effectiveDate}</td>
+                          <td className="px-2 py-1 font-semibold text-slate-800 dark:text-slate-200">
+                            {ch.field}
+                          </td>
+                          <td className="px-2 py-1">
+                            <span className="text-slate-400">{ch.oldValue ?? '—'}</span> →{' '}
+                            <strong className="text-slate-900 dark:text-white">{ch.newValue}</strong>
+                          </td>
+                          <td className="px-2 py-1 text-slate-500">{ch.source}</td>
+                          <td className="py-1 pl-2 text-slate-600 dark:text-slate-300">
+                            {ch.reason ?? '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 
@@ -1171,7 +1244,7 @@ export const ProfilePage: React.FC = () => {
             </div>
           )}
 
-          <div className="mt-4">
+          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="block">
               <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Snapshot Notes
@@ -1181,6 +1254,18 @@ export const ProfilePage: React.FC = () => {
                 placeholder="e.g., Calibrated after winter base block"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Reason for Anchor Change (optional — logged per change)
+              </span>
+              <input
+                type="text"
+                placeholder="e.g., Talk-test check on Z2 ride"
+                value={anchorChangeReason}
+                onChange={(e) => setAnchorChangeReason(e.target.value)}
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
             </label>

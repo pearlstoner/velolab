@@ -121,12 +121,18 @@ export const CoachingInsightsPanel: React.FC<CoachingInsightsPanelProps> = ({ re
               )}
             </div>
           </div>
-          <p className="mt-2 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
-            <strong className="font-bold text-orange-600 dark:text-orange-400">
-              One Priority:
-            </strong>{' '}
-            {report.weeklySummary.priority}
-          </p>
+          {report.weeklySummary.narrative ? (
+            <p className="mt-2 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+              {report.weeklySummary.narrative}
+            </p>
+          ) : (
+            <p className="mt-2 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+              <strong className="font-bold text-orange-600 dark:text-orange-400">
+                One Priority:
+              </strong>{' '}
+              {report.weeklySummary.priority}
+            </p>
+          )}
         </div>
       )}
 

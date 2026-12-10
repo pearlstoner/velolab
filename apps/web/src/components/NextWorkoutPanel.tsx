@@ -12,6 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  MorningLegsFeel,
   NextSessionPrescription,
   NextWorkoutRecommendation,
   ProfileSnapshot,
@@ -195,6 +196,19 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
   const [lt1HrInput, setLt1HrInput] = useState('125');
   const [lt1PowerInput, setLt1PowerInput] = useState('118');
   const [savingLt1, setSavingLt1] = useState(false);
+  const [savingFeel, setSavingFeel] = useState(false);
+
+  const handleSetMorningFeel = async (nextFeel: MorningLegsFeel) => {
+    const currentFeel = recommendation?.twoOfThree?.morningFeel ?? null;
+    const target: MorningLegsFeel | null = currentFeel === nextFeel ? null : nextFeel;
+    setSavingFeel(true);
+    try {
+      await api.setMorningFeel(target, recommendation?.asOfDate);
+      onProfileUpdated?.();
+    } finally {
+      setSavingFeel(false);
+    }
+  };
 
   useEffect(() => {
     const pref = recommendation?.weeklyPlan?.preferredPattern ?? currentProfile?.schedulePattern;
@@ -391,6 +405,71 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
             </button>
           </div>
         </form>
+      )}
+
+      {/* Pre-Ride Target Strip (E9 — top strip of prescription card, one glance before clipping in) + 1-Tap Morning Legs Feel (E6) */}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3 py-2 text-[11px] dark:border-slate-800 dark:bg-slate-950/70">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Pre-Ride Target:
+          </span>
+          <span className="font-bold text-slate-900 dark:text-white">
+            {recommendation.cycling.durationLabel}
+          </span>
+          {recommendation.cycling.targetPowerLabel && (
+            <span className="font-semibold text-orange-600 dark:text-orange-400">
+              {recommendation.cycling.targetPowerLabel}
+            </span>
+          )}
+          {recommendation.cycling.targetHrLabel && (
+            <span className="font-semibold text-rose-600 dark:text-rose-400">
+              {recommendation.cycling.targetHrLabel}
+            </span>
+          )}
+          {recommendation.cycling.intensityTag === 'intensity' &&
+            recommendation.cycling.safetyNote && (
+              <span className="font-semibold text-amber-700 dark:text-amber-300">
+                · Stop criteria active
+              </span>
+            )}
+        </div>
+
+        {/* 1-Tap Morning Legs Feel (feeds the 3rd signal of the 2-of-3 Readiness Rule) */}
+        <div className="flex items-center gap-1">
+          <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            Morning Legs:
+          </span>
+          {(['fresh', 'normal', 'heavy'] as const).map((opt) => {
+            const active = recommendation.twoOfThree?.morningFeel === opt;
+            return (
+              <button
+                key={opt}
+                type="button"
+                disabled={savingFeel}
+                onClick={() => void handleSetMorningFeel(opt)}
+                className={`rounded-md px-2 py-0.5 text-[10px] font-bold capitalize transition ${
+                  active
+                    ? opt === 'heavy'
+                      ? 'bg-amber-500 text-white'
+                      : opt === 'fresh'
+                        ? 'bg-emerald-500 text-white'
+                        : 'bg-cyan-600 text-white'
+                    : 'border border-slate-200 bg-white text-slate-600 hover:border-cyan-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                }`}
+              >
+                {opt}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Explicit 2-of-3 Morning Readiness Rule notice when triggered */}
+      {recommendation.twoOfThree?.triggered && (
+        <div className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+          <strong className="font-bold">2-of-3 Readiness Rule triggered:</strong>{' '}
+          {recommendation.twoOfThree.firedSignals.join(' + ')} → prioritizing rest or easy spin today.
+        </div>
       )}
 
       {/* Compliance Loop Feedback (non-punitive, credits good execution) */}

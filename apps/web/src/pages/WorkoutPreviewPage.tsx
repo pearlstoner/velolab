@@ -1167,11 +1167,9 @@ export const WorkoutPreviewPage: React.FC = () => {
           value={workout.wPerKg != null ? `${workout.wPerKg.toFixed(2)} W/kg` : '—'}
           sublabel={
             workout.eftpWatts != null
-              ? `${
-                  (workout.intensityFactor ?? 0) < 0.88
-                    ? 'Submax Ride eFTP'
-                    : 'Ride eFTP'
-                } ${formatWatts(workout.eftpWatts)} · ${formatKj(workout.workKj)}`
+              ? (workout.intensityFactor ?? 0) < 0.85
+                ? `Submaximal (eFTP not comparable) · ${formatKj(workout.workKj)}`
+                : `Ride eFTP ${formatWatts(workout.eftpWatts)} · ${formatKj(workout.workKj)}`
               : formatKj(workout.workKj)
           }
           accentColor="#10b981"

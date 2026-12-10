@@ -1,5 +1,6 @@
 import type {
   AcuteLoadSummary,
+  AnchorChangeEntry,
   AnchorSource,
   ChartMetricId,
   ChartPreset,
@@ -14,6 +15,7 @@ import type {
   MapRideSummary,
   MmpPoint,
   MonodCpModel,
+  MorningLegsFeel,
   MorningResourcesSummary,
   NextWorkoutRecommendation,
   PeriodComparison,
@@ -100,6 +102,7 @@ export interface ProfileResponse {
   impliedProfile: ImpliedProfileMetrics;
   allTimeMmp: MmpPoint[];
   wellnessBaseline?: WellnessBaseline;
+  anchorChanges?: AnchorChangeEntry[];
 }
 
 export interface SaveProfilePayload {
@@ -126,6 +129,7 @@ export interface SaveProfilePayload {
   powerZones?: ZoneDefinition[];
   hrZones?: ZoneDefinition[];
   notes?: string | null;
+  anchorChangeReason?: string | null;
   recalculate?: boolean;
 }
 
@@ -388,5 +392,12 @@ export const api = {
   deleteChartPreset: (id: string) =>
     fetchJson<{ deleted: boolean; presets: ChartPreset[] }>(`/api/chart/presets/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    }),
+
+  setMorningFeel: (feel: MorningLegsFeel | null, date?: string) =>
+    fetchJson<{ date: string; feel: MorningLegsFeel | null }>('/api/wellness/feel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ feel, date }),
     }),
 };

@@ -649,6 +649,44 @@ export function computeCoachingReport(params: {
       ? `${firstFocus.title}: ${firstFocus.action}`
       : 'Stay steady with 2–3 conversational Zone 2 rides, 2 spaced strength sessions, and 2 full rest days.';
 
+  // Plain-language Weekly Summary Narrative (E7): load vs plan, power zones, strength, wellness, priority
+  const last7TotalPowerSec = last7Rides.reduce(
+    (sum, r) => sum + r.powerZones.reduce((s, z) => s + z.seconds, 0),
+    0
+  );
+  const last7Z12Pct =
+    last7TotalPowerSec > 0
+      ? Math.round(
+          (last7Rides.reduce(
+            (sum, r) =>
+              sum +
+              r.powerZones
+                .filter((z) => z.zone <= 2)
+                .reduce((s, z) => s + z.seconds, 0),
+            0
+          ) /
+            last7TotalPowerSec) *
+            100
+        )
+      : null;
+  const last7LegCount = last7Strength.filter((s) =>
+    s.strengthExercises.some((e) => e.muscleGroup === 'legs' || e.muscleGroup === 'full_body')
+  ).length;
+  const loadSentence = `Over the last 7 days you logged ${Math.round(acuteLoad.tss7d)} TSS (${acuteLoad.loadRatio7d.toFixed(2)}× your ${Math.round(acuteLoad.typicalWeeklyTss)} TSS typical week) across ${last7Rides.length} ride${last7Rides.length === 1 ? '' : 's'} and ${last7Strength.length} strength session${last7Strength.length === 1 ? '' : 's'}.`;
+  const zoneSentence =
+    last7Z12Pct != null
+      ? ` Power distribution was ${last7Z12Pct}% in Z1–Z2 (${z2Hours7d.toFixed(1)}h Z2 by power).`
+      : '';
+  const strengthSentence =
+    last7Strength.length > 0
+      ? ` Strength coverage included ${last7LegCount} lower-body session${last7LegCount === 1 ? '' : 's'}.`
+      : ' No gym sessions were logged this week.';
+  const wellnessSentence =
+    sleepAvg7d != null || hrvStatus !== 'unknown'
+      ? ` Overnight recovery averaged ${sleepAvg7d != null ? `${sleepAvg7d.toFixed(1)}h sleep` : 'synced sleep'} with HRV ${hrvStatus === 'above' ? 'above baseline' : hrvStatus === 'normal' ? 'in baseline' : hrvStatus === 'below' ? 'below baseline' : 'calibrating'}.`
+      : '';
+  const narrative = `${loadSentence}${zoneSentence}${strengthSentence}${wellnessSentence} Next-week priority: ${priority}`;
+
   const weeklySummary: CoachingWeeklySummary = {
     windowLabel: `Last 7 days (through ${latestRefDate})`,
     tss7d,
@@ -658,6 +696,7 @@ export function computeCoachingReport(params: {
     sleepAvg7d,
     hrvStatus,
     priority,
+    narrative,
   };
 
   // Build concise headline

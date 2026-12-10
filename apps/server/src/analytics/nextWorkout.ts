@@ -64,7 +64,7 @@ function classifyStrengthSession(w: WorkoutSummary): 'Legs' | 'Upper' | 'Core' |
 }
 
 const STOP_CRITERIA_NOTE =
-  'Stop immediately for chest pressure, pain radiating to jaw/arm, disproportionate breathlessness, or dizziness. Vigorous intervals assume cardiologist awareness of your training intensity and a gradual build.';
+  'Masters gradual-build practice: warm up progressively. Stop immediately for chest pressure, radiating pain, disproportionate breathlessness, or dizziness.';
 
 const COOLING_NOTE =
   'Indoor heat drives cardiac drift — run a strong fan and hydrate with electrolytes on rides over 45 min.';
@@ -310,6 +310,10 @@ export function computeNextWorkoutRecommendation(params: {
     acuteLoad.wellnessSignals.sleepShort ||
     (sleepAvg7d != null && sleepAvg7d < 6.3);
   const lowHrvSignal = acuteLoad.wellnessSignals.hrvSuppressed || recentLowHrvDays >= 2;
+  const todayWellnessEntry =
+    wellnessEntries.find((w) => w.date === asOfDate) ?? null;
+  const morningFeel = todayWellnessEntry?.morningFeel ?? null;
+  const heavyLegsSignal = morningFeel === 'heavy';
   const latestRpeHigh = lastRide?.rpe != null && lastRide.rpe >= 8;
   const denseLoadSignal =
     acuteLoad.loadRatioStatus !== 'normal' ||
@@ -318,16 +322,16 @@ export function computeNextWorkoutRecommendation(params: {
     latestRpeHigh ||
     rhrElevated;
 
+  // Explicit Two-of-Three Morning Readiness Rule (E6):
+  // 1) Poor sleep, 2) HRV below baseline band, 3) Heavy legs (1-tap check-in) or elevated RPE (>=8)
   const morningFlags: string[] = [];
   if (poorSleepSignal) morningFlags.push('short sleep');
   if (lowHrvSignal) morningFlags.push('HRV below baseline');
-  if (denseLoadSignal) {
+  if (heavyLegsSignal || latestRpeHigh) {
     morningFlags.push(
-      latestRpeHigh
-        ? `high recent RPE (${lastRide!.rpe}/10)`
-        : rhrElevated
-          ? 'elevated overnight HR (+5 bpm)'
-          : `dense 7-day load (${Math.round(acuteLoad.tss7d)} TSS, ${acuteLoad.loadRatio7d.toFixed(2)}×)`
+      heavyLegsSignal
+        ? 'heavy legs (morning check-in)'
+        : `elevated RPE (${lastRide!.rpe}/10)`
     );
   }
   const twoOfThreeFired = morningFlags.length >= 2;
@@ -1285,6 +1289,11 @@ export function computeNextWorkoutRecommendation(params: {
     provisionalLt1HrCap,
     needsLt1Prompt,
     lookbackDays,
+    twoOfThree: {
+      triggered: twoOfThreeFired,
+      firedSignals: morningFlags,
+      morningFeel,
+    },
     compliance,
     weeklyPlan,
     cycling,
