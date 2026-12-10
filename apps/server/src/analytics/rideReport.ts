@@ -2,6 +2,7 @@ import {
   DEFAULT_HR_ZONES,
   DEFAULT_POWER_ZONES,
   ageFromBirthYear,
+  computeCleanStrengthStats,
   computeZoneRanges,
   estimateVo2Max,
   evaluateVo2Max,
@@ -176,28 +177,23 @@ export function computeRideReport(params: {
   // 1) STRENGTH SESSION REPORT
   // ---------------------------------------------------------------------------
   if (isStrength) {
-    const totalSets = workout.strengthExercises.reduce(
-      (s, ex) => s + (ex.setDetails?.length ?? ex.sets ?? 0),
-      0
-    );
-    const totalVolKg = workout.strengthExercises.reduce((s, ex) => {
-      if (ex.setDetails && ex.setDetails.length > 0) {
-        return s + ex.setDetails.reduce((es, se) => es + se.reps * (se.weightKg ?? 0), 0);
-      }
-      return s + (ex.sets ?? 0) * (ex.reps ?? 0) * (ex.weightKg ?? 0);
-    }, 0);
+    const cleanStats = computeCleanStrengthStats(workout.strengthExercises);
+    const totalSets = cleanStats.totalCleanSets;
+    const totalVolKg = cleanStats.totalCleanVolumeKg;
 
     const priorVols = priorRides
-      .map((r) =>
-        r.strengthExercises.reduce((s, ex) => {
-          if (ex.setDetails && ex.setDetails.length > 0) {
-            return s + ex.setDetails.reduce((es, se) => es + se.reps * (se.weightKg ?? 0), 0);
-          }
-          return s + (ex.sets ?? 0) * (ex.reps ?? 0) * (ex.weightKg ?? 0);
-        }, 0)
-      )
+      .map((r) => computeCleanStrengthStats(r.strengthExercises).totalCleanVolumeKg)
       .filter((v) => v > 0);
     const avgPriorVol = avg(priorVols);
+
+    if (cleanStats.flaggedSets.length > 0) {
+      const sample = cleanStats.flaggedSets[0];
+      improvements.push({
+        title: `Data Check: ${cleanStats.flaggedSets.length} Flagged Set${cleanStats.flaggedSets.length === 1 ? '' : 's'} Excluded`,
+        badge: 'Edit to Fix',
+        detail: `${sample.exerciseName} set #${sample.setIndex} (${sample.reason}) was excluded from volume and rep averages so it doesn't distort your stats. Click Edit Exercises below to correct it.`,
+      });
+    }
 
     if (totalVolKg > 0) {
       const pctDiff =
@@ -326,8 +322,18 @@ export function computeRideReport(params: {
   // ---------------------------------------------------------------------------
   // 3) CYCLING RIDE REPORT (FULL PHYSIOLOGY + HISTORICAL JOURNEY CONTEXT)
   // ---------------------------------------------------------------------------
-  const priorEfs = priorRides.map((r) => r.efficiencyFactor).filter((v): v is number => v != null);
-  const avgPriorEf = avg(priorEfs);
+  // Intensity-matched prior EF baseline (raw NP/AvgHR is mathematically lower at lower watts
+  // due to non-zero resting HR, so only compare rides within ±0.08 IF)
+  const matchedPriorEfs = priorRides
+    .filter((r) => {
+      if (r.efficiencyFactor == null) return false;
+      if (workout.intensityFactor != null && r.intensityFactor != null) {
+        return Math.abs(r.intensityFactor - workout.intensityFactor) <= 0.08;
+      }
+      return true;
+    })
+    .map((r) => r.efficiencyFactor!);
+  const avgPriorEf = matchedPriorEfs.length >= 2 ? avg(matchedPriorEfs) : null;
   const priorNps = priorRides.map((r) => r.normalizedPower).filter((v): v is number => v != null);
   const avgPriorNp = avg(priorNps);
   const priorTsses = priorRides.map((r) => r.tss).filter((v): v is number => v != null);
@@ -356,8 +362,10 @@ export function computeRideReport(params: {
       value: workout.efficiencyFactor.toFixed(2),
       deltaText:
         efDeltaPct != null
-          ? `${efDeltaPct >= 0 ? '+' : ''}${efDeltaPct.toFixed(1)}% vs prior`
-          : 'Baseline ride',
+          ? `${efDeltaPct >= 0 ? '+' : ''}${efDeltaPct.toFixed(1)}% vs similar IF`
+          : workout.intensityFactor != null && workout.intensityFactor < 0.78
+            ? 'New Z2 EF baseline'
+            : 'Baseline ride',
       tone: efDeltaPct == null ? 'neutral' : efDeltaPct >= 1.5 ? 'positive' : efDeltaPct <= -3 ? 'caution' : 'neutral',
     });
   }
@@ -446,31 +454,45 @@ export function computeRideReport(params: {
       strengths.push({
         title: `Higher Aerobic Efficiency Than Your Baseline (+${pct.toFixed(1)}%)`,
         badge: `EF ${workout.efficiencyFactor.toFixed(2)}`,
-        detail: `You produced more watts per heartbeat than your prior ${priorEfs.length}-ride average (${avgPriorEf.toFixed(2)}) — a direct sign your aerobic engine is adapting.`,
+        detail: `You produced more watts per heartbeat than your prior ${matchedPriorEfs.length} similar-intensity rides (${avgPriorEf.toFixed(2)}) — a direct sign your aerobic engine is adapting.`,
       });
     } else if (pct <= -4) {
       improvements.push({
         title: `Efficiency Factor Dipped Below Baseline (${pct.toFixed(1)}%)`,
         badge: `EF ${workout.efficiencyFactor.toFixed(2)} vs ${avgPriorEf.toFixed(2)}`,
-        detail: `Heart rate ran slightly higher for the watts produced compared to prior rides. Common causes: residual fatigue, indoor heat/cooling, dehydration, or starting too fast.`,
+        detail: `Heart rate ran slightly higher for the watts produced compared to ${matchedPriorEfs.length} similar-intensity prior rides. Common causes: residual fatigue, indoor heat/cooling, dehydration, or starting too fast.`,
       });
     }
   }
 
   if (workout.aerobicDecouplingPct != null) {
-    if (workout.aerobicDecouplingPct <= 5) {
+    const pZonesForDrift = computeZoneRanges(
+      workout.ftpUsed,
+      profile.powerZones && profile.powerZones.length >= 2 ? profile.powerZones : DEFAULT_POWER_ZONES
+    );
+    const driftCeilingW =
+      profile.lt1PowerWatts ?? pZonesForDrift[1].maxVal ?? Math.round(workout.ftpUsed * 0.75);
+
+    if (workout.aerobicDecouplingPct <= 5.5) {
       strengths.push({
-        title: `Rock-Solid Aerobic Coupling (${workout.aerobicDecouplingPct.toFixed(1)}% Drift)`,
-        badge: '≤ 5% Target',
+        title: `Solid Aerobic Coupling (${workout.aerobicDecouplingPct.toFixed(1)}% Drift)`,
+        badge: workout.aerobicDecouplingPct <= 5 ? '≤ 5% Target' : 'At Target (~5%)',
         detail: `Your power-to-heart-rate ratio stayed tightly coupled from first half to second half — proof you stayed comfortably within your aerobic durability for ${formatMin(workout.durationSec)}.`,
       });
-    } else if (workout.aerobicDecouplingPct > 5) {
-      const targetWattsLow = Math.round(workout.ftpUsed * 0.62);
-      const targetWattsHigh = Math.round(workout.ftpUsed * 0.72);
+    } else {
+      const alreadyPacedEasy =
+        workout.normalizedPower != null && workout.normalizedPower <= driftCeilingW + 2;
+      const steadyPower =
+        workout.variabilityIndex != null && workout.variabilityIndex <= 1.06;
+      const detail = alreadyPacedEasy || steadyPower
+        ? `Your power stayed steady (${
+            workout.normalizedPower != null ? `NP ${Math.round(workout.normalizedPower)} W` : 'even pacing'
+          }), so ${workout.aerobicDecouplingPct.toFixed(1)}% second-half HR rise points primarily to indoor heat/fan cooling, hydration, or residual leg fatigue rather than starting too fast.`
+        : `Heart rate crept upward relative to power in the second half. Next time on a similar ride, ease the opening 15 minutes below ${driftCeilingW} W, boost indoor fan cooling, and sip water/electrolytes every 10–15 minutes.`;
       improvements.push({
         title: `Trim Second-Half Cardiac Drift (${workout.aerobicDecouplingPct.toFixed(1)}%)`,
         badge: 'Target ≤ 5%',
-        detail: `Heart rate crept upward relative to power in the second half. Next time on a similar ride, cap the opening 15 minutes at ${targetWattsLow}–${targetWattsHigh} W, add a fan/cooling, and sip water every 10–15 minutes.`,
+        detail,
       });
     }
   }
@@ -675,11 +697,11 @@ export function computeRideReport(params: {
     if (workout.avgCadence != null && workout.avgCadence > 0) {
       const cadOk = workout.avgCadence >= 78;
       execChecks.push({
-        label: 'Cadence (80–90 rpm)',
+        label: 'Cadence (≥ 78 rpm, goal 80–90)',
         status: cadOk ? 'pass' : 'warn',
         detail: cadOk
           ? `Smooth ${Math.round(workout.avgCadence)} rpm kept muscular torque low.`
-          : `Avg ${Math.round(workout.avgCadence)} rpm — try 1–2 gears easier next time.`,
+          : `Avg ${Math.round(workout.avgCadence)} rpm — try 1 gear easier next time.`,
       });
     }
   } else {

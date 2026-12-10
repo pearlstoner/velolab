@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Bike,
   CalendarDays,
@@ -8,14 +8,23 @@ import {
   Heart,
   ShieldAlert,
   Timer,
+  X,
   Zap,
 } from 'lucide-react';
 import type {
   NextSessionPrescription,
   NextWorkoutRecommendation,
+  ProfileSnapshot,
   WeeklyPlanDay,
 } from '@velolab/shared';
+import { api } from '../api';
 import { ChartInfoButton } from './ChartInfoButton';
+
+interface NextWorkoutPanelProps {
+  recommendation: NextWorkoutRecommendation | null | undefined;
+  currentProfile?: ProfileSnapshot | null;
+  onProfileUpdated?: () => void;
+}
 
 const ROLE_DOT_COLOR: Record<WeeklyPlanDay['role'], string> = {
   quality: '#f59e0b',
@@ -24,10 +33,6 @@ const ROLE_DOT_COLOR: Record<WeeklyPlanDay['role'], string> = {
   rest: '#94a3b8',
   easy_hike: '#14b8a6',
 };
-
-interface NextWorkoutPanelProps {
-  recommendation: NextWorkoutRecommendation | null | undefined;
-}
 
 const INTENSITY_BADGE: Record<
   NextSessionPrescription['intensityTag'],
@@ -171,8 +176,58 @@ const PrescriptionCard: React.FC<{ session: NextSessionPrescription }> = ({ sess
   );
 };
 
-export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({ recommendation }) => {
+export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
+  recommendation,
+  currentProfile,
+  onProfileUpdated,
+}) => {
+  const [planMode, setPlanMode] = useState<'separate' | 'stacked'>('separate');
+  const [dismissedLt1, setDismissedLt1] = useState(false);
+  const [lt1HrInput, setLt1HrInput] = useState('125');
+  const [lt1PowerInput, setLt1PowerInput] = useState('118');
+  const [savingLt1, setSavingLt1] = useState(false);
+
   if (!recommendation) return null;
+
+  const handleSaveLt1 = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentProfile) return;
+    const hrVal = Math.round(Number(lt1HrInput));
+    const pVal = Math.round(Number(lt1PowerInput));
+    if (!Number.isFinite(hrVal) || hrVal < 80 || hrVal > 190) return;
+    setSavingLt1(true);
+    try {
+      await api.saveProfile({
+        effectiveDate: currentProfile.effectiveDate,
+        ftpWatts: currentProfile.ftpWatts,
+        weightKg: currentProfile.weightKg,
+        maxHr: currentProfile.maxHr,
+        restingHr: currentProfile.restingHr,
+        lthr: currentProfile.lthr,
+        birthYear: currentProfile.birthYear,
+        sex: currentProfile.sex,
+        lt1PowerWatts: Number.isFinite(pVal) && pVal >= 50 ? pVal : null,
+        lt1HrBpm: hrVal,
+        ftpSource: currentProfile.ftpSource ?? 'estimated',
+        lthrSource: currentProfile.lthrSource ?? 'estimated',
+        gradualIntensityGuard: currentProfile.gradualIntensityGuard ?? false,
+        medicalContextNote: currentProfile.medicalContextNote ?? null,
+        powerZones: currentProfile.powerZones,
+        hrZones: currentProfile.hrZones,
+        notes: currentProfile.notes,
+        recalculate: false,
+      });
+      setDismissedLt1(true);
+      onProfileUpdated?.();
+    } finally {
+      setSavingLt1(false);
+    }
+  };
+
+  const activePlanDays =
+    planMode === 'stacked' && recommendation.weeklyPlan?.stackedDays
+      ? recommendation.weeklyPlan.stackedDays
+      : recommendation.weeklyPlan?.days ?? [];
 
   const readinessPillClass =
     recommendation.readinessTone === 'positive'
@@ -228,14 +283,100 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({ recommendati
         </div>
       </div>
 
+      {/* One-time Talk-Test LT1 Onboarding Prompt (dismissible) */}
+      {recommendation.needsLt1Prompt && !dismissedLt1 && currentProfile && (
+        <form
+          onSubmit={handleSaveLt1}
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-500/35 bg-cyan-500/[0.06] px-4 py-3 text-xs"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="font-bold text-slate-900 dark:text-white">
+              Anchor Your Zone 2 Cap with the Talk Test (1 Quick Question)
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+              At what HR &amp; power does your speech turn breathy (LT1)? Saving this replaces estimated %LTHR caps everywhere in VeloLab.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+              HR Cap
+              <input
+                type="number"
+                min={80}
+                max={190}
+                value={lt1HrInput}
+                onChange={(e) => setLt1HrInput(e.target.value)}
+                className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              />
+              <span className="text-slate-400">bpm</span>
+            </label>
+            <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+              Power
+              <input
+                type="number"
+                min={50}
+                max={450}
+                value={lt1PowerInput}
+                onChange={(e) => setLt1PowerInput(e.target.value)}
+                className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              />
+              <span className="text-slate-400">W</span>
+            </label>
+            <button
+              type="submit"
+              disabled={savingLt1}
+              className="rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-cyan-500 disabled:opacity-50"
+            >
+              {savingLt1 ? 'Saving…' : 'Save LT1'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedLt1(true)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/60 hover:text-slate-600 dark:hover:bg-slate-800"
+              title="Dismiss"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </form>
+      )}
+
       {/* 7-Day Masters Weekly Rhythm Strip */}
-      {recommendation.weeklyPlan && recommendation.weeklyPlan.days.length > 0 && (
+      {recommendation.weeklyPlan && activePlanDays.length > 0 && (
         <div className="mb-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-              <CalendarDays className="h-3.5 w-3.5 text-cyan-500" />
-              This Week&apos;s Rhythm ({recommendation.weeklyPlan.weekStart.slice(5)} →{' '}
-              {recommendation.weeklyPlan.weekEnd.slice(5)})
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                <CalendarDays className="h-3.5 w-3.5 text-cyan-500" />
+                This Week&apos;s Rhythm ({recommendation.weeklyPlan.weekStart.slice(5)} →{' '}
+                {recommendation.weeklyPlan.weekEnd.slice(5)})
+              </div>
+              {recommendation.weeklyPlan.stackedDays && (
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[10px] font-bold dark:border-slate-700 dark:bg-slate-900">
+                  <button
+                    type="button"
+                    onClick={() => setPlanMode('separate')}
+                    className={`rounded-md px-2 py-0.5 transition ${
+                      planMode === 'separate'
+                        ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                        : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'
+                    }`}
+                  >
+                    Separate Days
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPlanMode('stacked')}
+                    className={`rounded-md px-2 py-0.5 transition ${
+                      planMode === 'stacked'
+                        ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                        : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'
+                    }`}
+                  >
+                    Stack Hard + Legs
+                  </button>
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
               <span className="inline-flex items-center gap-1">
@@ -257,7 +398,7 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({ recommendati
             </div>
           </div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
-            {recommendation.weeklyPlan.days.map((day) => {
+            {activePlanDays.map((day) => {
               const isToday = day.status === 'today';
               const isDone = day.status === 'completed';
               const hasLogged = Boolean(day.loggedSummary);

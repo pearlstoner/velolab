@@ -43,6 +43,7 @@ import {
 } from '../components/ChartSeriesToggleBar';
 import { CoachingInsightsPanel } from '../components/CoachingInsightsPanel';
 import { EChart } from '../components/EChart';
+import { GoalsPanel } from '../components/GoalsPanel';
 import { MetricCard } from '../components/MetricCard';
 import { NextWorkoutPanel } from '../components/NextWorkoutPanel';
 import { ZoneTimeBarChart } from '../components/ZoneTimeBarChart';
@@ -1702,7 +1703,14 @@ export const DashboardPage: React.FC = () => {
       </section>
 
       {/* Dynamic Next Workout Recommendation (Cycling + Strength/Cross-Training) */}
-      <NextWorkoutPanel recommendation={overview?.nextWorkout} />
+      <NextWorkoutPanel
+        recommendation={overview?.nextWorkout}
+        currentProfile={overview?.currentProfile}
+        onProfileUpdated={refreshData}
+      />
+
+      {/* Goals: Stronger · Fitter · Lighter */}
+      <GoalsPanel goals={overview?.goals} units={units} />
 
       {/* Personal Trend Coach ("How You're Doing", "Do More Of", "Do Less Of") */}
       <CoachingInsightsPanel report={overview?.coaching} />

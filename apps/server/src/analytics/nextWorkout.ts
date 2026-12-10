@@ -16,6 +16,12 @@ import {
   type WorkoutSummary,
 } from '@velolab/shared';
 
+function daysBetween(earlierIsoDate: string, laterIsoDate: string): number {
+  const a = new Date(`${earlierIsoDate.slice(0, 10)}T00:00:00Z`).getTime();
+  const b = new Date(`${laterIsoDate.slice(0, 10)}T00:00:00Z`).getTime();
+  return Math.round((b - a) / 86400000);
+}
+
 function isoMondayOf(isoDate: string): string {
   const d = new Date(`${isoDate.slice(0, 10)}T00:00:00Z`);
   const day = d.getUTCDay(); // 0=Sun..6=Sat
@@ -32,12 +38,6 @@ function addDaysIso(isoDate: string, delta: number): string {
 
 const WEEKDAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
 
-function daysBetween(earlierIsoDate: string, laterIsoDate: string): number {
-  const a = new Date(`${earlierIsoDate.slice(0, 10)}T00:00:00Z`).getTime();
-  const b = new Date(`${laterIsoDate.slice(0, 10)}T00:00:00Z`).getTime();
-  return Math.round((b - a) / 86400000);
-}
-
 function isHardRide(w: WorkoutSummary): boolean {
   return (
     (w.intensityFactor ?? 0) >= 0.85 ||
@@ -48,6 +48,16 @@ function isHardRide(w: WorkoutSummary): boolean {
   );
 }
 
+function classifyStrengthSession(w: WorkoutSummary): 'Legs' | 'Upper' | 'Core' | 'Full Body' | 'Gym' {
+  if (w.strengthExercises.length === 0) return 'Gym';
+  const groups = new Set(w.strengthExercises.map((e) => e.muscleGroup));
+  if (groups.has('full_body') || (groups.has('legs') && groups.has('upper'))) return 'Full Body';
+  if (groups.has('legs')) return 'Legs';
+  if (groups.has('upper')) return 'Upper';
+  if (groups.has('core')) return 'Core';
+  return 'Gym';
+}
+
 const STOP_CRITERIA_NOTE =
   'Stop immediately for chest pressure, pain radiating to jaw/arm, disproportionate breathlessness, or dizziness. Vigorous intervals assume cardiologist awareness of your training intensity and a gradual build.';
 
@@ -55,9 +65,10 @@ const COOLING_NOTE =
   'Indoor heat drives cardiac drift — run a strong fan and hydrate with electrolytes on rides over 45 min.';
 
 /**
- * Deterministic, Masters-aware next-session recommender combining 7-day cycling load,
- * hard-day spacing, PMC state (with cold-start warm-up guard), overnight Sleep/HRV/RHR,
- * LT1 talk-test anchors, safety guardrails, and recent strength muscle-group balance.
+ * Deterministic, physiology-grounded next-session recommender combining 7-day cycling load,
+ * hard-day spacing, PMC state (with cold-start warm-up guard), 2-of-3 morning readiness,
+ * LT1 talk-test anchors (with provisional cap when misaligned), safety guardrails,
+ * muscle-group-aware strength coverage, and actuals-reconciled 7-day weekly plans.
  */
 export function computeNextWorkoutRecommendation(params: {
   allWorkouts: WorkoutSummary[];
@@ -96,7 +107,7 @@ export function computeNextWorkoutRecommendation(params: {
   const ftp = Math.max(80, Math.round(profile.ftpWatts || 150));
   const lthr = Math.max(100, Math.round(profile.lthr || 150));
 
-  // Source all power & HR ranges directly from the rider's active profile zones (single source of truth)
+  // Source all power & HR ranges directly from the rider's active profile zones
   const powerZones = computeZoneRanges(
     ftp,
     profile.powerZones && profile.powerZones.length >= 5 ? profile.powerZones : DEFAULT_POWER_ZONES
@@ -111,26 +122,75 @@ export function computeNextWorkoutRecommendation(params: {
   const pZ5 = powerZones[4];
   const hrZ1 = hrZones[0];
   const hrZ2 = hrZones[1];
-  const hrZ3 = hrZones[2];
   const hrZ4 = hrZones[3];
 
   const pct = (v: number | null | undefined, fallback: number) =>
     Math.round((v ?? fallback) * 100);
 
+  // Detect power-vs-HR zone misalignment across recent cycling rides (last 30d)
+  const cyclingAll = nonCropped.filter(
+    (w) => w.workoutType !== 'strength' && w.workoutType !== 'hike'
+  );
+  let recentPowerTotalSec = 0;
+  let recentPowerZ12Sec = 0;
+  let recentHrTotalSec = 0;
+  let recentHrZ12Sec = 0;
+  for (const r of cyclingAll.slice(-10)) {
+    for (const z of r.powerZones) {
+      recentPowerTotalSec += z.seconds;
+      if (z.zone <= 2) recentPowerZ12Sec += z.seconds;
+    }
+    for (const z of r.hrZones) {
+      recentHrTotalSec += z.seconds;
+      if (z.zone <= 2) recentHrZ12Sec += z.seconds;
+    }
+  }
+  const hrZonesShiftedHigh =
+    recentPowerTotalSec >= 900 &&
+    recentHrTotalSec >= 900 &&
+    (recentHrZ12Sec / recentHrTotalSec) * 100 - (recentPowerZ12Sec / recentPowerTotalSec) * 100 >= 20;
+
   // LT1 talk-test anchor overrides for Zone 2 ceiling (never prescribes an HR floor!)
   const lt1Power = profile.lt1PowerWatts ?? null;
   const lt1Hr = profile.lt1HrBpm ?? null;
+  const needsLt1Prompt = lt1Hr == null && lt1Power == null;
+
+  // If LT1 HR is unset and HR zones are shifted high vs power, derive a provisional cap from
+  // actual Z2/steady ride HR rather than falling back to an overestimated %LTHR ceiling.
+  let provisionalLt1HrCap: number | null = null;
+  if (lt1Hr == null && hrZonesShiftedHigh) {
+    const z2Rides = cyclingAll
+      .slice(-10)
+      .filter((r) => (r.intensityFactor ?? 1) <= 0.78 && r.avgHr != null);
+    if (z2Rides.length > 0) {
+      const avgZ2Hr = z2Rides.reduce((s, r) => s + r.avgHr!, 0) / z2Rides.length;
+      provisionalLt1HrCap = Math.min(
+        (hrZ2.maxVal ?? Math.round(lthr * 0.89)) - 5,
+        Math.max(112, Math.round(avgZ2Hr + 12))
+      );
+    } else {
+      provisionalLt1HrCap = Math.round(lthr * 0.81);
+    }
+  }
+
   const z2PowerCeiling = lt1Power ?? (pZ2.maxVal ?? Math.round(ftp * 0.75));
   const z2PowerFloor = lt1Power
     ? Math.max(pZ2.minVal, Math.round(lt1Power * 0.84))
     : pZ2.minVal;
-  const z2HrCap = lt1Hr ?? (hrZ2.maxVal ?? Math.round(lthr * 0.89));
+  const z2HrCap = lt1Hr ?? provisionalLt1HrCap ?? (hrZ2.maxVal ?? Math.round(lthr * 0.89));
+  const z2HrCapSource = lt1Hr
+    ? 'Talk-Test LT1'
+    : provisionalLt1HrCap != null
+      ? 'Provisional — set LT1'
+      : 'Z2 ceiling';
   const easyHrCap =
     lt1Hr != null
       ? Math.min(hrZ1.maxVal ?? 120, Math.max(100, lt1Hr - 5))
-      : (hrZ1.maxVal ?? Math.round(lthr * 0.81));
+      : provisionalLt1HrCap != null
+        ? Math.max(100, provisionalLt1HrCap - 6)
+        : (hrZ1.maxVal ?? Math.round(lthr * 0.81));
 
-  // History span & PMC warm-up check (matches Trend Coach)
+  // History span & PMC warm-up check
   let historySpanDays = 0;
   if (nonCropped.length >= 2) {
     historySpanDays = daysBetween(
@@ -151,9 +211,6 @@ export function computeNextWorkoutRecommendation(params: {
     return diff >= 0 && diff <= lookbackDays;
   });
 
-  const cyclingAll = nonCropped.filter(
-    (w) => w.workoutType !== 'strength' && w.workoutType !== 'hike'
-  );
   const recentRides = recentAll.filter(
     (w) => w.workoutType !== 'strength' && w.workoutType !== 'hike'
   );
@@ -214,7 +271,7 @@ export function computeNextWorkoutRecommendation(params: {
   const recentZ2Hours = recentZ2Sec / 3600;
   const recentZ4PlusMin = recentZ4PlusSec / 60;
 
-  // Overnight wellness signals
+  // Overnight wellness signals & explicit 2-of-3 Morning Readiness Test
   const sleepAvg7d = wellnessBaseline?.sleepAvg7d ?? null;
   const latestSleep = wellnessBaseline?.latestSleepHours ?? null;
   const hrvStatus = wellnessBaseline?.hrvStatus ?? 'unknown';
@@ -234,10 +291,30 @@ export function computeNextWorkoutRecommendation(params: {
       ? recentHrvEntries.filter((w) => w.hrv! < hrvBandLow).length
       : 0;
 
-  const sleepShort7d = sleepAvg7d != null && sleepAvg7d < 6.5;
+  const poorSleepSignal =
+    (latestSleep != null && latestSleep < 6.0) ||
+    (sleepAvg7d != null && sleepAvg7d < 6.3);
+  const lowHrvSignal = hrvStatus === 'below' || recentLowHrvDays >= 2;
+  const latestRpeHigh = lastRide?.rpe != null && lastRide.rpe >= 8;
+  const denseLoadSignal = recentTss7d >= 320 || latestRpeHigh || rhrElevated;
+
+  const morningFlags: string[] = [];
+  if (poorSleepSignal) morningFlags.push('short sleep');
+  if (lowHrvSignal) morningFlags.push('HRV below baseline');
+  if (denseLoadSignal) {
+    morningFlags.push(
+      latestRpeHigh
+        ? `high recent RPE (${lastRide!.rpe}/10)`
+        : rhrElevated
+          ? 'elevated overnight HR'
+          : `dense 7-day load (${Math.round(recentTss7d)} TSS)`
+    );
+  }
+  const twoOfThreeFired = morningFlags.length >= 2;
+
   const wellnessStrained =
     recentLowHrvDays >= 2 ||
-    (hrvStatus === 'below' && (sleepShort7d || rhrElevated));
+    (hrvStatus === 'below' && (poorSleepSignal || rhrElevated));
   const wellnessStrong =
     (hrvStatus === 'above' || hrvStatus === 'normal') &&
     (sleepAvg7d == null || sleepAvg7d >= 7.0) &&
@@ -252,15 +329,16 @@ export function computeNextWorkoutRecommendation(params: {
     latestPmc != null &&
     latestPmc.tsb < (isMasters60 ? -15 : -22);
 
-  // Overall readiness state
+  // Overall readiness state (incorporates explicit 2-of-3 morning test)
   type ReadinessState = 'strained' | 'cautious' | 'ready' | 'primed';
   let readinessState: ReadinessState = 'ready';
-  if (wellnessStrained || tsbDeep) {
+  if (wellnessStrained || twoOfThreeFired || tsbDeep) {
     readinessState = 'strained';
   } else if (
     tsbModerateFatigue ||
     hrvStatus === 'below' ||
-    (sleepAvg7d != null && sleepAvg7d < 6.2) ||
+    poorSleepSignal ||
+    denseLoadSignal ||
     (isMasters50 && daysSinceLastHardRide != null && daysSinceLastHardRide <= 1)
   ) {
     readinessState = 'cautious';
@@ -276,7 +354,9 @@ export function computeNextWorkoutRecommendation(params: {
     readinessState === 'strained'
       ? 'Recovery Priority'
       : readinessState === 'cautious'
-        ? 'Keep It Aerobic / Easy'
+        ? denseLoadSignal && !poorSleepSignal && !lowHrvSignal
+          ? 'Peripheral Load — Keep It Aerobic'
+          : 'Keep It Aerobic / Easy'
         : readinessState === 'primed'
           ? 'Primed for Quality Work'
           : 'Ready for Steady Training';
@@ -312,10 +392,15 @@ export function computeNextWorkoutRecommendation(params: {
 
   if (readinessState === 'strained') {
     const reasons: string[] = [];
+    if (twoOfThreeFired) {
+      reasons.push(
+        `2-of-3 morning readiness test triggered (${morningFlags.join(' + ')}).`
+      );
+    }
     if (tsbDeep && latestPmc) {
       reasons.push(`Form (TSB ${latestPmc.tsb.toFixed(1)}) is deep in the fatigue zone.`);
     }
-    if (wellnessStrained) {
+    if (wellnessStrained && !twoOfThreeFired) {
       reasons.push(
         `Multi-day overnight recovery markers are trending low${
           wellnessSummaryBits.length > 0 ? ` (${wellnessSummaryBits.join(' · ')})` : ''
@@ -370,6 +455,11 @@ export function computeNextWorkoutRecommendation(params: {
     (daysSinceLastHardRide != null && daysSinceLastHardRide <= 2)
   ) {
     const reasons: string[] = [];
+    if (denseLoadSignal && !poorSleepSignal && !lowHrvSignal) {
+      reasons.push(
+        `Peripheral training load is elevated (${Math.round(recentTss7d)} TSS in 7d) while overnight sleep/HRV look calm — easy aerobic work clears muscular fatigue cleanly.`
+      );
+    }
     if (daysSinceLastHardRide != null && daysSinceLastHardRide <= 2) {
       reasons.push(
         `Your last hard ride was ${
@@ -407,13 +497,13 @@ export function computeNextWorkoutRecommendation(params: {
       targetPowerLabel: lt1Power
         ? `${z2PowerFloor}–${z2PowerCeiling} W (LT1 power ceiling)`
         : `${z2PowerFloor}–${z2PowerCeiling} W (Z2, ${pct(pZ2.minPct, 0.55)}–${pct(pZ2.maxPct, 0.75)}% FTP)`,
-      targetHrLabel: `HR cap ≤ ${z2HrCap} bpm (${lt1Hr ? 'Talk-Test LT1' : 'Z2 ceiling'} · no floor)`,
+      targetHrLabel: `HR cap ≤ ${z2HrCap} bpm (${z2HrCapSource} · no floor)`,
       purpose: 'Builds mitochondrial density, capillary network, and fat oxidation while raising your aerobic threshold (LT1).',
       failureMode: `Chasing an HR floor or letting HR drift above ${z2HrCap} bpm — if speech turns breathy, drop 5–10 W so you stay in true Zone 2.`,
       safetyNote: COOLING_NOTE,
-      focusAreas: ['80–90 rpm Cadence', 'Conversational Pace', 'Power Primary · HR Cap Only'],
+      focusAreas: ['78–88 rpm Smooth Cadence', 'Conversational Pace', 'Power Primary · HR Cap Only'],
       summary:
-        'Hold steady power below your aerobic ceiling on a flat or gently rolling Biketerra route. Higher cadence (80–90 rpm) shifts work onto your strong heart and off your leg muscles.',
+        'Hold steady power below your aerobic ceiling on a flat or gently rolling Biketerra route. Higher cadence shifts work onto your strong heart and off your leg muscles.',
       reasons,
       feelCheck:
         'You should be able to speak in full sentences throughout; there is zero penalty if your HR stays comfortably below the cap.',
@@ -445,7 +535,7 @@ export function computeNextWorkoutRecommendation(params: {
         ? 'Controlled Aerobic-Ceiling Intervals (4 × 3 min at ~90%)'
         : 'Crisp VO2 / Climb Intervals (4 × 3 min)',
       durationLabel: '45–55 min total',
-      targetPowerLabel: `${pZ5.minVal}–${pZ5.maxVal} W (Z5) · ${pZ2.minVal}–${pZ2.maxVal} W easy`,
+      targetPowerLabel: `${pZ5.minVal}–${pZ5.maxVal} W (Z5) · ${z2PowerFloor}–${z2PowerCeiling} W easy`,
       targetHrLabel: `Z4–Z5 effort (≥ ${hrZ4.minVal} bpm on reps)`,
       purpose: 'Stimulates stroke volume and VO2 max ceiling while preserving fast-twitch aerobic power.',
       failureMode: 'Starting too hard on rep 1 without a full 12–15 min progressive warm-up, or pushing through warning symptoms.',
@@ -489,7 +579,7 @@ export function computeNextWorkoutRecommendation(params: {
       purpose: 'Raises sustained sub-threshold durability and muscular endurance with far less cardiac strain than maximal intervals.',
       failureMode: 'Creeping above threshold on climbs — keep blocks smooth and finish feeling like you had 1 more rep in reserve.',
       safetyNote: needsSafetyGuard ? `${COOLING_NOTE} ${STOP_CRITERIA_NOTE}` : COOLING_NOTE,
-      focusAreas: ['12m Progressive Warm-Up', '2×15m or 3×12m Steady', '80–90 rpm'],
+      focusAreas: ['12m Progressive Warm-Up', '2×15m or 3×12m Steady', '78–88 rpm'],
       summary:
         'High aerobic return for the time invested: hold crisp, controlled tempo-to-sweet-spot blocks after a thorough warm-up.',
       reasons,
@@ -498,10 +588,12 @@ export function computeNextWorkoutRecommendation(params: {
     };
   }
 
-  // ── 2) Next Strength / Cross-Training Focus (Separate-Days Default) ───────
+  // ── 2) Next Strength / Cross-Training Focus (Muscle-Group Aware!) ─────────
   let strength: NextSessionPrescription;
   const cyclingIsHard =
     cycling.intensityTag === 'intensity' || cycling.intensityTag === 'tempo';
+  const legsOverdue = daysSinceLastLegs == null || daysSinceLastLegs >= 7;
+  const hardRideTooCloseForLegs = daysSinceLastHardRide != null && daysSinceLastHardRide <= 1;
 
   if (readinessState === 'strained') {
     strength = {
@@ -518,14 +610,45 @@ export function computeNextWorkoutRecommendation(params: {
       summary:
         'Skip heavy resistance loads today and focus on joint mobility, light core stability, or an easy outdoor walk.',
       reasons: [
-        'Overnight recovery markers or accumulated load favor recovery over heavy lifting.',
+        'Overnight recovery markers or 2-of-3 readiness flags favor recovery over heavy lifting.',
         'Light movement keeps joints supple without adding muscular fatigue.',
       ],
       feelCheck: 'You should finish feeling looser and more energized, not taxed.',
     };
+  } else if (legsOverdue && !hardRideTooCloseForLegs) {
+    // Muscle-group coverage takes priority over total gym session count (e.g., 2 upper-body sessions still leave legs overdue!)
+    const reasons: string[] = [
+      daysSinceLastLegs == null
+        ? 'No lower-body strength exercises logged yet — 1–2 weekly leg sessions protect cycling power, economy, and bone density.'
+        : `It has been ${daysSinceLastLegs} days since your last lower-body session (even with recent upper-body gym work).`,
+      cyclingIsHard
+        ? 'Keep this on a separate day from your Tempo/Quality ride (≥48h spacing) — or if you choose to stack them, ride first and keep leg sets controlled.'
+        : 'Your last hard ride was ≥48h ago, so today is a clean window to lift legs fresh (if adding a Zone 2 spin, lift fresh first and spin Z2 second).',
+    ];
+
+    strength = {
+      category: 'strength',
+      intensityTag: 'strength',
+      title: 'Fresh Lower Body & Posterior Chain Strength',
+      durationLabel: '40–50 min',
+      targetPowerLabel: null,
+      targetHrLabel: null,
+      purpose: 'Preserves leg strength, cycling economy, and bone density without compromising hard-ride quality.',
+      failureMode: 'Breath-holding (Valsalva) on heavy reps or lifting legs <48h before a hard bike session.',
+      safetyNote: needsSafetyGuard
+        ? 'Use 6–10 controlled reps with 2 reps in reserve (RPE 7–8) and steady exhalation on effort to avoid blood-pressure spikes.'
+        : null,
+      focusAreas: ['Squat / Leg Press', 'Hip Hinge / RDL', 'Split Squats & Calves', '6–10 Controlled Reps'],
+      summary:
+        'Compound lifts first (squat/press, hip hinge), then single-leg & calves, core last. Leave 48h+ before your next hard ride.',
+      reasons,
+      feelCheck:
+        'Prioritize smooth tempo and pain-free knee/hip tracking; log sets in Cross-Training so VeloLab tracks lift progression.',
+    };
   } else if (
     (daysSinceLastLegs != null && daysSinceLastLegs <= 2) ||
-    cyclingIsHard
+    cyclingIsHard ||
+    hardRideTooCloseForLegs
   ) {
     const reasons: string[] = [];
     if (daysSinceLastLegs != null && daysSinceLastLegs <= 2) {
@@ -539,9 +662,14 @@ export function computeNextWorkoutRecommendation(params: {
         } — give quads and glutes 48–72h to rebuild.`
       );
     }
-    if (cyclingIsHard) {
+    if (cyclingIsHard || hardRideTooCloseForLegs) {
       reasons.push(
-        'Keeping leg lifting on a separate day (≥48h away from hard rides) protects both bike quality and lifting form.'
+        'Keeping leg lifting ≥48h away from hard rides protects both bike quality and lifting form (upper body & core has zero leg interference).'
+      );
+    }
+    if (legsOverdue) {
+      reasons.push(
+        'Note: lower-body work is due once 48h have passed since your last hard ride.'
       );
     }
     if (recentMuscleCounts.upper === 0) {
@@ -578,7 +706,7 @@ export function computeNextWorkoutRecommendation(params: {
       safetyNote: null,
       focusAreas: ['Weight-Bearing Walk/Hike', 'Hip Flexors', 'Calves & Glutes'],
       summary:
-        'You already have solid gym volume this week — an outdoor hike adds bone-density stimulus and low-stress aerobic time.',
+        'You already have balanced gym coverage this week — an outdoor hike adds bone-density stimulus and low-stress aerobic time.',
       reasons: [
         `You logged ${recentStrength.length} strength sessions in the last 7 days (most recent ${
           daysSinceLastStrength === 0 ? 'today' : 'yesterday'
@@ -592,13 +720,6 @@ export function computeNextWorkoutRecommendation(params: {
     daysSinceLastLegs >= 4 ||
     (daysSinceLastUpper != null && daysSinceLastUpper <= 2)
   ) {
-    const reasons: string[] = [
-      daysSinceLastLegs == null
-        ? 'No lower-body strength exercises logged recently — 1–2 weekly leg sessions protect cycling power and bone density.'
-        : `It has been ${daysSinceLastLegs} days since your last lower-body session.`,
-      'Lift legs fresh on a separate day from hard rides (if combining with an easy Zone 2 spin, lift fresh first and spin Z2 second).',
-    ];
-
     strength = {
       category: 'strength',
       intensityTag: 'strength',
@@ -614,7 +735,12 @@ export function computeNextWorkoutRecommendation(params: {
       focusAreas: ['Squat / Leg Press', 'Hip Hinge / RDL', 'Split Squats & Calves', '6–10 Controlled Reps'],
       summary:
         'Compound lifts first (squat/press, hip hinge), then single-leg & calves, core last. Leave 48h+ before your next hard ride.',
-      reasons,
+      reasons: [
+        daysSinceLastLegs == null
+          ? 'No lower-body strength exercises logged recently — 1–2 weekly leg sessions protect cycling power and bone density.'
+          : `It has been ${daysSinceLastLegs} days since your last lower-body session.`,
+        'Lift legs fresh on a separate day from hard rides (if combining with an easy Zone 2 spin, lift fresh first and spin Z2 second).',
+      ],
       feelCheck:
         'Prioritize smooth tempo and pain-free knee/hip tracking; log sets in Cross-Training so VeloLab tracks lift progression.',
     };
@@ -642,11 +768,10 @@ export function computeNextWorkoutRecommendation(params: {
     };
   }
 
-  // ── 3) 7-Day Masters Weekly Template, 10-Day Intensity Cadence & Deload ──
+  // ── 3) Actuals-Reconciled 7-Day Weekly Plan (Separate & Stacked Modes) ────
   const weekStart = isoMondayOf(asOfDate);
   const weekEnd = addDaysIso(weekStart, 6);
 
-  // Count consecutive prior build weeks (weekly TSS >= 180) to trigger a ~50% deload every 4th week
   const tssByWeek = new Map<string, number>();
   for (const w of nonCropped) {
     const wk = isoMondayOf(w.startedAt.slice(0, 10));
@@ -663,7 +788,6 @@ export function computeNextWorkoutRecommendation(params: {
   }
   const isDeloadWeek = consecutiveBuildWeeks >= 3;
 
-  // 10-day maximal/high-intensity cadence
   const cadenceDays = isMasters60 ? 10 : 7;
   const daysSinceLastIntensity = daysSinceLastHardRide;
   const nextIntensityWindowDays =
@@ -673,7 +797,6 @@ export function computeNextWorkoutRecommendation(params: {
         ? 0
         : Math.max(0, cadenceDays - daysSinceLastIntensity);
 
-  // Group workouts by ISO date for this week
   const workoutsByDate = new Map<string, WorkoutSummary[]>();
   for (const w of nonCropped) {
     const d = w.startedAt.slice(0, 10);
@@ -685,115 +808,188 @@ export function computeNextWorkoutRecommendation(params: {
   }
 
   const z2Short = `≤ ${z2PowerCeiling} W · ≤ ${z2HrCap} bpm`;
-  const templateRoles: Array<{
-    role: WeeklyPlanDay['role'];
-    title: string;
-    subtitle: string;
-  }> = isDeloadWeek
-    ? [
-        { role: 'z2', title: 'Easy Z2 Spin', subtitle: `40m · ${z2Short}` },
-        { role: 'rest', title: 'Full Rest', subtitle: 'Mobility / walk' },
-        { role: 'z2', title: 'Z2 + Upper', subtitle: `45m · ${z2Short}` },
-        { role: 'rest', title: 'Full Rest', subtitle: 'Absorb build' },
-        { role: 'legs', title: 'Light Legs', subtitle: '2×8 · RPE 6' },
-        { role: 'z2', title: 'Easy Z2', subtitle: `45m · ${z2Short}` },
-        { role: 'rest', title: 'Full Rest', subtitle: 'Fresh for next wk' },
-      ]
-    : [
-        {
-          role: 'quality',
-          title: nextIntensityWindowDays === 0 ? 'Quality Ride' : 'Sweet Spot',
+  const alreadyDidQualityThisWeek = Array.from(workoutsByDate.values())
+    .flat()
+    .some((w) => w.workoutType !== 'strength' && w.workoutType !== 'hike' && isHardRide(w));
+
+  const buildDays = (stackedMode: boolean): WeeklyPlanDay[] => {
+    const futureTemplate: Array<{
+      role: WeeklyPlanDay['role'];
+      title: string;
+      subtitle: string;
+    }> = isDeloadWeek
+      ? [
+          { role: 'z2', title: 'Easy Z2 Spin', subtitle: `40m · ${z2Short}` },
+          { role: 'rest', title: 'Full Rest', subtitle: 'Mobility / walk' },
+          { role: 'z2', title: 'Z2 + Upper', subtitle: `45m · ${z2Short}` },
+          { role: 'rest', title: 'Full Rest', subtitle: 'Absorb build' },
+          { role: 'legs', title: 'Light Legs', subtitle: '2×8 · RPE 6' },
+          { role: 'z2', title: 'Easy Z2', subtitle: `45m · ${z2Short}` },
+          { role: 'rest', title: 'Full Rest', subtitle: 'Fresh for next wk' },
+        ]
+      : stackedMode
+        ? [
+            { role: 'quality', title: 'Quality + Legs', subtitle: `Ride 1st · ${pZ3.minVal}–${pZ3.maxVal} W` },
+            { role: 'rest', title: 'Full Rest', subtitle: 'Absorb stacked day' },
+            { role: 'z2', title: 'Z2 + Upper', subtitle: `60m · ${z2Short}` },
+            { role: 'z2', title: 'Steady Z2', subtitle: `55m · ${z2Short}` },
+            { role: 'rest', title: 'Full Rest', subtitle: 'Fresh legs' },
+            { role: 'z2', title: 'Long Z2', subtitle: `65m · ${z2Short}` },
+            { role: 'easy_hike', title: 'Easy / Hike', subtitle: `< ${pZ1.maxVal} W or rest` },
+          ]
+        : [
+            { role: 'quality', title: 'Quality Ride', subtitle: `50m · ${pZ3.minVal}–${pZ3.maxVal} W` },
+            { role: 'rest', title: 'Full Rest', subtitle: 'Absorb hard ride' },
+            { role: 'z2', title: 'Z2 + Upper', subtitle: `60m · ${z2Short}` },
+            { role: 'legs', title: 'Fresh Legs', subtitle: '6–10 reps · RPE 7' },
+            { role: 'rest', title: 'Full Rest', subtitle: 'Absorb leg day' },
+            { role: 'z2', title: 'Long Z2', subtitle: `65m · ${z2Short}` },
+            { role: 'easy_hike', title: 'Easy / Hike', subtitle: `< ${pZ1.maxVal} W or rest` },
+          ];
+
+    return WEEKDAY_SHORT.map((dayLabel, idx) => {
+      const date = addDaysIso(weekStart, idx);
+      const dayWorkouts = workoutsByDate.get(date) ?? [];
+      const tmpl = futureTemplate[idx];
+
+      // Past days & logged days derive role, title, and subtitle STRICTLY from actual logged workouts!
+      if (dayWorkouts.length > 0) {
+        const hasHard = dayWorkouts.some(
+          (w) => w.workoutType !== 'strength' && w.workoutType !== 'hike' && isHardRide(w)
+        );
+        const hasRide = dayWorkouts.some(
+          (w) => w.workoutType !== 'strength' && w.workoutType !== 'hike'
+        );
+        const strengthList = dayWorkouts.filter((w) => w.workoutType === 'strength');
+        const hasLegs = strengthList.some((w) => {
+          const c = classifyStrengthSession(w);
+          return c === 'Legs' || c === 'Full Body';
+        });
+        const hasHike = dayWorkouts.some((w) => w.workoutType === 'hike');
+
+        const parts = dayWorkouts.map((w) => {
+          if (w.workoutType === 'strength') return classifyStrengthSession(w);
+          if (w.workoutType === 'hike') return 'Hike';
+          const tssPart = w.tss != null ? ` ${Math.round(w.tss)} TSS` : '';
+          const typeLabel =
+            w.workoutType === 'sweet_spot'
+              ? 'Sweet Spot'
+              : w.workoutType === 'endurance'
+                ? 'Zone 2'
+                : w.workoutType === 'threshold'
+                  ? 'Threshold'
+                  : w.workoutType === 'vo2max'
+                    ? 'VO2'
+                    : w.workoutType;
+          return `${typeLabel}${tssPart}`;
+        });
+        const loggedSummary = parts.join(' + ');
+
+        const actualRole: WeeklyPlanDay['role'] = hasHard
+          ? 'quality'
+          : hasRide
+            ? 'z2'
+            : hasLegs
+              ? 'legs'
+              : 'easy_hike';
+
+        const actualTitle = hasHard
+          ? strengthList.length > 0
+            ? `Hard Ride + ${classifyStrengthSession(strengthList[0])}`
+            : 'Quality Ride'
+          : hasRide
+            ? strengthList.length > 0
+              ? `Z2 + ${classifyStrengthSession(strengthList[0])}`
+              : 'Zone 2 Ride'
+            : strengthList.length > 0
+              ? `Gym: ${classifyStrengthSession(strengthList[0])}`
+              : hasHike
+                ? 'Hike'
+                : 'Workout';
+
+        return {
+          dayLabel,
+          date,
+          status: 'completed',
+          role: actualRole,
+          title: actualTitle,
+          subtitle: loggedSummary,
+          loggedSummary,
+        };
+      }
+
+      // Past day with NO workout logged -> always Rest Day with role 'rest'
+      if (date < asOfDate) {
+        return {
+          dayLabel,
+          date,
+          status: 'completed',
+          role: 'rest',
+          title: 'Rest Day',
+          subtitle: 'Off bike',
+          loggedSummary: null,
+        };
+      }
+
+      // Today (no workout logged yet) -> align directly with live prescription
+      if (date === asOfDate) {
+        const todayRole: WeeklyPlanDay['role'] =
+          cycling.intensityTag === 'rest'
+            ? 'rest'
+            : cycling.intensityTag === 'intensity' || cycling.intensityTag === 'tempo'
+              ? 'quality'
+              : cycling.intensityTag === 'recovery'
+                ? 'easy_hike'
+                : 'z2';
+        return {
+          dayLabel,
+          date,
+          status: 'today',
+          role: todayRole,
+          title:
+            cycling.intensityTag === 'rest'
+              ? 'Rest Day'
+              : cycling.intensityTag === 'recovery'
+                ? 'Easy Spin'
+                : cycling.intensityTag === 'endurance'
+                  ? 'Zone 2 Base'
+                  : cycling.intensityTag === 'tempo'
+                    ? 'Tempo / SS'
+                    : 'VO2 Touch',
           subtitle:
-            nextIntensityWindowDays === 0
-              ? `50m · ${pZ3.minVal}–${pZ3.maxVal} W`
-              : `55m · ${pZ3.minVal}–${pZ3.maxVal} W`,
-        },
-        { role: 'rest', title: 'Full Rest', subtitle: 'Absorb hard ride' },
-        { role: 'z2', title: 'Z2 + Upper', subtitle: `60m · ${z2Short}` },
-        { role: 'legs', title: 'Fresh Legs', subtitle: '6–10 reps · RPE 7' },
-        { role: 'rest', title: 'Full Rest', subtitle: 'Absorb leg day' },
-        { role: 'z2', title: 'Long Z2', subtitle: `65m · ${z2Short}` },
-        { role: 'easy_hike', title: 'Easy / Hike', subtitle: `< ${pZ1.maxVal} W or rest` },
-      ];
+            cycling.intensityTag === 'rest'
+              ? 'Recovery priority'
+              : cycling.intensityTag === 'endurance'
+                ? z2Short
+                : cycling.durationLabel,
+          loggedSummary: null,
+        };
+      }
 
-  const planDays: WeeklyPlanDay[] = WEEKDAY_SHORT.map((dayLabel, idx) => {
-    const date = addDaysIso(weekStart, idx);
-    const dayWorkouts = workoutsByDate.get(date) ?? [];
-    const tmpl = templateRoles[idx];
+      // Upcoming future day: if quality was already done earlier this week, keep future days aerobic/legs/rest
+      if (tmpl.role === 'quality' && alreadyDidQualityThisWeek) {
+        return {
+          dayLabel,
+          date,
+          status: 'upcoming',
+          role: 'z2',
+          title: 'Steady Z2',
+          subtitle: `55m · ${z2Short}`,
+          loggedSummary: null,
+        };
+      }
 
-    let loggedSummary: string | null = null;
-    if (dayWorkouts.length > 0) {
-      const parts = dayWorkouts.map((w) => {
-        if (w.workoutType === 'strength') {
-          const groups = new Set(w.strengthExercises.map((e) => e.muscleGroup));
-          const tag = groups.has('legs') || groups.has('full_body')
-            ? 'Legs'
-            : groups.has('upper')
-              ? 'Upper'
-              : 'Gym';
-          return tag;
-        }
-        if (w.workoutType === 'hike') return 'Hike';
-        const tssPart = w.tss != null ? ` ${Math.round(w.tss)} TSS` : '';
-        return `${w.workoutType === 'sweet_spot' ? 'Sweet Spot' : w.workoutType === 'endurance' ? 'Z2' : w.workoutType}${tssPart}`;
-      });
-      loggedSummary = parts.join(' + ');
-    }
-
-    const status: WeeklyPlanDay['status'] =
-      date === asOfDate
-        ? dayWorkouts.length > 0
-          ? 'completed'
-          : 'today'
-        : date < asOfDate
-          ? 'completed'
-          : 'upcoming';
-
-    // On "today", align the tile directly with the live prescription
-    if (status === 'today') {
-      const todayRole: WeeklyPlanDay['role'] =
-        cycling.intensityTag === 'rest'
-          ? 'rest'
-          : cycling.intensityTag === 'intensity' || cycling.intensityTag === 'tempo'
-            ? 'quality'
-            : cycling.intensityTag === 'recovery'
-              ? 'easy_hike'
-              : 'z2';
       return {
         dayLabel,
         date,
-        status,
-        role: todayRole,
-        title:
-          cycling.intensityTag === 'rest'
-            ? 'Rest Day'
-            : cycling.intensityTag === 'recovery'
-              ? 'Easy Spin'
-              : cycling.intensityTag === 'endurance'
-                ? 'Zone 2 Base'
-                : cycling.intensityTag === 'tempo'
-                  ? 'Tempo / SS'
-                  : 'VO2 Touch',
-        subtitle:
-          cycling.intensityTag === 'rest'
-            ? 'Recovery priority'
-            : cycling.intensityTag === 'endurance'
-              ? z2Short
-              : cycling.durationLabel,
-        loggedSummary,
+        status: 'upcoming',
+        role: tmpl.role,
+        title: tmpl.title,
+        subtitle: tmpl.subtitle,
+        loggedSummary: null,
       };
-    }
-
-    return {
-      dayLabel,
-      date,
-      status,
-      role: tmpl.role,
-      title: loggedSummary ? tmpl.title : date < asOfDate ? 'Rest Day' : tmpl.title,
-      subtitle: loggedSummary ?? (date < asOfDate ? 'Off bike' : tmpl.subtitle),
-      loggedSummary,
-    };
-  });
+    });
+  };
 
   const weeklyPlan: WeeklyPlanSummary = {
     weekStart,
@@ -802,7 +998,8 @@ export function computeNextWorkoutRecommendation(params: {
     consecutiveBuildWeeks,
     daysSinceLastIntensity,
     nextIntensityWindowDays,
-    days: planDays,
+    days: buildDays(false),
+    stackedDays: buildDays(true),
   };
 
   return {
@@ -811,6 +1008,8 @@ export function computeNextWorkoutRecommendation(params: {
     readinessTone,
     pmcCalibrating,
     weeksToCalibratePmc,
+    provisionalLt1HrCap,
+    needsLt1Prompt,
     lookbackDays,
     weeklyPlan,
     cycling,

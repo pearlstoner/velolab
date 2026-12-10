@@ -41,6 +41,13 @@
   - **Weekly Check-In Bar & Strength Coaching** (`coaching.ts`, `CoachingInsightsPanel.tsx`): Compact 7-day executive summary (`TSS`, `Z2 hrs by power`, `gym`, `Sleep/HRV` + `One Priority`) plus >10-day leg-gap and 6–10 controlled rep nudges.
   - **Ride Report Execution vs. Target Grading** (`rideReport.ts`, `RideReportPanel.tsx`): Scannable pass/warn checklist grading HR cap, LT1 power ceiling, cadence, VI, and drift against profile anchors.
   - **Per-Lift Top-Set Progression** (`CrossTrainingPage.tsx`): Tracks latest top set, best top set, progression delta (`lb`/`kg` consistent), and rep-range badge per exercise.
+- **Phase 6C — Audit Fixes, Goals Module & Post-Upload Check-In:**
+  - **Intensity-Matched EF Comparisons** (`rideReport.ts`, `coaching.ts`): Compares EF only within a comparable intensity band (`±0.08 IF`, ≥2 matching rides) so a first Zone 2 ride records `New Z2 EF baseline` instead of falsely dipping against prior threshold rides.
+  - **Talk-Test LT1 Prompt & Provisional HR Cap** (`nextWorkout.ts`, `NextWorkoutPanel.tsx`): Dismissible 1-step Talk-Test LT1 onboarding prompt on the Dashboard + provisional Z2 HR cap when HR-vs-power misalignment exists and LT1 is unset.
+  - **Retroactive Strength Set Validation** (`packages/shared/src/strength.ts`, `rideReport.ts`, `coaching.ts`, `StrengthExerciseEditor.tsx`, `CrossTrainingPage.tsx`): Flags and excludes implausible stored sets (`reps > 50` or `weightKg > 500`) from volume, rep averages, and lift progression without mutating the DB, surfacing an amber edit badge.
+  - **Actuals-Reconciled Weekly Plan, Flexible Stacking & Muscle-Group Strength** (`nextWorkout.ts`, `NextWorkoutPanel.tsx`): Past/logged days strictly reflect actual workouts; 1-click `Separate Days` / `Stack Hard + Legs` toggle; overdue legs (`≥7d`) take priority over raw upper-body session count; explicit 2-of-3 morning readiness test and non-vacuous drift (`≤5.5%` at target) advice.
+  - **"Stronger · Fitter · Lighter" Goals Module & Sync Provenance** (`goals.ts`, `GoalsPanel.tsx`, `DashboardPage.tsx`, `ProfilePage.tsx`): Weight rate guardrail (`~0.5 lb/wk` target, muscle-loss warning `>1.1 lb/wk`), daily protein target (`~1.6 g/kg/day`), W/kg watts-vs-weight decomposition, top lifts, and `Suunto → Intervals.icu → VeloLab` sync provenance.
+  - **Instant Post-Upload Quick Check-In** (`ImportModal.tsx`): Prompts for 1-click RPE (1–10), notes, and inline Strength exercises the moment a `.fit` file finishes importing.
 
 ## Next Suggested Ideas (For Fresh Session)
 1. **1-Click "Use 30-day Overnight RHR"** helper in Profile Settings (computes 30-day mean overnight RHR from synced `daily_wellness` so the rider can opt in to standardize `restingHr` around ~49 bpm if desired).

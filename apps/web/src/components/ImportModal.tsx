@@ -3,18 +3,175 @@ import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
+  Check,
   CheckCircle2,
   Copy,
+  Dumbbell,
   FileUp,
   Loader2,
+  Save,
   Scissors,
   Sparkles,
   Upload,
   X,
 } from 'lucide-react';
-import { formatDistance, formatDuration, formatWatts } from '@velolab/shared';
+import {
+  formatDistance,
+  formatDuration,
+  formatWatts,
+  type StrengthExercise,
+  type UnitSystem,
+  type WorkoutSummary,
+} from '@velolab/shared';
 import { api, type ImportResponse } from '../api';
 import { useApp } from '../context/AppContext';
+import { StrengthExerciseEditor } from './StrengthExerciseEditor';
+
+const RPE_HINTS: Record<number, string> = {
+  1: 'Very Easy',
+  2: 'Easy',
+  3: 'Light',
+  4: 'Moderate',
+  5: 'Steady',
+  6: 'Somewhat Hard',
+  7: 'Hard',
+  8: 'Very Hard',
+  9: 'Near Max',
+  10: 'All-Out',
+};
+
+const PostImportCheckIn: React.FC<{
+  workout: WorkoutSummary;
+  units: UnitSystem;
+  onSaved: () => void;
+}> = ({ workout, units, onSaved }) => {
+  const isStrength = workout.workoutType === 'strength';
+  const [rpe, setRpe] = useState<number | null>(workout.rpe);
+  const [notes, setNotes] = useState(workout.notes ?? '');
+  const [showExercises, setShowExercises] = useState(isStrength);
+  const [exercises, setExercises] = useState<StrengthExercise[]>(workout.strengthExercises ?? []);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await api.updateWorkoutJournal(workout.id, {
+        rpe,
+        notes: notes.trim() || null,
+        ...(isStrength
+          ? {
+              strengthExercises: exercises.filter((ex) => ex.name.trim().length > 0),
+            }
+          : {}),
+      });
+      setSaved(true);
+      onSaved();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="mt-3 rounded-xl border border-cyan-500/25 bg-white p-3 dark:border-cyan-500/20 dark:bg-slate-900/90">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
+          Quick Check-In · How Did It Feel?
+        </span>
+        {saved && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+            <Check className="h-3 w-3" />
+            Saved
+          </span>
+        )}
+      </div>
+
+      {/* 1-click RPE 1-10 */}
+      <div className="mt-2">
+        <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+          <span>RPE (Effort 1–10)</span>
+          <span className="font-semibold text-slate-700 dark:text-slate-200">
+            {rpe != null ? `${rpe}/10 — ${RPE_HINTS[rpe] ?? ''}` : 'Tap to tag'}
+          </span>
+        </div>
+        <div className="grid grid-cols-10 gap-1">
+          {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((val) => {
+            const active = rpe === val;
+            return (
+              <button
+                key={val}
+                type="button"
+                onClick={() => {
+                  setRpe(active ? null : val);
+                  setSaved(false);
+                }}
+                title={`${val}/10 — ${RPE_HINTS[val]}`}
+                className={`rounded-lg py-1 text-xs font-bold tabular-nums transition ${
+                  active
+                    ? 'bg-orange-500 text-white shadow-xs'
+                    : 'border border-slate-200 bg-slate-50 text-slate-600 hover:border-orange-400 hover:text-orange-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                }`}
+              >
+                {val}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 1-line Feel / Notes */}
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        <input
+          type="text"
+          value={notes}
+          onChange={(e) => {
+            setNotes(e.target.value);
+            setSaved(false);
+          }}
+          placeholder={
+            isStrength
+              ? 'Optional note (e.g. felt strong, steady breathing, knees felt good)'
+              : 'Optional note (e.g. conversational throughout, fan on high, legs fresh)'
+          }
+          className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+        />
+        {isStrength && (
+          <button
+            type="button"
+            onClick={() => setShowExercises((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg border border-pink-500/30 bg-pink-500/10 px-2.5 py-1.5 text-[11px] font-bold text-pink-600 transition hover:bg-pink-500/20 dark:text-pink-300"
+          >
+            <Dumbbell className="h-3.5 w-3.5" />
+            {showExercises ? 'Hide Lifts' : 'Log Lifts'}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={saving}
+          className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-cyan-500 disabled:opacity-50"
+        >
+          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+          Save Check-In
+        </button>
+      </div>
+
+      {/* Inline Strength Exercise Editor for gym .fit uploads */}
+      {isStrength && showExercises && (
+        <div className="mt-3 border-t border-slate-200/80 pt-3 dark:border-slate-800">
+          <StrengthExerciseEditor
+            exercises={exercises}
+            onChange={(next) => {
+              setExercises(next);
+              setSaved(false);
+            }}
+            units={units}
+          />
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const ImportModal: React.FC = () => {
   const {
@@ -313,6 +470,14 @@ export const ImportModal: React.FC = () => {
                         </Link>
                       )}
                     </div>
+
+                    {item.status === 'imported' && item.workout && (
+                      <PostImportCheckIn
+                        workout={item.workout}
+                        units={units}
+                        onSaved={refreshData}
+                      />
+                    )}
                   </div>
                 ))}
               </div>

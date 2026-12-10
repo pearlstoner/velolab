@@ -1500,11 +1500,17 @@ export const ProfilePage: React.FC = () => {
               </p>
             </div>
           </div>
-          {intervalsCfg?.lastSyncedAt && (
-            <span className="text-[11px] text-slate-400">
-              Last synced {new Date(intervalsCfg.lastSyncedAt).toLocaleString()}
-            </span>
-          )}
+          <div className="text-right text-[11px] text-slate-400">
+            {intervalsCfg?.lastSyncedAt && (
+              <div>Last synced {new Date(intervalsCfg.lastSyncedAt).toLocaleString()}</div>
+            )}
+            <div className="mt-0.5 text-[10px] text-slate-500">
+              Flow: Suunto → Intervals.icu → VeloLab
+              {data?.wellnessBaseline?.latestDate
+                ? ` · Latest day: ${data.wellnessBaseline.latestDate}`
+                : ''}
+            </div>
+          </div>
         </div>
 
         <form

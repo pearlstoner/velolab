@@ -1,6 +1,7 @@
 import {
   DEFAULT_POWER_ZONES,
   ageFromBirthYear,
+  computeCleanStrengthStats,
   computeZoneRanges,
   estimateVo2Max,
   evaluateVo2Max,
@@ -120,9 +121,21 @@ export function computeCoachingReport(params: {
   const efRides = rides.filter((w) => w.efficiencyFactor != null && w.durationSec >= 1500);
   if (efRides.length >= 4) {
     const mid = Math.floor(efRides.length / 2);
-    const earlyEf = avg(efRides.slice(0, mid).map((w) => w.efficiencyFactor!));
-    const lateEf = avg(efRides.slice(mid).map((w) => w.efficiencyFactor!));
-    if (earlyEf != null && lateEf != null && earlyEf > 0) {
+    const earlySlice = efRides.slice(0, mid);
+    const lateSlice = efRides.slice(mid);
+    const earlyEf = avg(earlySlice.map((w) => w.efficiencyFactor!));
+    const lateEf = avg(lateSlice.map((w) => w.efficiencyFactor!));
+    const earlyIf = avg(
+      earlySlice.map((w) => w.intensityFactor).filter((v): v is number => v != null)
+    );
+    const lateIf = avg(
+      lateSlice.map((w) => w.intensityFactor).filter((v): v is number => v != null)
+    );
+    // Only compare raw EF across halves when average ride intensity is comparable (±0.08 IF),
+    // because lower-watt Zone 2 rides mathematically have lower NP/AvgHR due to resting HR.
+    const intensityComparable =
+      earlyIf == null || lateIf == null || Math.abs(lateIf - earlyIf) <= 0.08;
+    if (intensityComparable && earlyEf != null && lateEf != null && earlyEf > 0) {
       const pctChange = ((lateEf - earlyEf) / earlyEf) * 100;
       if (pctChange >= 2.5) {
         insights.push({
@@ -580,26 +593,28 @@ export function computeCoachingReport(params: {
         });
       }
 
-      // Check if recent logged strength sets are predominantly light/high-rep (12–20+ reps)
+      // Check if recent logged strength sets are predominantly light/high-rep (12–20+ reps),
+      // strictly excluding implausible/flagged sets (e.g., >50 reps typos)
       const recentReps: number[] = [];
+      let excludedFlaggedCount = 0;
       for (const s of strengthSessions.slice(-4)) {
-        for (const ex of s.strengthExercises) {
-          if (ex.setDetails && ex.setDetails.length > 0) {
-            for (const st of ex.setDetails) recentReps.push(st.reps);
-          } else if (ex.reps > 0) {
-            recentReps.push(ex.reps);
-          }
-        }
+        const clean = computeCleanStrengthStats(s.strengthExercises);
+        recentReps.push(...clean.cleanRepsList);
+        excludedFlaggedCount += clean.flaggedSets.length;
       }
       const avgReps = avg(recentReps);
-      if (recentReps.length >= 6 && avgReps != null && avgReps >= 12) {
+      if (recentReps.length >= 4 && avgReps != null && avgReps >= 12) {
         insights.push({
           id: 'strength_rep_range_nudge',
           category: 'do_more',
           tone: 'focus',
           title: 'Nudge Main Lifts Toward 6–10 Controlled Reps',
           metricBadge: `Avg ${avgReps.toFixed(0)} reps/set`,
-          summary: `Your recent logged sets averaged ${avgReps.toFixed(1)} reps (endurance/hypertrophy range). Slightly heavier, shorter sets (6–10 controlled reps) deliver stronger gains in cycling economy and bone density.`,
+          summary: `Your recent logged sets averaged ${avgReps.toFixed(1)} reps (endurance/hypertrophy range${
+            excludedFlaggedCount > 0
+              ? `; ${excludedFlaggedCount} implausible set${excludedFlaggedCount === 1 ? '' : 's'} excluded`
+              : ''
+          }). Slightly heavier, shorter sets (6–10 controlled reps) deliver stronger gains in cycling economy and bone density.`,
           action:
             'Gradually add a little weight on compound lifts to sit around 6–10 reps with 2 reps in reserve (RPE 7–8) and steady breathing (no breath-holding).',
         });

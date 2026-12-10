@@ -1,6 +1,7 @@
 import React from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import {
+  computeCleanStrengthStats,
   convertWeight,
   lbToKg,
   weightUnit,
@@ -81,14 +82,11 @@ export function getExerciseSets(ex: StrengthExercise): StrengthSetDetail[] {
 }
 
 export function computeExerciseVolumeKg(ex: StrengthExercise): number {
-  return getExerciseSets(ex).reduce(
-    (sum, s) => sum + (s.weightKg != null ? s.weightKg * s.reps : 0),
-    0
-  );
+  return computeCleanStrengthStats([ex]).totalCleanVolumeKg;
 }
 
 export function computeTotalVolumeKg(exercises: StrengthExercise[]): number {
-  return exercises.reduce((sum, ex) => sum + computeExerciseVolumeKg(ex), 0);
+  return computeCleanStrengthStats(exercises).totalCleanVolumeKg;
 }
 
 export function countTotalSets(exercises: StrengthExercise[]): number {

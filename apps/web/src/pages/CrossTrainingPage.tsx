@@ -21,6 +21,7 @@ import {
   FEET_PER_METER,
   METERS_PER_KM,
   METERS_PER_MILE,
+  computeCleanStrengthStats,
   convertWeight,
   distanceUnit,
   elevationUnit,
@@ -30,6 +31,7 @@ import {
   formatDuration,
   formatElevation,
   formatPace,
+  isPlausibleStrengthSet,
   weightUnit,
   type StrengthExercise,
   type WorkoutSummary,
@@ -155,10 +157,12 @@ export const CrossTrainingPage: React.FC = () => {
         const cleanName = ex.name.trim();
         if (!cleanName) continue;
         const key = cleanName.toLowerCase();
-        const sets =
+        const sets = (
           ex.setDetails && ex.setDetails.length > 0
             ? ex.setDetails
-            : [{ reps: ex.reps, weightKg: ex.weightKg }];
+            : [{ reps: ex.reps, weightKg: ex.weightKg }]
+        ).filter((st) => isPlausibleStrengthSet(st.reps, st.weightKg).valid);
+        if (sets.length === 0) continue;
 
         // Top set: highest weight (then highest reps)
         let top = sets[0];
@@ -694,7 +698,9 @@ export const CrossTrainingPage: React.FC = () => {
           <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
             {visibleSessions.map((s) => {
               const isStrength = s.workoutType === 'strength';
-              const volKg = computeTotalVolumeKg(s.strengthExercises);
+              const cleanStrength = isStrength ? computeCleanStrengthStats(s.strengthExercises) : null;
+              const volKg = cleanStrength?.totalCleanVolumeKg ?? 0;
+              const flaggedCount = cleanStrength?.flaggedSets.length ?? 0;
               const calEst = estimateWorkoutCalories(s);
               const muscleGroups = Array.from(
                 new Set(s.strengthExercises.map((ex) => ex.muscleGroup))
@@ -721,6 +727,11 @@ export const CrossTrainingPage: React.FC = () => {
                         )}
                         {isStrength ? 'Strength' : 'Hike'}
                       </span>
+                      {flaggedCount > 0 && (
+                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                          {flaggedCount} flagged set{flaggedCount === 1 ? '' : 's'} excluded · Click to fix
+                        </span>
+                      )}
                       <span className="truncate text-sm font-bold text-slate-900 dark:text-white">
                         {s.title}
                       </span>

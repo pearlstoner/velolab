@@ -2,6 +2,7 @@ import type {
   AnchorSource,
   CoachingReport,
   DailyWellness,
+  GoalsSummary,
   ImpliedProfileMetrics,
   IntervalsSyncConfig,
   MapRideSummary,
@@ -72,6 +73,7 @@ export interface OverviewResponse {
   recovery: RecoveryEstimate | null;
   coaching: CoachingReport;
   nextWorkout: NextWorkoutRecommendation;
+  goals?: GoalsSummary;
   wellness: {
     entries: DailyWellness[];
     baseline: WellnessBaseline;

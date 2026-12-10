@@ -8,7 +8,9 @@ import {
   type WorkoutSummary,
 } from '@velolab/shared';
 import { computeCoachingReport } from '../analytics/coaching.js';
+import { computeGoalsSummary } from '../analytics/goals.js';
 import { computeNextWorkoutRecommendation } from '../analytics/nextWorkout.js';
+import { computeRideReport } from '../analytics/rideReport.js';
 import {
   computeRecoveryPerformanceComparison,
   computeWellnessBaseline,
@@ -791,7 +793,7 @@ describe('Power & Physiological Analytics', () => {
     });
     expect(primedForIntensity.cycling.intensityTag).toBe('intensity');
     expect(primedForIntensity.cycling.safetyNote).toContain('Stop immediately');
-    expect(primedForIntensity.strength.title).toContain('Upper Body');
+    expect(primedForIntensity.strength.title).toContain('Lower Body');
 
     // 3) Strained multi-day HRV + short sleep -> should suggest Rest / Recovery & Mobility
     const strainedWellness = [
@@ -834,5 +836,104 @@ describe('Power & Physiological Analytics', () => {
     });
     expect(deloadRec.weeklyPlan?.isDeloadWeek).toBe(true);
     expect(deloadRec.weeklyPlan?.consecutiveBuildWeeks).toBeGreaterThanOrEqual(3);
+
+    // 5) First Zone 2 ride (IF 0.72, EF 1.01) after hard rides (IF 0.90+, EF 1.14) must NOT fire EF-dip alarm
+    const hardPrior = [
+      mkSession(40, '2026-04-01', { workoutType: 'threshold', intensityFactor: 0.96, efficiencyFactor: 1.14 }),
+      mkSession(41, '2026-04-03', { workoutType: 'sweet_spot', intensityFactor: 0.90, efficiencyFactor: 1.10 }),
+      mkSession(42, '2026-04-05', { workoutType: 'vo2max', intensityFactor: 1.03, efficiencyFactor: 1.17 }),
+    ];
+    const firstZ2 = mkSession(43, '2026-04-07', {
+      workoutType: 'endurance',
+      intensityFactor: 0.72,
+      efficiencyFactor: 1.01,
+      avgHr: 109,
+      normalizedPower: 110,
+      avgCadence: 79,
+    });
+    const z2Report = computeRideReport({
+      workout: firstZ2,
+      allWorkouts: [...hardPrior, firstZ2],
+      profile: profile68,
+      pmc: [],
+      prs: [],
+      cpModel: { cpWatts: 155, wPrimeJoules: 15000, rSquared: null, source: 'ftp_fallback', pointsUsed: 0, note: '' },
+      cpMetrics: null,
+    });
+    expect(z2Report.improvements.some((i) => i.title.includes('Efficiency Factor Dipped'))).toBe(false);
+    expect(z2Report.chips.find((c) => c.label === 'Efficiency (EF)')?.deltaText).toBe('New Z2 EF baseline');
+
+    // 6) Audit acceptance checks:
+    //    a) 1,212-rep strength typo is excluded from volume & flagged in RideReport
+    const typoStrength = mkSession(50, '2026-04-06', {
+      workoutType: 'strength',
+      tss: 12,
+      strengthExercises: [
+        {
+          name: 'Bench Press',
+          muscleGroup: 'upper',
+          sets: 2,
+          reps: 12,
+          weightKg: 50,
+          setDetails: [
+            { reps: 12, weightKg: 50 },
+            { reps: 1212, weightKg: 50 }, // typo!
+          ],
+        },
+      ],
+    });
+    const typoReport = computeRideReport({
+      workout: typoStrength,
+      allWorkouts: [typoStrength],
+      profile: profile68,
+      pmc: [],
+      prs: [],
+      cpModel: { cpWatts: 155, wPrimeJoules: 15000, rSquared: null, source: 'ftp_fallback', pointsUsed: 0, note: '' },
+      cpMetrics: null,
+      units: 'metric',
+    });
+    expect(typoReport.chips.find((c) => c.label === 'Volume Lifted')?.value).toBe('600 kg');
+    expect(typoReport.improvements.some((i) => i.title.includes('Flagged Set'))).toBe(true);
+
+    //    b) 2 upper-body sessions in 7d with 0 legs -> still prescribes Fresh Lower Body Strength
+    const twoUpperSessions = [
+      mkSession(60, '2026-04-01', {
+        workoutType: 'strength',
+        tss: 10,
+        strengthExercises: [{ name: 'Rows', muscleGroup: 'upper', sets: 3, reps: 10, weightKg: 40 }],
+      }),
+      mkSession(61, '2026-04-04', {
+        workoutType: 'strength',
+        tss: 10,
+        strengthExercises: [{ name: 'Bench', muscleGroup: 'upper', sets: 3, reps: 10, weightKg: 45 }],
+      }),
+    ];
+    const legPriorityRec = computeNextWorkoutRecommendation({
+      allWorkouts: twoUpperSessions,
+      pmc: [{ date: '2026-04-05', tss: 0, ctl: 20, atl: 18, tsb: 2, formZone: 'gray', acwr: 0.9, ctlRampRate: 2 }],
+      profile: { ...profile68, lt1PowerWatts: 120, lt1HrBpm: 125 },
+      wellnessEntries: goodWellness,
+      wellnessBaseline: goodBaseline,
+      referenceDate: '2026-04-05',
+    });
+    expect(legPriorityRec.strength.title).toContain('Lower Body');
+    // Zero 135 bpm leaks when LT1 HR is set to 125
+    expect(JSON.stringify(legPriorityRec)).not.toContain('135 bpm');
+    expect(legPriorityRec.weeklyPlan?.stackedDays).toHaveLength(7);
+
+    //    c) Goals summary computes protein target (1.6 g/kg), W/kg, and flagged set count
+    const goals = computeGoalsSummary({
+      currentProfile: { ...profile68, ftpWatts: 160, weightKg: 83.5 },
+      profileSnapshots: [
+        { ...profile68, effectiveDate: '2026-03-01', ftpWatts: 150, weightKg: 85.0 },
+        { ...profile68, effectiveDate: '2026-04-05', ftpWatts: 160, weightKg: 83.5 },
+      ],
+      allWorkouts: [typoStrength],
+      wellnessEntries: goodWellness,
+    });
+    expect(goals.dailyProteinTargetGrams).toBe(Math.round(83.5 * 1.6));
+    expect(goals.flaggedStrengthSetCount).toBe(1);
+    expect(goals.wPerKgFromWatts).toBeGreaterThan(0);
+    expect(goals.wPerKgFromWeight).toBeGreaterThan(0);
   });
 });

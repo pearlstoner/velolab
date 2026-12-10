@@ -27,6 +27,7 @@ import {
   computeWorkoutAnalytics,
 } from './analytics/metrics.js';
 import { computeCoachingReport } from './analytics/coaching.js';
+import { computeGoalsSummary } from './analytics/goals.js';
 import { computeNextWorkoutRecommendation } from './analytics/nextWorkout.js';
 import { computeRideCpAndWBal, fitMonodCpModel } from './analytics/cp.js';
 import { computeRideReport } from './analytics/rideReport.js';
@@ -839,6 +840,12 @@ export async function buildServer(
       wellnessBaseline,
       referenceDate: today,
     });
+    const goals = computeGoalsSummary({
+      currentProfile,
+      profileSnapshots: db.listProfileSnapshots(),
+      allWorkouts,
+      wellnessEntries: allWellness,
+    });
 
     return {
       period,
@@ -854,6 +861,7 @@ export async function buildServer(
       recovery,
       coaching,
       nextWorkout,
+      goals,
       wellness: {
         entries: periodWellness,
         baseline: wellnessBaseline,

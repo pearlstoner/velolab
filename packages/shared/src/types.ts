@@ -217,6 +217,8 @@ export interface WeeklyPlanSummary {
   daysSinceLastIntensity: number | null;
   nextIntensityWindowDays: number;
   days: WeeklyPlanDay[];
+  /** Alternative stacked schedule (hard ride + legs same day) for optional toggle */
+  stackedDays?: WeeklyPlanDay[];
 }
 
 export interface NextSessionPrescription {
@@ -245,6 +247,10 @@ export interface NextWorkoutRecommendation {
   pmcCalibrating: boolean;
   /** Estimated weeks of ride history remaining until CTL stabilizes */
   weeksToCalibratePmc?: number;
+  /** True when LT1 anchors are unset and a provisional Z2 HR cap was derived from data */
+  provisionalLt1HrCap?: number | null;
+  /** True when rider has not yet saved Talk-Test LT1 anchors */
+  needsLt1Prompt?: boolean;
   lookbackDays: number;
   weeklyPlan?: WeeklyPlanSummary;
   cycling: NextSessionPrescription;
@@ -520,6 +526,32 @@ export interface DailyWellness {
   readiness: number | null;
   source: string;
   updatedAt: string;
+}
+
+export interface GoalsSummary {
+  currentWeightKg: number;
+  earliestWeightKg: number | null;
+  weightDeltaKg: number | null;
+  /** Average weekly weight change in kg/week (negative = losing weight) */
+  weeklyRateKg: number | null;
+  weightRateStatus: 'on_target' | 'too_fast' | 'stable' | 'gaining' | 'insufficient_data';
+  weightSeries: Array<{ date: string; weightKg: number; source: 'wellness' | 'profile' }>;
+  dailyProteinTargetGrams: number;
+  currentWPerKg: number;
+  earliestWPerKg: number | null;
+  /** W/kg gain attributable to FTP/power change */
+  wPerKgFromWatts: number | null;
+  /** W/kg gain attributable to weight change */
+  wPerKgFromWeight: number | null;
+  topLifts: Array<{
+    name: string;
+    muscleGroup: MuscleGroup;
+    latestWeightKg: number | null;
+    latestReps: number;
+    deltaWeightKg: number | null;
+    sessionCount: number;
+  }>;
+  flaggedStrengthSetCount: number;
 }
 
 export interface WellnessBaseline {
