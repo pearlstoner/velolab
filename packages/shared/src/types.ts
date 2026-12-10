@@ -576,6 +576,66 @@ export interface MorningResourcesSummary {
   history28d: ResourcesHistoryPoint[];
 }
 
+export type ChartMetricId =
+  | 'sleep'
+  | 'hrv'
+  | 'rhr'
+  | 'dailyLoad'
+  | 'load7d'
+  | 'ctl'
+  | 'atl'
+  | 'tsb'
+  | 'resources'
+  | 'steps'
+  | 'nonActivitySteps'
+  | 'weight'
+  | 'decoupling'
+  | 'ef';
+
+export type ChartRangeOption = '7' | '14' | '28' | '90' | '180' | 'all';
+export type ChartScaleMode = 'normalized' | 'raw';
+
+export interface ChartSeriesDefinition {
+  id: ChartMetricId;
+  label: string;
+  unit: string;
+  source: string;
+  color: string;
+  /** Personal baseline value used for normalized deviation mode & reference band */
+  baseline: number | null;
+  /** Standard deviation or characteristic scale used to normalize deviations onto a shared axis */
+  normScale: number;
+  /** Optional personal normal band [low, high] (e.g. 30d HRV band) */
+  baselineBand?: [number, number] | null;
+  values: (number | null)[];
+}
+
+export interface ChartOverlayMarkers {
+  hardDays: string[];
+  legDays: string[];
+  anchorChanges: Array<{ date: string; label: string }>;
+  jeopardyDays: Array<{ date: string; reason: string }>;
+  calibratingRange: [string, string] | null;
+}
+
+export interface ChartSeriesResponse {
+  dates: string[];
+  timezone: string;
+  range: ChartRangeOption;
+  series: Record<ChartMetricId, ChartSeriesDefinition>;
+  overlays: ChartOverlayMarkers;
+}
+
+export interface ChartPreset {
+  id: string;
+  name: string;
+  metrics: ChartMetricId[];
+  range: ChartRangeOption;
+  mode: ChartScaleMode;
+  rolling7d: boolean;
+  isBuiltIn?: boolean;
+}
+
 export interface MonodCpModel {
   cpWatts: number;
   wPrimeJoules: number;

@@ -15,6 +15,10 @@ import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import {
   estimateWorkoutCalories,
+  type ChartMetricId,
+  type ChartPreset,
+  type ChartRangeOption,
+  type ChartScaleMode,
   type ProfileSnapshot,
   type StrengthExercise,
   type WorkoutStreams,
@@ -51,6 +55,10 @@ import {
   computeResourcesProjection,
   todayInTimezone,
 } from './analytics/resources.js';
+import {
+  BUILTIN_CHART_PRESETS,
+  computeChartTimeSeries,
+} from './analytics/chartSeries.js';
 import {
   VeloDatabase,
   type CreateProfileInput,
@@ -1012,6 +1020,109 @@ export async function buildServer(
     return {
       entries,
       baseline: computeWellnessBaseline(allWellness),
+    };
+  });
+
+  // ── Custom Metric Chart: Full-Range Time Series Registry & Server-Side Presets ──
+  app.get<{
+    Querystring: { range?: string };
+  }>('/api/analytics/series', async (request) => {
+    const rawRange = request.query.range ?? '28';
+    const range: ChartRangeOption =
+      rawRange === '7' ||
+      rawRange === '14' ||
+      rawRange === '28' ||
+      rawRange === '90' ||
+      rawRange === '180' ||
+      rawRange === 'all'
+        ? rawRange
+        : '28';
+
+    const allWorkouts = db.listWorkouts();
+    const utcToday = new Date().toISOString().slice(0, 10);
+    const currentProfile = db.getProfileForDate(utcToday);
+    const today = todayInTimezone(currentProfile.timezone);
+    const pmcSeed = {
+      typicalWeeklyTss: currentProfile.typicalWeeklyTss,
+      priorBlockState: currentProfile.priorBlockState,
+    };
+    const pmcAll = computePmcSeries(allWorkouts, undefined, today, pmcSeed);
+    const allWellness = db.listDailyWellness();
+    const wellnessBaseline = computeWellnessBaseline(allWellness);
+
+    return computeChartTimeSeries({
+      allWorkouts,
+      pmc: pmcAll,
+      profile: currentProfile,
+      profileSnapshots: db.listProfileSnapshots(),
+      wellnessEntries: allWellness,
+      wellnessBaseline,
+      range,
+      referenceDate: today,
+    });
+  });
+
+  const readUserChartPresets = (): ChartPreset[] => {
+    const raw = db.getSetting('chart_presets_json');
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as ChartPreset[]) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  app.get('/api/chart/presets', async () => {
+    const userPresets = readUserChartPresets();
+    return {
+      presets: [...BUILTIN_CHART_PRESETS, ...userPresets],
+    };
+  });
+
+  app.post<{
+    Body: {
+      name: string;
+      metrics: ChartMetricId[];
+      range?: ChartRangeOption;
+      mode?: ChartScaleMode;
+      rolling7d?: boolean;
+    };
+  }>('/api/chart/presets', async (request, reply) => {
+    const body = request.body;
+    const name = body?.name?.trim();
+    if (!name || !Array.isArray(body.metrics) || body.metrics.length === 0) {
+      return reply.code(400).send({ error: 'Preset name and at least one metric are required.' });
+    }
+    const existing = readUserChartPresets();
+    const preset: ChartPreset = {
+      id: `user_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name: name.slice(0, 48),
+      metrics: Array.from(new Set(body.metrics)),
+      range: body.range ?? '28',
+      mode: body.mode === 'raw' ? 'raw' : 'normalized',
+      rolling7d: Boolean(body.rolling7d),
+      isBuiltIn: false,
+    };
+    const next = [...existing.filter((p) => p.name.toLowerCase() !== name.toLowerCase()), preset];
+    db.setSetting('chart_presets_json', JSON.stringify(next));
+    return {
+      preset,
+      presets: [...BUILTIN_CHART_PRESETS, ...next],
+    };
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/chart/presets/:id', async (request, reply) => {
+    const { id } = request.params;
+    const existing = readUserChartPresets();
+    const next = existing.filter((p) => p.id !== id);
+    if (next.length === existing.length) {
+      return reply.code(404).send({ error: 'Custom preset not found' });
+    }
+    db.setSetting('chart_presets_json', JSON.stringify(next));
+    return {
+      deleted: true,
+      presets: [...BUILTIN_CHART_PRESETS, ...next],
     };
   });
 

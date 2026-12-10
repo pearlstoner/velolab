@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import type { EChartsOption } from 'echarts';
 import {
   AlertTriangle,
   Award,
+  Check,
   ChevronRight,
   Database,
   FileUp,
   Flame,
+  LineChart,
   Loader2,
   Mountain,
   Search,
@@ -31,6 +33,7 @@ import {
   formatKj,
   formatPercent,
   formatWatts,
+  type ChartMetricId,
   type PersonalRecord,
   type WorkoutSummary,
   type WorkoutType,
@@ -183,8 +186,51 @@ function isVisCustomized(curr: Record<string, boolean>, def: Record<string, bool
   return Object.keys(def).some((k) => Boolean(curr[k]) !== Boolean(def[k]));
 }
 
+const CHART_SELECT_STORAGE_KEY = 'velolab_chart_selected_metrics';
+const DEFAULT_CHART_SELECTION: ChartMetricId[] = ['load7d', 'hrv', 'sleep'];
+
 export const DashboardPage: React.FC = () => {
+  const navigate = useNavigate();
   const { dateRange, units, theme, dataVersion, refreshData, setImportModalOpen } = useApp();
+
+  // Multi-select state for Custom Metric Chart (persisted; default 7d Load + HRV + Sleep)
+  const [selectedChartMetrics, setSelectedChartMetrics] = useState<ChartMetricId[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(CHART_SELECT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as ChartMetricId[];
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_CHART_SELECTION;
+  });
+
+  const toggleChartMetric = (id: ChartMetricId) => {
+    setSelectedChartMetrics((prev) => {
+      const next = prev.includes(id) ? prev.filter((m) => m !== id) : [...prev, id];
+      try {
+        window.localStorage.setItem(CHART_SELECT_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const openCustomChart = () => {
+    if (selectedChartMetrics.length === 0) return;
+    let savedRange = '28';
+    try {
+      savedRange = window.localStorage.getItem('velolab_chart_range') || '28';
+    } catch {
+      // ignore
+    }
+    navigate(
+      `/chart?metrics=${encodeURIComponent(selectedChartMetrics.join(','))}&range=${encodeURIComponent(savedRange)}&mode=normalized`
+    );
+  };
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
@@ -1470,6 +1516,16 @@ export const DashboardPage: React.FC = () => {
             Today&apos;s Readiness &amp; Prescription · Click any metric for formula &amp; context
           </h1>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-slate-500 dark:text-slate-400">
+            <button
+              type="button"
+              onClick={openCustomChart}
+              disabled={selectedChartMetrics.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-full bg-cyan-600 px-3 py-1 text-xs font-bold text-white shadow-xs transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-500"
+              title="Open full-page Custom Metric Chart for your selected tiles"
+            >
+              <LineChart className="h-3.5 w-3.5" />
+              Chart ({selectedChartMetrics.length})
+            </button>
             <a
               href="#workout-feed"
               className="inline-flex items-center gap-1 rounded-full bg-orange-500/10 px-2.5 py-0.5 font-semibold text-orange-600 transition hover:bg-orange-500/20 dark:text-orange-400"
@@ -1578,7 +1634,11 @@ export const DashboardPage: React.FC = () => {
         )}
 
         {/* Morning Resources Score (0-100 positive framing with weakest-link caps & projection) */}
-        <ResourcesPanel resources={overview?.resources} />
+        <ResourcesPanel
+          resources={overview?.resources}
+          chartSelected={selectedChartMetrics.includes('resources')}
+          onToggleChartSelect={() => toggleChartMetric('resources')}
+        />
 
         {/* Dynamic Next Workout Recommendation (Cycling + Strength/Cross-Training) */}
         <NextWorkoutPanel
@@ -1616,6 +1676,8 @@ export const DashboardPage: React.FC = () => {
               baseline: 0,
               label: '28d',
             }}
+            chartSelected={selectedChartMetrics.includes('tsb')}
+            onToggleChartSelect={() => toggleChartMetric('tsb')}
             context={{
               value: period.endTsb,
               ctl: period.endCtl,
@@ -1647,6 +1709,8 @@ export const DashboardPage: React.FC = () => {
               baseline: acuteLoad?.ctlSeed ?? null,
               label: '28d',
             }}
+            chartSelected={selectedChartMetrics.includes('ctl')}
+            onToggleChartSelect={() => toggleChartMetric('ctl')}
             context={{
               value: period.endCtl,
               ctl: period.endCtl,
@@ -1692,6 +1756,8 @@ export const DashboardPage: React.FC = () => {
                   baseline: wellnessBaseline.hrvAvg30d,
                   label: '28d',
                 }}
+                chartSelected={selectedChartMetrics.includes('hrv')}
+                onToggleChartSelect={() => toggleChartMetric('hrv')}
                 context={{
                   value: wellnessBaseline.latestHrv,
                   hrvBandLow: wellnessBaseline.hrvBandLow,
@@ -1734,6 +1800,8 @@ export const DashboardPage: React.FC = () => {
                   baseline: 7.5,
                   label: '28d',
                 }}
+                chartSelected={selectedChartMetrics.includes('sleep')}
+                onToggleChartSelect={() => toggleChartMetric('sleep')}
                 context={{
                   value: wellnessBaseline.latestSleepHours,
                   sleepScore: wellnessBaseline.latestSleepScore,
@@ -1757,6 +1825,8 @@ export const DashboardPage: React.FC = () => {
                   baseline: acuteLoad?.atlSeed ?? null,
                   label: '28d',
                 }}
+                chartSelected={selectedChartMetrics.includes('atl')}
+                onToggleChartSelect={() => toggleChartMetric('atl')}
                 context={{
                   value: period.endAtl,
                   ctl: period.endCtl,
@@ -1781,6 +1851,8 @@ export const DashboardPage: React.FC = () => {
                   color: '#f97316',
                   label: '28d',
                 }}
+                chartSelected={selectedChartMetrics.includes('load7d')}
+                onToggleChartSelect={() => toggleChartMetric('load7d')}
                 context={{
                   value: acuteLoad?.tss7d ?? period.totalTss,
                   tss: acuteLoad?.tss7d ?? period.totalTss,
@@ -1799,11 +1871,32 @@ export const DashboardPage: React.FC = () => {
         {/* Acute Load & Agreement Rule Strip (works reliably even while PMC is calibrating) */}
         {acuteLoad && (
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+            <div
+              className={`rounded-2xl border bg-white p-3.5 shadow-xs dark:bg-slate-900/80 ${
+                selectedChartMetrics.includes('load7d')
+                  ? 'border-cyan-500/70 ring-2 ring-cyan-500/20 dark:border-cyan-400/70'
+                  : 'border-slate-200/80 dark:border-slate-800/90'
+              }`}
+            >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  7-Day Load Ratio
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleChartMetric('load7d')}
+                    aria-pressed={selectedChartMetrics.includes('load7d')}
+                    title="Select 7-Day Load for Custom Chart"
+                    className={`flex h-4 w-4 items-center justify-center rounded border transition ${
+                      selectedChartMetrics.includes('load7d')
+                        ? 'border-cyan-500 bg-cyan-500 text-white'
+                        : 'border-slate-300 bg-slate-50 text-transparent hover:border-cyan-400 dark:border-slate-700 dark:bg-slate-950'
+                    }`}
+                  >
+                    <Check className="h-2.5 w-2.5 stroke-[3]" />
+                  </button>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    7-Day Load Ratio
+                  </span>
+                </div>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                     acuteLoad.loadRatioStatus === 'jeopardy'

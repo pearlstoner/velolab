@@ -1,6 +1,11 @@
 import type {
   AcuteLoadSummary,
   AnchorSource,
+  ChartMetricId,
+  ChartPreset,
+  ChartRangeOption,
+  ChartScaleMode,
+  ChartSeriesResponse,
   CoachingReport,
   DailyWellness,
   GoalsSummary,
@@ -358,5 +363,28 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    }),
+
+  getChartSeries: (range: ChartRangeOption = '28') =>
+    fetchJson<ChartSeriesResponse>(`/api/analytics/series?range=${encodeURIComponent(range)}`),
+
+  getChartPresets: () => fetchJson<{ presets: ChartPreset[] }>('/api/chart/presets'),
+
+  saveChartPreset: (payload: {
+    name: string;
+    metrics: ChartMetricId[];
+    range: ChartRangeOption;
+    mode: ChartScaleMode;
+    rolling7d: boolean;
+  }) =>
+    fetchJson<{ preset: ChartPreset; presets: ChartPreset[] }>('/api/chart/presets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteChartPreset: (id: string) =>
+    fetchJson<{ deleted: boolean; presets: ChartPreset[] }>(`/api/chart/presets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
 };

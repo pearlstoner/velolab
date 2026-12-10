@@ -1,5 +1,5 @@
 import React from 'react';
-import { HelpCircle } from 'lucide-react';
+import { Check, HelpCircle } from 'lucide-react';
 import {
   getMetricExplainer,
   type MetricExplainerContext,
@@ -25,6 +25,9 @@ interface MetricCardProps {
   badge?: { text: string; color: string };
   accentColor?: string;
   sparkline?: SparklineConfig;
+  /** Optional multi-select toggle for the Custom Metric Chart */
+  chartSelected?: boolean;
+  onToggleChartSelect?: () => void;
   context: MetricExplainerContext;
 }
 
@@ -105,6 +108,8 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   badge,
   accentColor,
   sparkline,
+  chartSelected,
+  onToggleChartSelect,
   context,
 }) => {
   const { openExplainer } = useApp();
@@ -121,18 +126,42 @@ export const MetricCard: React.FC<MetricCardProps> = ({
           openExplainer(metricKey, value, context);
         }
       }}
-      className="group relative cursor-pointer rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs transition hover:border-orange-500/50 hover:shadow-md dark:border-slate-800/90 dark:bg-slate-900/80 dark:hover:border-orange-500/50"
+      className={`group relative cursor-pointer rounded-2xl border bg-white p-4 shadow-xs transition hover:border-orange-500/50 hover:shadow-md dark:bg-slate-900/80 dark:hover:border-orange-500/50 ${
+        chartSelected
+          ? 'border-cyan-500/70 ring-2 ring-cyan-500/20 dark:border-cyan-400/70'
+          : 'border-slate-200/80 dark:border-slate-800/90'
+      }`}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
           {label ?? explainer.shortLabel}
         </span>
-        <span
-          title={`${explainer.shortTooltip} (Click for Deep Dive)`}
-          className="inline-flex items-center gap-1 rounded-full p-1 text-slate-400 transition group-hover:bg-orange-500/10 group-hover:text-orange-500"
-        >
-          <HelpCircle className="h-3.5 w-3.5" />
-        </span>
+        <div className="flex items-center gap-1">
+          {onToggleChartSelect && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleChartSelect();
+              }}
+              aria-pressed={Boolean(chartSelected)}
+              title={chartSelected ? 'Remove from Custom Chart selection' : 'Select for Custom Chart'}
+              className={`flex h-5 w-5 items-center justify-center rounded-md border transition ${
+                chartSelected
+                  ? 'border-cyan-500 bg-cyan-500 text-white'
+                  : 'border-slate-300 bg-slate-50 text-transparent hover:border-cyan-400 dark:border-slate-700 dark:bg-slate-950'
+              }`}
+            >
+              <Check className="h-3 w-3 stroke-[3]" />
+            </button>
+          )}
+          <span
+            title={`${explainer.shortTooltip} (Click for Deep Dive)`}
+            className="inline-flex items-center gap-1 rounded-full p-1 text-slate-400 transition group-hover:bg-orange-500/10 group-hover:text-orange-500"
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+          </span>
+        </div>
       </div>
 
       <div className="mt-2 flex items-end justify-between gap-2">

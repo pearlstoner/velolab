@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, BatteryCharging, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, BatteryCharging, Check, ShieldAlert } from 'lucide-react';
 import type { MorningResourcesSummary, ResourcesBand } from '@velolab/shared';
 
 const BAND_STYLES: Record<
@@ -48,7 +48,9 @@ function barColor(score: number | null): string {
 
 export const ResourcesPanel: React.FC<{
   resources?: MorningResourcesSummary | null;
-}> = ({ resources }) => {
+  chartSelected?: boolean;
+  onToggleChartSelect?: () => void;
+}> = ({ resources, chartSelected, onToggleChartSelect }) => {
   if (!resources) return null;
 
   const style = BAND_STYLES[resources.band];
@@ -77,12 +79,29 @@ export const ResourcesPanel: React.FC<{
 
   return (
     <div
-      className={`rounded-2xl border bg-white p-4 shadow-xs dark:bg-slate-900/85 ${style.ring}`}
+      className={`rounded-2xl border bg-white p-4 shadow-xs dark:bg-slate-900/85 ${
+        chartSelected ? 'border-cyan-500/70 ring-2 ring-cyan-500/20' : style.ring
+      }`}
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
         {/* Left: Headline Score + Band + Trend + Caps/Jeopardy */}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
+            {onToggleChartSelect && (
+              <button
+                type="button"
+                onClick={onToggleChartSelect}
+                aria-pressed={Boolean(chartSelected)}
+                title={chartSelected ? 'Remove Morning Resources from Custom Chart' : 'Select Morning Resources for Custom Chart'}
+                className={`flex h-5 w-5 items-center justify-center rounded-md border transition ${
+                  chartSelected
+                    ? 'border-cyan-500 bg-cyan-500 text-white'
+                    : 'border-slate-300 bg-slate-50 text-transparent hover:border-cyan-400 dark:border-slate-700 dark:bg-slate-950'
+                }`}
+              >
+                <Check className="h-3 w-3 stroke-[3]" />
+              </button>
+            )}
             <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               <BatteryCharging className="h-4 w-4 text-emerald-500" />
               Morning Resources

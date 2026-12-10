@@ -348,4 +348,49 @@ describe('VeloLab HTTP API', () => {
     expect(Array.isArray(wellRes.json().entries)).toBe(true);
     expect(wellRes.json().baseline).toBeDefined();
   });
+
+  it('Round 3 §D: serves full-range backfilled chart time series and persists server-side chart presets', async () => {
+    // Seed demo rides so PMC, load7d, ef, decoupling, and backfilled resources all have history
+    await app.inject({ method: 'POST', url: '/api/demo/seed' });
+
+    const seriesRes = await app.inject({ method: 'GET', url: '/api/analytics/series?range=90' });
+    expect(seriesRes.statusCode).toBe(200);
+    const body = seriesRes.json();
+    expect(body.dates).toHaveLength(90);
+    expect(body.series.load7d.values).toHaveLength(90);
+    expect(body.series.resources.values).toHaveLength(90);
+    expect(body.series.nonActivitySteps.values).toHaveLength(90);
+    // Resources must be retroactively backfilled across historical days, not blank before today
+    const nonNullResources = body.series.resources.values.filter((v: number | null) => v != null);
+    expect(nonNullResources.length).toBeGreaterThan(30);
+    expect(body.overlays).toBeDefined();
+    expect(Array.isArray(body.overlays.hardDays)).toBe(true);
+
+    // Server-side presets: built-ins exist, custom preset saves and deletes cleanly
+    const listBefore = await app.inject({ method: 'GET', url: '/api/chart/presets' });
+    expect(listBefore.statusCode).toBe(200);
+    expect(listBefore.json().presets.some((p: { name: string }) => p.name === 'Jeopardy watch')).toBe(true);
+
+    const saveRes = await app.inject({
+      method: 'POST',
+      url: '/api/chart/presets',
+      payload: {
+        name: 'My Peripheral Watch',
+        metrics: ['load7d', 'hrv', 'sleep'],
+        range: '28',
+        mode: 'normalized',
+        rolling7d: false,
+      },
+    });
+    expect(saveRes.statusCode).toBe(200);
+    const createdId = saveRes.json().preset.id;
+    expect(saveRes.json().presets.some((p: { id: string }) => p.id === createdId)).toBe(true);
+
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/chart/presets/${createdId}`,
+    });
+    expect(delRes.statusCode).toBe(200);
+    expect(delRes.json().presets.some((p: { id: string }) => p.id === createdId)).toBe(false);
+  });
 });

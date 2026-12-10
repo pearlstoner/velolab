@@ -4,6 +4,7 @@ import { Layout } from './components/Layout';
 import { AppProvider } from './context/AppContext';
 import { CompareLabPage } from './pages/CompareLabPage';
 import { CrossTrainingPage } from './pages/CrossTrainingPage';
+import { CustomChartPage } from './pages/CustomChartPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { WorkoutPreviewPage } from './pages/WorkoutPreviewPage';
@@ -19,6 +20,7 @@ export const App: React.FC = () => {
             <Route path="/workouts/:id" element={<WorkoutPreviewPage />} />
             <Route path="/map" element={<WorldMapPage />} />
             <Route path="/cross-training" element={<CrossTrainingPage />} />
+            <Route path="/chart" element={<CustomChartPage />} />
             <Route path="/compare" element={<CompareLabPage />} />
             <Route path="/profile" element={<ProfilePage />} />
             <Route path="*" element={<Navigate to="/" replace />} />

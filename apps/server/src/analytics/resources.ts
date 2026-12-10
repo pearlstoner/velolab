@@ -160,7 +160,7 @@ function scoreSleepComponent(
   return clamp(Math.round(base + modifier), 0, 100);
 }
 
-interface DayEvaluation {
+export interface DayResourcesEvaluation {
   date: string;
   score: number;
   rawScore: number;
@@ -175,14 +175,14 @@ interface DayEvaluation {
   isHardDay: boolean;
 }
 
-function evaluateResourcesForDate(params: {
+export function evaluateResourcesForDate(params: {
   targetDate: string;
   workoutsByLocalDate: Map<string, WorkoutSummary[]>;
   wellnessByDate: Map<string, DailyWellness>;
   sortedWellness: DailyWellness[];
   pmcByDate: Map<string, PmcPoint>;
   profile: ProfileSnapshot;
-}): DayEvaluation {
+}): DayResourcesEvaluation {
   const {
     targetDate,
     workoutsByLocalDate,
@@ -664,7 +664,7 @@ export function computeMorningResources(params: {
 
   // Evaluate 28-day history ending on targetDate
   const history28d: ResourcesHistoryPoint[] = [];
-  let todayEval: DayEvaluation | null = null;
+  let todayEval: DayResourcesEvaluation | null = null;
 
   for (let offset = 27; offset >= 0; offset--) {
     const d = addDaysIso(targetDate, -offset);
