@@ -65,7 +65,8 @@ function formatRawValue(val: number | null, unit: string): string {
   if (val == null || !Number.isFinite(val)) return '—';
   if (unit === 'steps') return `${Math.round(val).toLocaleString('en-US')}`;
   if (unit === 'W/bpm') return `${val.toFixed(2)} ${unit}`;
-  if (unit === 'hrs' || unit === 'kg' || unit === '%') return `${val.toFixed(1)} ${unit}`;
+  if (unit === '%') return val < 0 ? `${val.toFixed(1)}% (no drift)` : `${val.toFixed(1)}%`;
+  if (unit === 'hrs' || unit === 'kg') return `${val.toFixed(1)} ${unit}`;
   if (unit === '/100') return `${Math.round(val)}/100`;
   return `${Math.round(val * 10) / 10} ${unit}`;
 }
@@ -394,6 +395,10 @@ export const CustomChartPage: React.FC = () => {
           for (const id of selectedMetrics) {
             const def = data.series[id];
             const rawVal = (rolling7d ? computeRolling7d(def.values) : def.values)[di];
+            const note = !rolling7d ? def.pointNotes?.[di] : null;
+            const noteStr = note
+              ? ` <span style="color:#f59e0b;font-weight:600">[${note}]</span>`
+              : '';
             const baseStr =
               def.baseline != null
                 ? ` <span style="opacity:0.65">(base ${formatRawValue(def.baseline, def.unit)})</span>`
@@ -401,8 +406,14 @@ export const CustomChartPage: React.FC = () => {
             lines.push(
               `<div style="display:flex;align-items:center;gap:6px;margin:2px 0">` +
                 `<span style="display:inline-block;width:8px;height:8px;border-radius:99px;background:${def.color}"></span>` +
-                `<span>${def.label}:</span> <strong>${formatRawValue(rawVal, def.unit)}</strong>${baseStr}` +
+                `<span>${def.label}:</span> <strong>${formatRawValue(rawVal, def.unit)}</strong>${noteStr}${baseStr}` +
                 `</div>`
+            );
+          }
+          const anch = data.overlays.anchorChanges.find((a) => a.date === dateStr);
+          if (anch) {
+            lines.push(
+              `<div style="margin-top:4px;color:#38bdf8;font-weight:600">◆ ${anch.label}</div>`
             );
           }
           const jeop = data.overlays.jeopardyDays.find((j) => j.date === dateStr);
@@ -700,6 +711,7 @@ export const CustomChartPage: React.FC = () => {
               {selectedMetrics.map((id) => {
                 const def = data.series[id];
                 const rawVal = def.values[inspectedIdx];
+                const note = def.pointNotes?.[inspectedIdx];
                 return (
                   <div
                     key={id}
@@ -715,6 +727,11 @@ export const CustomChartPage: React.FC = () => {
                     <div className="mt-0.5 text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
                       {formatRawValue(rawVal, def.unit)}
                     </div>
+                    {note && (
+                      <div className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                        {note}
+                      </div>
+                    )}
                     {def.baseline != null && (
                       <div className="text-[10px] text-slate-400">
                         Baseline {formatRawValue(def.baseline, def.unit)}

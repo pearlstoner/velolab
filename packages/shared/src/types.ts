@@ -651,6 +651,8 @@ export interface ChartSeriesDefinition {
   /** Optional personal normal band [low, high] (e.g. 30d HRV band) */
   baselineBand?: [number, number] | null;
   values: (number | null)[];
+  /** Optional per-day context notes (e.g. "profile weight" or "capped at 69 · Load 56") */
+  pointNotes?: (string | null)[];
 }
 
 export interface ChartOverlayMarkers {

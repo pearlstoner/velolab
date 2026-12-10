@@ -1149,7 +1149,9 @@ export const WorkoutPreviewPage: React.FC = () => {
           value={workout.efficiencyFactor != null ? workout.efficiencyFactor.toFixed(2) : '—'}
           sublabel={
             workout.aerobicDecouplingPct != null
-              ? `Drift ${formatPercent(workout.aerobicDecouplingPct)}`
+              ? workout.aerobicDecouplingPct < 0
+                ? `Drift ${formatPercent(workout.aerobicDecouplingPct)} (no drift)`
+                : `Drift ${formatPercent(workout.aerobicDecouplingPct)}`
               : 'NP ÷ Avg HR'
           }
           accentColor="#22d3ee"

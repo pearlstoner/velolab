@@ -1077,6 +1077,7 @@ export async function buildServer(
       pmc: pmcAll,
       profile: currentProfile,
       profileSnapshots: db.listProfileSnapshots(),
+      anchorChanges: db.listAnchorChanges(100),
       wellnessEntries: allWellness,
       wellnessBaseline,
       range,

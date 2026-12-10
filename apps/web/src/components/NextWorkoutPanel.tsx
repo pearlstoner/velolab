@@ -329,10 +329,17 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
               </span>
             ) : (
               recommendation.weeklyPlan && (
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                <span
+                  className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                  title="Masters 60+ intensity spacing is 10 days between hard/quality sessions"
+                >
                   {recommendation.weeklyPlan.nextIntensityWindowDays === 0
-                    ? '10d Intensity Window: Ready'
-                    : `Next Intensity Window: in ${recommendation.weeklyPlan.nextIntensityWindowDays}d`}
+                    ? '10d Masters Intensity Window: Ready'
+                    : `Next Quality in ${recommendation.weeklyPlan.nextIntensityWindowDays}d · 10d Masters spacing${
+                        recommendation.weeklyPlan.daysSinceLastIntensity != null
+                          ? ` (last hard ${recommendation.weeklyPlan.daysSinceLastIntensity}d ago)`
+                          : ''
+                      }`}
                 </span>
               )
             )}

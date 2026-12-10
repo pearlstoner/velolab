@@ -2110,7 +2110,9 @@ export const DashboardPage: React.FC = () => {
             }
             sublabel={
               period.avgDecouplingPct != null
-                ? `Decoupling ${formatPercent(period.avgDecouplingPct)}`
+                ? period.avgDecouplingPct < 0
+                  ? `Decoupling ${formatPercent(period.avgDecouplingPct)} (no drift)`
+                  : `Decoupling ${formatPercent(period.avgDecouplingPct)}`
                 : 'NP ÷ Avg HR'
             }
             accentColor="#22d3ee"
@@ -2645,7 +2647,9 @@ export const DashboardPage: React.FC = () => {
                               </div>
                               <div className="text-sm font-bold text-slate-900 dark:text-white">
                                 {group.bucket.avgDecouplingPct != null
-                                  ? `${group.bucket.avgDecouplingPct.toFixed(1)}%`
+                                  ? group.bucket.avgDecouplingPct < 0
+                                    ? `${group.bucket.avgDecouplingPct.toFixed(1)}% (no drift)`
+                                    : `${group.bucket.avgDecouplingPct.toFixed(1)}%`
                                   : '—'}
                               </div>
                             </div>

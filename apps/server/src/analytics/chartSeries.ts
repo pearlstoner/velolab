@@ -1,4 +1,5 @@
 import type {
+  AnchorChangeEntry,
   ChartMetricId,
   ChartOverlayMarkers,
   ChartPreset,
@@ -89,6 +90,7 @@ export function computeChartTimeSeries(params: {
   pmc: PmcPoint[];
   profile: ProfileSnapshot;
   profileSnapshots: ProfileSnapshot[];
+  anchorChanges?: AnchorChangeEntry[];
   wellnessEntries: DailyWellness[];
   wellnessBaseline: WellnessBaseline;
   range: ChartRangeOption;
@@ -99,6 +101,7 @@ export function computeChartTimeSeries(params: {
     pmc,
     profile,
     profileSnapshots,
+    anchorChanges: storedAnchorChanges = [],
     wellnessEntries,
     wellnessBaseline,
     range,
@@ -190,11 +193,26 @@ export function computeChartTimeSeries(params: {
   const atlVals: (number | null)[] = [];
   const tsbVals: (number | null)[] = [];
   const resourcesVals: (number | null)[] = [];
+  const resourcesNotes: (string | null)[] = [];
   const stepsVals: (number | null)[] = [];
   const nonActStepsVals: (number | null)[] = [];
   const weightVals: (number | null)[] = [];
+  const weightNotes: (string | null)[] = [];
   const decouplingVals: (number | null)[] = [];
   const efVals: (number | null)[] = [];
+
+  // Filter out default/demo placeholder snapshots for weight fallback & approx anchor markers
+  const realSnapshots = [...profileSnapshots]
+    .filter((s) => {
+      const n = (s.notes ?? '').toLowerCase();
+      if (s.effectiveDate === '2020-01-01' && s.ftpWatts === 250 && s.weightKg === 75) return false;
+      if (n.includes('initial default profile')) return false;
+      if ((s.effectiveDate === '2026-10-01' && s.ftpWatts === 245 && s.weightKg === 76) || n.includes('base block starting test')) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (a.effectiveDate < b.effectiveDate ? -1 : 1));
 
   const hardDays: string[] = [];
   const legDays: string[] = [];
@@ -213,7 +231,25 @@ export function computeChartTimeSeries(params: {
     sleepVals.push(sleepHrs);
     hrvVals.push(well?.hrv != null ? round(well.hrv, 1) : null);
     rhrVals.push(well?.restingHr != null ? round(well.restingHr, 1) : null);
-    weightVals.push(well?.weightKg != null ? round(well.weightKg, 1) : null);
+
+    // Weight: prefer daily wellness scale reading; otherwise carry forward real profile snapshot weight (explicitly tagged!)
+    if (well?.weightKg != null && well.weightKg > 30 && well.weightKg < 250) {
+      weightVals.push(round(well.weightKg, 1));
+      weightNotes.push(null);
+    } else {
+      let snapWeight: number | null = null;
+      for (let i = realSnapshots.length - 1; i >= 0; i--) {
+        if (realSnapshots[i].effectiveDate <= d && realSnapshots[i].weightKg > 30) {
+          snapWeight = round(realSnapshots[i].weightKg, 1);
+          break;
+        }
+      }
+      if (snapWeight == null && realSnapshots.length === 0 && profile.weightKg > 30) {
+        snapWeight = round(profile.weightKg, 1);
+      }
+      weightVals.push(snapWeight);
+      weightNotes.push(snapWeight != null ? 'profile weight' : null);
+    }
 
     // Steps & backfilled Non-Activity Steps
     const totalSteps = well?.steps != null ? Math.round(well.steps) : null;
@@ -257,11 +293,26 @@ export function computeChartTimeSeries(params: {
         profile,
       });
       resourcesVals.push(ev.score);
+      if (ev.capsApplied.length > 0 && ev.score < ev.rawScore) {
+        const tightest = [...ev.capsApplied].sort((a, b) => a.limit - b.limit)[0];
+        // Identify lowest scored component for crystal-clear tooltip transparency
+        const lowestComp = [...ev.components]
+          .filter((c) => c.score != null)
+          .sort((a, b) => a.score! - b.score!)[0];
+        const binder =
+          lowestComp && lowestComp.score != null
+            ? `${lowestComp.label} ${lowestComp.score}`
+            : tightest.reason;
+        resourcesNotes.push(`capped at ${tightest.limit} · ${binder}`);
+      } else {
+        resourcesNotes.push(null);
+      }
       if (ev.jeopardyFlags.length > 0) {
         jeopardyDays.push({ date: d, reason: ev.jeopardyFlags[0] });
       }
     } else {
       resourcesVals.push(null);
+      resourcesNotes.push(null);
     }
 
     // Ride EF & Aerobic Decoupling (mean of cycling rides on that day)
@@ -287,14 +338,26 @@ export function computeChartTimeSeries(params: {
     }
   }
 
-  // Anchor-change markers within the date window
+  // Anchor-change markers within the date window: prefer exact anchor_changes log;
+  // label any pre-existing snapshot fallback explicitly as approximate.
   const dateSet = new Set(dates);
-  const anchorChanges = profileSnapshots
-    .filter((s) => dateSet.has(s.effectiveDate))
-    .map((s) => ({
+  const anchorChanges: Array<{ date: string; label: string }> = [];
+  const loggedAnchorDates = new Set<string>();
+  for (const ch of storedAnchorChanges) {
+    if (!dateSet.has(ch.effectiveDate)) continue;
+    loggedAnchorDates.add(ch.effectiveDate);
+    anchorChanges.push({
+      date: ch.effectiveDate,
+      label: `${ch.field}: ${ch.oldValue ?? '—'} → ${ch.newValue}${ch.reason ? ` (${ch.reason})` : ''}`,
+    });
+  }
+  for (const s of realSnapshots) {
+    if (!dateSet.has(s.effectiveDate) || loggedAnchorDates.has(s.effectiveDate)) continue;
+    anchorChanges.push({
       date: s.effectiveDate,
-      label: `Anchor update: FTP ${Math.round(s.ftpWatts)}W · LTHR ${Math.round(s.lthr)} bpm`,
-    }));
+      label: `Approx. (snapshot): FTP ${Math.round(s.ftpWatts)}W · LTHR ${Math.round(s.lthr)} bpm`,
+    });
+  }
 
   const overlays: ChartOverlayMarkers = {
     hardDays,
@@ -402,6 +465,7 @@ export function computeChartTimeSeries(params: {
       normScale: 15,
       baselineBand: [65, 100],
       values: resourcesVals,
+      pointNotes: resourcesNotes,
     },
     steps: {
       id: 'steps',
@@ -433,6 +497,7 @@ export function computeChartTimeSeries(params: {
       baseline: profile.weightKg,
       normScale: sdOrFallback(weightVals, 1.0),
       values: weightVals,
+      pointNotes: weightNotes,
     },
     decoupling: {
       id: 'decoupling',
