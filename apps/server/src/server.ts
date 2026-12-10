@@ -47,6 +47,11 @@ import {
   computeRecoveryEstimate,
 } from './analytics/pmc.js';
 import {
+  computeMorningResources,
+  computeResourcesProjection,
+  todayInTimezone,
+} from './analytics/resources.js';
+import {
   VeloDatabase,
   type CreateProfileInput,
   type UpdateJournalInput,
@@ -784,7 +789,9 @@ export async function buildServer(
     };
   }>('/api/analytics/overview', async (request) => {
     const allWorkouts = db.listWorkouts();
-    const today = new Date().toISOString().slice(0, 10);
+    const utcToday = new Date().toISOString().slice(0, 10);
+    const currentProfile = db.getProfileForDate(utcToday);
+    const today = todayInTimezone(currentProfile.timezone);
     const defaultStart =
       allWorkouts.length > 0
         ? allWorkouts[allWorkouts.length - 1].startedAt.slice(0, 10)
@@ -793,7 +800,6 @@ export async function buildServer(
     const startDate = request.query.startDate || defaultStart;
     const endDate = request.query.endDate || today;
 
-    const currentProfile = db.getProfileForDate(today);
     const pmcSeed = {
       typicalWeeklyTss: currentProfile.typicalWeeklyTss,
       priorBlockState: currentProfile.priorBlockState,
@@ -829,9 +835,17 @@ export async function buildServer(
       (w) => w.date >= startDate && w.date <= endDate
     );
     const wellnessBaseline = computeWellnessBaseline(allWellness);
+    const pmcFullForResources = computePmcSeries(allWorkouts, undefined, today, pmcSeed);
+    const resources = computeMorningResources({
+      allWorkouts,
+      pmc: pmcFullForResources,
+      profile: currentProfile,
+      wellnessEntries: allWellness,
+      referenceDate: today,
+    });
     const acuteLoad = computeAcuteLoadSummary({
       allWorkouts,
-      pmc,
+      pmc: pmcFullForResources,
       profile: currentProfile,
       wellnessEntries: allWellness,
       wellnessBaseline,
@@ -854,13 +868,15 @@ export async function buildServer(
     });
     const nextWorkout = computeNextWorkoutRecommendation({
       allWorkouts,
-      pmc,
+      pmc: pmcFullForResources,
       profile: currentProfile,
       wellnessEntries: allWellness,
       wellnessBaseline,
       acuteLoad,
+      resources,
       referenceDate: today,
     });
+    resources.projection = computeResourcesProjection(resources.score, nextWorkout);
     const goals = computeGoalsSummary({
       currentProfile,
       profileSnapshots: db.listProfileSnapshots(),
@@ -873,6 +889,7 @@ export async function buildServer(
       comparisonPeriod,
       pmc,
       acuteLoad,
+      resources,
       allTimeMmp,
       personalRecords,
       prsByWorkoutId,
@@ -1121,6 +1138,28 @@ export async function buildServer(
       body.priorBlockState === 'hard_block' || body.priorBlockState === 'break'
         ? body.priorBlockState
         : 'normal';
+    const sleepNeedHours =
+      body.sleepNeedHours !== undefined &&
+      body.sleepNeedHours !== null &&
+      String(body.sleepNeedHours) !== '' &&
+      Number.isFinite(Number(body.sleepNeedHours)) &&
+      Number(body.sleepNeedHours) >= 5 &&
+      Number(body.sleepNeedHours) <= 10
+        ? Math.round(Number(body.sleepNeedHours) * 10) / 10
+        : 7.5;
+    const strideLengthM =
+      body.strideLengthM !== undefined &&
+      body.strideLengthM !== null &&
+      String(body.strideLengthM) !== '' &&
+      Number.isFinite(Number(body.strideLengthM)) &&
+      Number(body.strideLengthM) >= 0.4 &&
+      Number(body.strideLengthM) <= 1.2
+        ? Math.round(Number(body.strideLengthM) * 100) / 100
+        : 0.75;
+    const timezone =
+      typeof body.timezone === 'string' && body.timezone.trim().length > 0
+        ? body.timezone.trim()
+        : 'America/New_York';
 
     const snapshot = db.createProfileSnapshot({
       effectiveDate: body.effectiveDate,
@@ -1139,6 +1178,9 @@ export async function buildServer(
       medicalContextNote: body.medicalContextNote?.trim() || null,
       typicalWeeklyTss,
       priorBlockState,
+      sleepNeedHours,
+      strideLengthM,
+      timezone,
       powerZones: body.powerZones,
       hrZones: body.hrZones,
       notes: body.notes ?? null,
@@ -1188,6 +1230,9 @@ export async function buildServer(
       medicalContextNote: current.medicalContextNote ?? null,
       typicalWeeklyTss: current.typicalWeeklyTss ?? null,
       priorBlockState: current.priorBlockState ?? 'normal',
+      sleepNeedHours: current.sleepNeedHours ?? 7.5,
+      strideLengthM: current.strideLengthM ?? 0.75,
+      timezone: current.timezone ?? 'America/New_York',
       powerZones: current.powerZones,
       hrZones: current.hrZones,
       notes: `Calibrated from ${implied.bestEstimate?.label ?? 'multi-duration'} implied eFTP (${implied.impliedFtpWatts} W)`,

@@ -40,6 +40,9 @@ export interface CreateProfileInput {
   medicalContextNote?: string | null;
   typicalWeeklyTss?: number | null;
   priorBlockState?: PriorBlockState;
+  sleepNeedHours?: number | null;
+  strideLengthM?: number | null;
+  timezone?: string | null;
   powerZones?: ZoneDefinition[];
   hrZones?: ZoneDefinition[];
   notes?: string | null;
@@ -83,6 +86,9 @@ interface RawProfileRow {
   medical_context_note: string | null;
   typical_weekly_tss: number | null;
   prior_block_state: string | null;
+  sleep_need_hours: number | null;
+  stride_length_m: number | null;
+  timezone: string | null;
   power_zones_json: string;
   hr_zones_json: string;
   notes: string | null;
@@ -145,6 +151,7 @@ interface RawWorkoutRow {
   is_cropped_subset: number;
   parent_workout_id: number | null;
   strength_exercises_json: string | null;
+  activity_steps: number | null;
   created_at: string;
 }
 
@@ -190,6 +197,9 @@ function mapProfileRow(row: RawProfileRow): ProfileSnapshot {
         ? row.prior_block_state
         : 'normal'
     ) as PriorBlockState,
+    sleepNeedHours: row.sleep_need_hours ?? 7.5,
+    strideLengthM: row.stride_length_m ?? 0.75,
+    timezone: row.timezone ?? 'America/New_York',
     powerZones: JSON.parse(row.power_zones_json) as ZoneDefinition[],
     hrZones: JSON.parse(row.hr_zones_json) as ZoneDefinition[],
     notes: row.notes,
@@ -256,6 +266,7 @@ function mapWorkoutRow(row: RawWorkoutRow): WorkoutSummary {
     strengthExercises: row.strength_exercises_json
       ? (JSON.parse(row.strength_exercises_json) as StrengthExercise[])
       : [],
+    activitySteps: row.activity_steps ?? null,
     createdAt: row.created_at,
   };
 }
@@ -470,6 +481,15 @@ export class VeloDatabase {
     if (!profileCols.has('prior_block_state')) {
       this.db.exec("ALTER TABLE profile_snapshots ADD COLUMN prior_block_state TEXT DEFAULT 'normal'");
     }
+    if (!profileCols.has('sleep_need_hours')) {
+      this.db.exec('ALTER TABLE profile_snapshots ADD COLUMN sleep_need_hours REAL DEFAULT 7.5');
+    }
+    if (!profileCols.has('stride_length_m')) {
+      this.db.exec('ALTER TABLE profile_snapshots ADD COLUMN stride_length_m REAL DEFAULT 0.75');
+    }
+    if (!profileCols.has('timezone')) {
+      this.db.exec("ALTER TABLE profile_snapshots ADD COLUMN timezone TEXT DEFAULT 'America/New_York'");
+    }
 
     const workoutCols = new Set(
       (this.db.prepare('PRAGMA table_info(workouts)').all() as Array<{ name: string }>).map(
@@ -485,6 +505,9 @@ export class VeloDatabase {
       this.db.exec(
         "ALTER TABLE workouts ADD COLUMN strength_exercises_json TEXT NOT NULL DEFAULT '[]'"
       );
+    }
+    if (!workoutCols.has('activity_steps')) {
+      this.db.exec('ALTER TABLE workouts ADD COLUMN activity_steps INTEGER');
     }
   }
 
@@ -537,8 +560,9 @@ export class VeloDatabase {
         effective_date, ftp_watts, weight_kg, max_hr, resting_hr, lthr,
         birth_year, sex, lt1_power_watts, lt1_hr_bpm, ftp_source, lthr_source,
         gradual_intensity_guard, medical_context_note, typical_weekly_tss, prior_block_state,
+        sleep_need_hours, stride_length_m, timezone,
         power_zones_json, hr_zones_json, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(effective_date) DO UPDATE SET
         ftp_watts = excluded.ftp_watts,
         weight_kg = excluded.weight_kg,
@@ -555,6 +579,9 @@ export class VeloDatabase {
         medical_context_note = excluded.medical_context_note,
         typical_weekly_tss = excluded.typical_weekly_tss,
         prior_block_state = excluded.prior_block_state,
+        sleep_need_hours = excluded.sleep_need_hours,
+        stride_length_m = excluded.stride_length_m,
+        timezone = excluded.timezone,
         power_zones_json = excluded.power_zones_json,
         hr_zones_json = excluded.hr_zones_json,
         notes = excluded.notes
@@ -577,6 +604,9 @@ export class VeloDatabase {
       input.medicalContextNote ?? null,
       input.typicalWeeklyTss ?? null,
       input.priorBlockState ?? 'normal',
+      input.sleepNeedHours ?? 7.5,
+      input.strideLengthM ?? 0.75,
+      input.timezone?.trim() || 'America/New_York',
       JSON.stringify(powerZones),
       JSON.stringify(hrZones),
       input.notes ?? null
@@ -642,7 +672,7 @@ export class VeloDatabase {
           has_gps, start_lat, start_lng, bounds_json,
           ftp_used, weight_used_kg, lthr_used,
           mmp_json, power_zones_json, hr_zones_json,
-          is_cropped_subset, parent_workout_id, strength_exercises_json
+          is_cropped_subset, parent_workout_id, strength_exercises_json, activity_steps
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?,
@@ -656,7 +686,7 @@ export class VeloDatabase {
           ?, ?, ?, ?,
           ?, ?, ?,
           ?, ?, ?,
-          ?, ?, ?
+          ?, ?, ?, ?
         )
       `);
 
@@ -714,7 +744,8 @@ export class VeloDatabase {
         JSON.stringify(summary.hrZones),
         summary.isCroppedSubset ? 1 : 0,
         summary.parentWorkoutId,
-        JSON.stringify(summary.strengthExercises ?? [])
+        JSON.stringify(summary.strengthExercises ?? []),
+        summary.activitySteps ?? null
       );
 
       const workoutId = Number(res.lastInsertRowid);

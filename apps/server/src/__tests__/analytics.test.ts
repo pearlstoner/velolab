@@ -32,6 +32,12 @@ import {
   computeRecoveryEstimate,
 } from '../analytics/pmc.js';
 import {
+  computeMorningResources,
+  computeResourcesProjection,
+  resolveActivityStepsToSubtract,
+  toLocalIsoDate,
+} from '../analytics/resources.js';
+import {
   computeBikeScore,
   computeHeartRateRecovery60,
   computeWPrimeBal1Hz,
@@ -1177,5 +1183,201 @@ describe('Power & Physiological Analytics', () => {
     expect(acuteStrained.wellnessSignals.rhrElevated).toBe(true);
     expect(acuteStrained.wellnessSignals.sleepShort).toBe(true);
     expect(acuteStrained.agreementState).toBe('systemic_critical');
+  });
+
+  it('Round 3 §B: Morning Resources Score — sleep cliff cap, high day, partial confidence cap, hike step dedup + sanity check, timezone, and full-day projection', () => {
+    const profile: ProfileSnapshot = {
+      ...TEST_PROFILE,
+      ftpWatts: 153,
+      weightKg: 83.5,
+      maxHr: 170,
+      restingHr: 58, // awake RHR — must NOT be mixed with overnight RHR (~48)
+      lthr: 150,
+      birthYear: 1958,
+      sex: 'male',
+      typicalWeeklyTss: 300,
+      priorBlockState: 'normal',
+      sleepNeedHours: 7.5,
+      strideLengthM: 0.75,
+      timezone: 'America/New_York',
+    };
+
+    const mkWell = (
+      date: string,
+      sleepHrs: number | null,
+      hrv: number | null,
+      rhr: number | null,
+      steps: number | null = 7500
+    ): DailyWellness => ({
+      date,
+      sleepSecs: sleepHrs != null ? Math.round(sleepHrs * 3600) : null,
+      sleepScore: sleepHrs != null ? 80 : null,
+      sleepQuality: 4,
+      hrv,
+      hrvSdnn: null,
+      restingHr: rhr,
+      weightKg: 83.5,
+      steps,
+      readiness: 80,
+      source: 'intervals',
+      updatedAt: `${date}T08:00:00Z`,
+    });
+
+    // 14-day steady baseline (HRV ~40 ms, band ~37-43, overnight RHR ~48 bpm, steps ~7500)
+    const baselineDays: DailyWellness[] = [];
+    for (let d = 1; d <= 14; d++) {
+      const date = `2026-11-${String(d).padStart(2, '0')}`;
+      baselineDays.push(mkWell(date, 7.6, 38 + (d % 5), 47 + (d % 3), 7200 + (d % 4) * 200));
+    }
+
+    // 1) Sleep 5.5h + HRV at band top (43) + RHR baseline (48) + rest yesterday -> <= 39 with sleep cap named
+    const shortSleepWellness = [...baselineDays, mkWell('2026-11-15', 5.5, 43, 48, 6000)];
+    const shortSleepRes = computeMorningResources({
+      allWorkouts: [],
+      pmc: [],
+      profile,
+      wellnessEntries: shortSleepWellness,
+      referenceDate: '2026-11-15',
+    });
+    expect(shortSleepRes.score).toBeLessThanOrEqual(39);
+    expect(shortSleepRes.capsApplied.some((c) => c.limit === 39 && c.reason.includes('Sleep'))).toBe(true);
+    expect(shortSleepRes.confidence).toBe('full');
+
+    // 2) Sleep 7.6h + HRV in band (41) + RHR baseline (48) + easy yesterday -> >= 85
+    const goodWellness = [...baselineDays, mkWell('2026-11-15', 7.6, 41, 48, 7000)];
+    const goodRes = computeMorningResources({
+      allWorkouts: [],
+      pmc: [],
+      profile,
+      wellnessEntries: goodWellness,
+      referenceDate: '2026-11-15',
+    });
+    expect(goodRes.score).toBeGreaterThanOrEqual(85);
+    expect(goodRes.band).toBe('high');
+
+    // 3) Missing wellness data -> partial confidence naming missing inputs & capped <= 79 (no false High)
+    const partialRes = computeMorningResources({
+      allWorkouts: [],
+      pmc: [],
+      profile,
+      wellnessEntries: [],
+      referenceDate: '2026-11-15',
+    });
+    expect(partialRes.confidence).toBe('partial');
+    expect(partialRes.missingInputs).toEqual(expect.arrayContaining(['Sleep', 'Overnight HRV', 'Overnight RHR']));
+    expect(partialRes.score).toBeLessThanOrEqual(79);
+    expect(partialRes.capsApplied.some((c) => c.limit === 79)).toBe(true);
+
+    // 4) Timezone America/New_York: 2026-11-15T02:00:00Z is 2026-11-14 (yesterday) in EST!
+    expect(toLocalIsoDate('2026-11-15T02:00:00Z', 'America/New_York')).toBe('2026-11-14');
+
+    // 5) Hike step deduplication + ±20% sanity check on FIT activitySteps
+    const hikeWithBad2xSteps: WorkoutSummary = {
+      id: 901,
+      fileHash: 'hike-901',
+      sourceFilename: 'hike.fit',
+      startedAt: '2026-11-14T15:00:00Z',
+      endedAt: '2026-11-14T17:00:00Z',
+      title: 'Mountain Hike',
+      workoutType: 'hike',
+      workoutTypeManual: true,
+      rpe: 6,
+      notes: null,
+      isDemo: false,
+      routeName: null,
+      durationSec: 7200,
+      movingSec: 7000,
+      distanceM: 6000, // 6000 / 0.75 = 8000 steps expected
+      elevationGainM: 350,
+      elevationLossM: 350,
+      avgPower: null,
+      maxPower: null,
+      normalizedPower: null,
+      intensityFactor: null,
+      tss: 55,
+      tssSource: 'hr',
+      variabilityIndex: null,
+      workKj: null,
+      wPerKg: null,
+      eftpWatts: null,
+      avgHr: 118,
+      maxHr: 142,
+      efficiencyFactor: null,
+      aerobicDecouplingPct: null,
+      avgCadence: null,
+      maxCadence: null,
+      avgSpeedMps: 0.83,
+      maxSpeedMps: 1.5,
+      draftStats: {
+        hasDraft: false,
+        avgDraftPct: null,
+        maxDraftPct: null,
+        draftingTimeSec: 0,
+        draftingPctOfRide: null,
+        avgPowerDrafting: null,
+        avgPowerSolo: null,
+      },
+      firstHalf: null,
+      secondHalf: null,
+      calories: 420,
+      hasPower2: false,
+      hasLrBalance: false,
+      hasCoreTemp: false,
+      hasGps: true,
+      startLat: null,
+      startLng: null,
+      bounds: null,
+      ftpUsed: 153,
+      weightUsedKg: 83.5,
+      lthrUsed: 150,
+      mmp: [],
+      powerZones: [],
+      hrZones: [],
+      isCroppedSubset: false,
+      parentWorkoutId: null,
+      strengthExercises: [],
+      activitySteps: 4000, // Half of 8000 (50% off -> fails ±20% sanity check!)
+      createdAt: '2026-11-14T17:05:00Z',
+    };
+    // Must fall back to distance / stride = 8000 instead of trusting 4000
+    expect(resolveActivityStepsToSubtract(hikeWithBad2xSteps, 0.75)).toBe(8000);
+
+    // Daily total 13,000 steps on Nov 14 minus 8,000 hike steps = 5,000 non-activity steps (no >12k penalty!)
+    const hikeWell = [
+      ...baselineDays.slice(0, -1),
+      mkWell('2026-11-14', 7.6, 41, 48, 13000),
+      mkWell('2026-11-15', 7.6, 41, 48, 3000),
+    ];
+    const dedupRes = computeMorningResources({
+      allWorkouts: [hikeWithBad2xSteps],
+      pmc: [],
+      profile,
+      wellnessEntries: hikeWell,
+      referenceDate: '2026-11-15',
+    });
+    expect(dedupRes.yesterdaySteps.totalSteps).toBe(13000);
+    expect(dedupRes.yesterdaySteps.activityStepsSubtracted).toBe(8000);
+    expect(dedupRes.yesterdaySteps.nonActivitySteps).toBe(5000);
+    expect(dedupRes.yesterdaySteps.stepPenalty).toBe(0);
+
+    // 6) Projection sums BOTH cycling + leg strength when both are prescribed
+    const dummyRec = computeNextWorkoutRecommendation({
+      allWorkouts: [],
+      pmc: [],
+      profile,
+      wellnessEntries: goodWellness,
+      wellnessBaseline: computeWellnessBaseline(goodWellness),
+      resources: goodRes,
+      referenceDate: '2026-11-15',
+    });
+    const proj = computeResourcesProjection(70, {
+      ...dummyRec,
+      cycling: { ...dummyRec.cycling, intensityTag: 'endurance' },
+      strength: { ...dummyRec.strength, intensityTag: 'strength', title: 'Fresh Lower Body Strength' },
+    });
+    expect(proj).not.toBeNull();
+    expect(proj!.sessions).toHaveLength(2);
+    expect(proj!.totalPlannedCost).toBe(14 + 18); // Z2 ride (14) + leg strength (18) = 32
+    expect(proj!.projectedEndOfDay).toBe(38);
   });
 });

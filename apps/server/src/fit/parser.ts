@@ -19,6 +19,7 @@ export interface ParsedFitFile {
   routeName: string | null;
   detectedSport: 'cycling' | 'strength' | 'hike';
   calories: number | null;
+  activitySteps: number | null;
   streams: WorkoutStreams;
   laps: WorkoutLap[];
   detectedDeveloperFields: string[];
@@ -346,6 +347,51 @@ export function parseFitBuffer(
         ? 'hike'
         : 'cycling';
 
+  // Extract & sanity-check FIT activity step count (for hikes/walks; handles totalCycles strides-vs-steps ambiguity)
+  let activitySteps: number | null = null;
+  const sessionDistanceM =
+    toNumber(session.totalDistance) ??
+    distanceM.reduce<number>((mx, d) => (d != null && d > mx ? d : mx), 0);
+  const rawTotalSteps = toNumber(session.totalSteps);
+  const rawTotalStrides = toNumber(session.totalStrides);
+  const rawTotalCycles = toNumber(session.totalCycles);
+
+  if (detectedSport === 'hike') {
+    const estStepsFromDist = sessionDistanceM > 200 ? sessionDistanceM / 0.75 : null;
+    const within20Pct = (cand: number): boolean => {
+      if (estStepsFromDist == null) return cand > 0;
+      const ratio = cand / estStepsFromDist;
+      return ratio >= 0.8 && ratio <= 1.2;
+    };
+
+    const candidates: Array<{ label: string; steps: number }> = [];
+    if (rawTotalSteps != null && rawTotalSteps > 0) {
+      candidates.push({ label: 'totalSteps', steps: Math.round(rawTotalSteps) });
+    }
+    if (rawTotalStrides != null && rawTotalStrides > 0) {
+      candidates.push({ label: 'totalStrides*2', steps: Math.round(rawTotalStrides * 2) });
+    }
+    if (rawTotalCycles != null && rawTotalCycles > 0) {
+      // Depending on watch vendor, totalCycles on walking/hiking may be strides (1/2 steps) or steps
+      candidates.push({ label: 'totalCycles*2', steps: Math.round(rawTotalCycles * 2) });
+      candidates.push({ label: 'totalCycles', steps: Math.round(rawTotalCycles) });
+    }
+
+    const valid = candidates.find((c) => within20Pct(c.steps));
+    if (valid) {
+      activitySteps = valid.steps;
+    } else if (candidates.length > 0 && estStepsFromDist != null) {
+      // Sanity check failed (>20% off distance/stride estimate): log and fall back to null so
+      // resources.ts uses distance / profile.strideLengthM instead of a 2x-corrupted step count.
+      console.warn(
+        `[FIT parser] Discarded suspect hike step count (${candidates
+          .map((c) => `${c.label}=${c.steps}`)
+          .join(', ')}) vs distance/0.75m estimate (~${Math.round(estStepsFromDist)})`
+      );
+      activitySteps = null;
+    }
+  }
+
   return {
     fileHash,
     startedAt,
@@ -354,6 +400,7 @@ export function parseFitBuffer(
     routeName,
     detectedSport,
     calories: toNumber(session.totalCalories),
+    activitySteps,
     streams: {
       elapsedSec,
       power,
@@ -467,5 +514,6 @@ export function buildWorkoutFromParsedFit(
     isCroppedSubset: options.isCroppedSubset ?? false,
     parentWorkoutId: options.parentWorkoutId ?? null,
     strengthExercises: [],
+    activitySteps: parsed.activitySteps,
   };
 }

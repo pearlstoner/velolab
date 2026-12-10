@@ -46,6 +46,7 @@ import { EChart } from '../components/EChart';
 import { GoalsPanel } from '../components/GoalsPanel';
 import { MetricCard } from '../components/MetricCard';
 import { NextWorkoutPanel } from '../components/NextWorkoutPanel';
+import { ResourcesPanel } from '../components/ResourcesPanel';
 import { ZoneTimeBarChart } from '../components/ZoneTimeBarChart';
 import { useApp } from '../context/AppContext';
 
@@ -1575,6 +1576,9 @@ export const DashboardPage: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Morning Resources Score (0-100 positive framing with weakest-link caps & projection) */}
+        <ResourcesPanel resources={overview?.resources} />
 
         {/* Dynamic Next Workout Recommendation (Cycling + Strength/Cross-Training) */}
         <NextWorkoutPanel

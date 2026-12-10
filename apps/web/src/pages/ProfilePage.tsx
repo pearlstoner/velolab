@@ -91,6 +91,9 @@ export const ProfilePage: React.FC = () => {
   const [medicalContextNote, setMedicalContextNote] = useState('');
   const [typicalWeeklyTss, setTypicalWeeklyTss] = useState('');
   const [priorBlockState, setPriorBlockState] = useState<PriorBlockState>('normal');
+  const [sleepNeedHours, setSleepNeedHours] = useState('7.5');
+  const [strideLengthM, setStrideLengthM] = useState('0.75');
+  const [timezone, setTimezone] = useState('America/New_York');
   const [notes, setNotes] = useState('');
   const [powerZones, setPowerZones] = useState<ZoneDefinition[]>(DEFAULT_POWER_ZONES);
   const [hrZones, setHrZones] = useState<ZoneDefinition[]>(DEFAULT_HR_ZONES);
@@ -113,6 +116,9 @@ export const ProfilePage: React.FC = () => {
     setMedicalContextNote(snap.medicalContextNote ?? '');
     setTypicalWeeklyTss(snap.typicalWeeklyTss != null ? String(Math.round(snap.typicalWeeklyTss)) : '');
     setPriorBlockState(snap.priorBlockState ?? 'normal');
+    setSleepNeedHours(snap.sleepNeedHours != null ? String(snap.sleepNeedHours) : '7.5');
+    setStrideLengthM(snap.strideLengthM != null ? String(snap.strideLengthM) : '0.75');
+    setTimezone(snap.timezone ?? 'America/New_York');
     setNotes(snap.notes ?? '');
     setPowerZones(snap.powerZones.length > 0 ? snap.powerZones : DEFAULT_POWER_ZONES);
     setHrZones(snap.hrZones.length > 0 ? snap.hrZones : DEFAULT_HR_ZONES);
@@ -231,6 +237,9 @@ export const ProfilePage: React.FC = () => {
         medicalContextNote: medicalContextNote.trim() || null,
         typicalWeeklyTss: typicalWeeklyTss.trim() ? Math.round(Number(typicalWeeklyTss)) : null,
         priorBlockState,
+        sleepNeedHours: sleepNeedHours.trim() ? Number(sleepNeedHours) : 7.5,
+        strideLengthM: strideLengthM.trim() ? Number(strideLengthM) : 0.75,
+        timezone: timezone.trim() || 'America/New_York',
         powerZones,
         hrZones,
         notes: notes.trim() || null,
@@ -971,6 +980,52 @@ export const ProfilePage: React.FC = () => {
               </select>
               <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
                 Adjusts Day-1 acute fatigue prior so early TSB reflects how fresh or loaded you started.
+              </span>
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Personal Sleep Need (hrs)
+              </span>
+              <input
+                type="number"
+                step="0.1"
+                min={5}
+                max={10}
+                value={sleepNeedHours}
+                onChange={(e) => setSleepNeedHours(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+              <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                Anchors the Morning Resources sleep curve &amp; steep cliff below need.
+              </span>
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Timezone &amp; Hike Stride (m)
+              </span>
+              <div className="mt-1 flex gap-2">
+                <input
+                  type="text"
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  placeholder="America/New_York"
+                  className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0.4}
+                  max={1.2}
+                  value={strideLengthM}
+                  onChange={(e) => setStrideLengthM(e.target.value)}
+                  className="w-20 rounded-xl border border-slate-300 bg-white px-2 py-2 text-xs tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  title="Walking/hiking stride length in meters"
+                />
+              </div>
+              <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                Canonical local timezone for daily scores &amp; stride length for hike step deduplication.
               </span>
             </label>
           </div>

@@ -9,6 +9,7 @@ import type {
   MapRideSummary,
   MmpPoint,
   MonodCpModel,
+  MorningResourcesSummary,
   NextWorkoutRecommendation,
   PeriodComparison,
   PeriodSummary,
@@ -66,6 +67,7 @@ export interface OverviewResponse {
   comparisonPeriod: PeriodSummary | null;
   pmc: PmcPoint[];
   acuteLoad?: AcuteLoadSummary;
+  resources?: MorningResourcesSummary;
   allTimeMmp: MmpPoint[];
   personalRecords: PersonalRecord[];
   prsByWorkoutId: Record<number, PersonalRecord[]>;
@@ -111,6 +113,9 @@ export interface SaveProfilePayload {
   medicalContextNote?: string | null;
   typicalWeeklyTss?: number | null;
   priorBlockState?: PriorBlockState;
+  sleepNeedHours?: number | null;
+  strideLengthM?: number | null;
+  timezone?: string | null;
   powerZones?: ZoneDefinition[];
   hrZones?: ZoneDefinition[];
   notes?: string | null;

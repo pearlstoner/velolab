@@ -90,6 +90,12 @@ export interface ProfileSnapshot {
   typicalWeeklyTss?: number | null;
   /** Prior training state entering logged history: normal (1.0x ATL), hard_block (1.3x), break (0.5x) */
   priorBlockState?: PriorBlockState;
+  /** Personal nightly sleep need in hours (default 7.5; non-linear cliff below need - 1h) */
+  sleepNeedHours?: number | null;
+  /** Personal walking/hiking stride length in meters for step deduplication fallback (default 0.75) */
+  strideLengthM?: number | null;
+  /** Canonical IANA timezone (e.g. 'America/New_York') used for all local-date calculations */
+  timezone?: string | null;
   powerZones: ZoneDefinition[];
   hrZones: ZoneDefinition[];
   notes: string | null;
@@ -402,6 +408,8 @@ export interface WorkoutSummary {
 
   // Cross-training strength log (populated for strength workouts)
   strengthExercises: StrengthExercise[];
+  /** Validated activity step count from FIT session (used to deduplicate hike/walk steps from daily total) */
+  activitySteps?: number | null;
 
   createdAt: string;
 }
@@ -497,6 +505,75 @@ export interface AcuteLoadSummary {
   /** Latest real-data confidence fraction (0..1) */
   pmcConfidence: number;
   isCalibrating: boolean;
+}
+
+export type ResourcesBand = 'high' | 'good' | 'moderate' | 'low' | 'very_low';
+export type ResourcesConfidence = 'full' | 'calibrating' | 'partial';
+
+export interface ResourcesComponentScore {
+  key: 'sleep' | 'hrv' | 'rhr' | 'load';
+  label: string;
+  /** 0-100 score, or null if input is missing */
+  score: number | null;
+  /** Base weight fraction (0.35, 0.30, 0.15, 0.20) */
+  weight: number;
+  /** Plain-language value + baseline context (e.g. "HRV 42 ms — in baseline band") */
+  valueLabel: string;
+  context: string;
+  flag?: string | null;
+}
+
+export interface ResourcesHistoryPoint {
+  date: string; // Local YYYY-MM-DD
+  score: number | null;
+  band: ResourcesBand | null;
+  isHardDay: boolean;
+  nonActivitySteps: number | null;
+}
+
+export interface ResourcesProjection {
+  morningScore: number;
+  projectedEndOfDay: number;
+  totalPlannedCost: number;
+  /** Breakdown of every planned session included in today's cost (e.g. ride + strength) */
+  sessions: Array<{ label: string; cost: number }>;
+  summaryLabel: string;
+  lowTomorrowWarning: string | null;
+}
+
+export interface MorningResourcesSummary {
+  /** Local ISO date YYYY-MM-DD in profile.timezone */
+  date: string;
+  timezone: string;
+  /** Whole-number 0-100 morning resources score */
+  score: number;
+  /** Uncapped weighted score before weakest-link caps */
+  rawScore: number;
+  band: ResourcesBand;
+  bandLabel: 'High' | 'Good' | 'Moderate' | 'Low' | 'Very Low';
+  /** Trend delta vs 7-day rolling average of morning resources */
+  trendDelta7d: number | null;
+  avg7d: number | null;
+  confidence: ResourcesConfidence;
+  missingInputs: string[];
+  /** Active weakest-link caps applied to the score */
+  capsApplied: Array<{ limit: number; reason: string }>;
+  /** Active jeopardy flags (RHR +5, A:C > 1.5, HRV > 20% below band, steps > 16k) */
+  jeopardyFlags: string[];
+  components: ResourcesComponentScore[];
+  /** Yesterday's finalized step deduplication breakdown */
+  yesterdaySteps: {
+    date: string;
+    totalSteps: number | null;
+    activityStepsSubtracted: number;
+    nonActivitySteps: number | null;
+    medianNonActivitySteps: number | null;
+    stepPenalty: number;
+  };
+  /** Predicted end-of-day resources summing all planned sessions for today (clearly an estimate) */
+  projection: ResourcesProjection | null;
+  /** Up to 28 days of historical morning resources scores with hard-session markers */
+  history28d: ResourcesHistoryPoint[];
 }
 
 export interface MonodCpModel {

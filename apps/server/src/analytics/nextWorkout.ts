@@ -6,6 +6,7 @@ import {
   getAgeBracket,
   type AcuteLoadSummary,
   type DailyWellness,
+  type MorningResourcesSummary,
   type MuscleGroup,
   type NextSessionPrescription,
   type NextWorkoutRecommendation,
@@ -79,6 +80,7 @@ export function computeNextWorkoutRecommendation(params: {
   wellnessEntries?: DailyWellness[];
   wellnessBaseline?: WellnessBaseline | null;
   acuteLoad?: AcuteLoadSummary | null;
+  resources?: MorningResourcesSummary | null;
   referenceDate?: string;
 }): NextWorkoutRecommendation {
   const {
@@ -87,6 +89,7 @@ export function computeNextWorkoutRecommendation(params: {
     profile,
     wellnessEntries = [],
     wellnessBaseline = null,
+    resources = null,
   } = params;
 
   const nonCropped = allWorkouts
@@ -344,19 +347,21 @@ export function computeNextWorkoutRecommendation(params: {
     latestPmc != null &&
     latestPmc.tsb < (isMasters60 ? -15 : -22);
 
-  // Overall readiness state (Agreement Rule: TSB alone NEVER triggers 'strained' / critical)
+  // Overall readiness state (Agreement Rule + Morning Resources bands; TSB alone NEVER triggers 'strained')
   type ReadinessState = 'strained' | 'cautious' | 'ready' | 'primed';
   let readinessState: ReadinessState = 'ready';
   if (
     acuteLoad.agreementState === 'systemic_critical' ||
     wellnessStrained ||
-    twoOfThreeFired
+    twoOfThreeFired ||
+    (resources != null && (resources.band === 'very_low' || resources.band === 'low'))
   ) {
     readinessState = 'strained';
   } else if (
     acuteLoad.agreementState === 'peripheral_load' ||
     acuteLoad.agreementState === 'caution_mixed' ||
     acuteLoad.rampCaution ||
+    (resources != null && resources.band === 'moderate') ||
     tsbDeep ||
     tsbModerateFatigue ||
     hrvStatus === 'below' ||
@@ -366,6 +371,7 @@ export function computeNextWorkoutRecommendation(params: {
   ) {
     readinessState = 'cautious';
   } else if (
+    (resources == null || resources.band === 'high') &&
     (wellnessStrong || hrvStatus === 'unknown') &&
     (daysSinceLastHardRide == null || daysSinceLastHardRide >= (isMasters50 ? 2 : 1)) &&
     (pmcCalibrating || latestPmc == null || latestPmc.tsb >= -8)
@@ -373,7 +379,7 @@ export function computeNextWorkoutRecommendation(params: {
     readinessState = 'primed';
   }
 
-  const readinessLabel =
+  const baseReadinessLabel =
     readinessState === 'strained'
       ? 'Recovery Priority'
       : readinessState === 'cautious'
@@ -384,6 +390,10 @@ export function computeNextWorkoutRecommendation(params: {
         : readinessState === 'primed'
           ? 'Primed for Quality Work'
           : 'Ready for Steady Training';
+
+  const readinessLabel = resources
+    ? `Resources ${resources.score} (${resources.bandLabel}) · ${baseReadinessLabel}`
+    : baseReadinessLabel;
 
   const readinessTone: NextWorkoutRecommendation['readinessTone'] =
     readinessState === 'strained'
@@ -416,6 +426,15 @@ export function computeNextWorkoutRecommendation(params: {
 
   if (readinessState === 'strained') {
     const reasons: string[] = [];
+    if (resources) {
+      const capNote =
+        resources.capsApplied.length > 0
+          ? ` — ${resources.capsApplied[0].reason}`
+          : '';
+      reasons.push(
+        `Morning Resources ${resources.score}/100 (${resources.bandLabel})${capNote}.`
+      );
+    }
     if (twoOfThreeFired) {
       reasons.push(
         `2-of-3 morning readiness test triggered (${morningFlags.join(' + ')}).`
@@ -479,6 +498,17 @@ export function computeNextWorkoutRecommendation(params: {
     (daysSinceLastHardRide != null && daysSinceLastHardRide <= 2)
   ) {
     const reasons: string[] = [];
+    if (resources) {
+      const capNote =
+        resources.capsApplied.length > 0
+          ? ` (${resources.capsApplied[0].reason})`
+          : '';
+      reasons.push(
+        `Morning Resources ${resources.score}/100 (${resources.bandLabel})${capNote}${
+          resources.band === 'moderate' ? ' — dose scaled to ~70% strain' : ''
+        }.`
+      );
+    }
     if (denseLoadSignal && !poorSleepSignal && !lowHrvSignal) {
       reasons.push(
         `Peripheral training load is elevated (${Math.round(acuteLoad.tss7d)} TSS in 7d, ${acuteLoad.loadRatio7d.toFixed(2)}× typical) while overnight sleep/HRV look calm — easy aerobic work clears muscular fatigue cleanly.`
