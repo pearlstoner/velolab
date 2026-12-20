@@ -698,7 +698,9 @@ export const CrossTrainingPage: React.FC = () => {
           <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
             {visibleSessions.map((s) => {
               const isStrength = s.workoutType === 'strength';
-              const cleanStrength = isStrength ? computeCleanStrengthStats(s.strengthExercises) : null;
+              const cleanStrength = isStrength
+                ? computeCleanStrengthStats(s.strengthExercises, { bodyweightKg: s.weightUsedKg })
+                : null;
               const volKg = cleanStrength?.totalCleanVolumeKg ?? 0;
               const flaggedCount = cleanStrength?.flaggedSets.length ?? 0;
               const calEst = estimateWorkoutCalories(s);
@@ -762,7 +764,12 @@ export const CrossTrainingPage: React.FC = () => {
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <Clock className="h-3.5 w-3.5" />
-                        {formatDuration(s.durationSec)}
+                        {formatDuration(s.loadOverrideDurationSec ?? s.durationSec)}
+                        {s.loadOverrideDurationSec != null && (
+                          <span className="text-[11px] text-slate-400">
+                            (rec {formatDuration(s.durationSec)})
+                          </span>
+                        )}
                       </span>
                       {calEst.kcal != null && (
                         <span className="font-semibold text-orange-600 dark:text-orange-400">
@@ -801,7 +808,17 @@ export const CrossTrainingPage: React.FC = () => {
                           {formatBpm(s.avgHr)}
                         </span>
                       )}
-                      {s.tss != null && <span>{Math.round(s.tss)} TSS</span>}
+                      {s.loadOverrideTss != null ? (
+                        <span
+                          className="font-semibold text-cyan-700 dark:text-cyan-300"
+                          title={s.loadOverrideReason ?? undefined}
+                        >
+                          {Math.round(s.loadOverrideTss)} TSS (corrected — recorded{' '}
+                          {s.tss != null ? Math.round(s.tss) : 0})
+                        </span>
+                      ) : (
+                        s.tss != null && <span>{Math.round(s.tss)} TSS</span>
+                      )}
                       {s.rpe != null && <span>RPE {s.rpe}/10</span>}
                     </div>
                   </div>

@@ -43,6 +43,7 @@ import {
   formatSpeed,
   formatWatts,
   weightUnit,
+  type LoadOverrideSource,
   type MmpPoint,
   type MonodCpModel,
   type PersonalRecord,
@@ -51,7 +52,9 @@ import {
   type RideReport,
   type SegmentAnalytics,
   type StrengthExercise,
+  type StrengthVolumeLoadEstimate,
   type WorkoutLap,
+  type WorkoutLoadSuggestion,
   type WorkoutStreams,
   type WorkoutSummary,
   type WorkoutType,
@@ -164,6 +167,19 @@ export const WorkoutPreviewPage: React.FC = () => {
   const [draftExercises, setDraftExercises] = useState<StrengthExercise[]>([]);
   const [savingExercises, setSavingExercises] = useState(false);
 
+  // Non-destructive Load Correction state (Feature 1 & 2)
+  const [volumeEstimate, setVolumeEstimate] = useState<StrengthVolumeLoadEstimate | null>(null);
+  const [loadSuggestion, setLoadSuggestion] = useState<WorkoutLoadSuggestion | null>(null);
+  const [editingLoad, setEditingLoad] = useState(false);
+  const [showCorrectionReason, setShowCorrectionReason] = useState(false);
+  const [draftLoadTss, setDraftLoadTss] = useState('');
+  const [draftLoadDurationMin, setDraftLoadDurationMin] = useState('');
+  const [draftLoadSource, setDraftLoadSource] = useState<LoadOverrideSource>('manual');
+  const [draftLoadReason, setDraftLoadReason] = useState('');
+  const [helperRpe, setHelperRpe] = useState<number | null>(null);
+  const [savingLoad, setSavingLoad] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   useEffect(() => {
     const workoutId = Number(id);
     if (!Number.isFinite(workoutId) || workoutId <= 0) {
@@ -209,6 +225,21 @@ export const WorkoutPreviewPage: React.FC = () => {
         setDraftRpe(detail.workout.rpe);
         setDraftNotes(detail.workout.notes ?? '');
         setDraftExercises(detail.workout.strengthExercises ?? []);
+        setVolumeEstimate(detail.volumeEstimate ?? null);
+        setLoadSuggestion(detail.loadSuggestion ?? null);
+        setDraftLoadTss(
+          detail.workout.loadOverrideTss != null ? String(detail.workout.loadOverrideTss) : ''
+        );
+        setDraftLoadDurationMin(
+          detail.workout.loadOverrideDurationSec != null
+            ? String(Math.round(detail.workout.loadOverrideDurationSec / 60))
+            : ''
+        );
+        setDraftLoadSource(detail.workout.loadOverrideSource ?? 'manual');
+        setDraftLoadReason(detail.workout.loadOverrideReason ?? '');
+        setHelperRpe(detail.workout.rpe);
+        setEditingLoad(false);
+        setLoadError(null);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -252,6 +283,88 @@ export const WorkoutPreviewPage: React.FC = () => {
     await api.deleteWorkout(workout.id);
     refreshData();
     navigate('/');
+  };
+
+  const handleRefreshSuggestion = async (nextDurationMin?: number | null, nextRpe?: number | null) => {
+    if (!workout) return;
+    try {
+      const res = await api.getWorkoutLoadSuggestion(workout.id, {
+        durationMin: nextDurationMin,
+        rpe: nextRpe,
+        units,
+      });
+      setLoadSuggestion(res.suggestion);
+    } catch {
+      // Ignore transient suggestion refresh errors
+    }
+  };
+
+  const handleApplySuggestion = () => {
+    if (!loadSuggestion || loadSuggestion.suggestedTss == null) return;
+    setDraftLoadTss(String(Math.round(loadSuggestion.suggestedTss)));
+    setDraftLoadDurationMin(String(Math.round(loadSuggestion.suggestedDurationSec / 60)));
+    setDraftLoadSource(loadSuggestion.source);
+    if (!draftLoadReason.trim() && loadSuggestion.volumeEstimate?.hrLooksTruncated) {
+      setDraftLoadReason('HR missing for part of session — estimated from documented exercises');
+    }
+  };
+
+  const handleSaveLoadCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workout) return;
+    setLoadError(null);
+    const tssVal = Number(draftLoadTss);
+    if (!Number.isFinite(tssVal) || tssVal < 0 || tssVal > 600) {
+      setLoadError('Enter a valid corrected load between 0 and 600 TSS.');
+      return;
+    }
+    const durMin = draftLoadDurationMin.trim() ? Number(draftLoadDurationMin) : null;
+    if (durMin !== null && (!Number.isFinite(durMin) || durMin < 1 || durMin > 1440)) {
+      setLoadError('Corrected duration must be between 1 and 1,440 minutes.');
+      return;
+    }
+    if (!draftLoadReason.trim()) {
+      setLoadError('Please include a brief reason for the correction.');
+      return;
+    }
+    setSavingLoad(true);
+    try {
+      const res = await api.saveWorkoutLoadOverride(workout.id, {
+        loadOverrideTss: tssVal,
+        loadOverrideDurationSec: durMin != null ? Math.round(durMin * 60) : null,
+        loadOverrideSource: draftLoadSource,
+        loadOverrideReason: draftLoadReason.trim(),
+      });
+      setWorkout(res.workout);
+      setEditingLoad(false);
+      setShowCorrectionReason(true);
+      refreshData();
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to save corrected load');
+    } finally {
+      setSavingLoad(false);
+    }
+  };
+
+  const handleRemoveLoadCorrection = async () => {
+    if (!workout) return;
+    setSavingLoad(true);
+    setLoadError(null);
+    try {
+      const res = await api.clearWorkoutLoadOverride(workout.id);
+      setWorkout(res.workout);
+      setDraftLoadTss('');
+      setDraftLoadDurationMin('');
+      setDraftLoadReason('');
+      setDraftLoadSource('manual');
+      setEditingLoad(false);
+      setShowCorrectionReason(false);
+      refreshData();
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to remove correction');
+    } finally {
+      setSavingLoad(false);
+    }
   };
 
   const handleSaveJournal = async (e: React.FormEvent) => {
@@ -762,7 +875,18 @@ export const WorkoutPreviewPage: React.FC = () => {
             </span>
             <span className="inline-flex items-center gap-1">
               <Clock className="h-3.5 w-3.5" />
-              {formatDuration(workout.durationSec)}
+              {workout.loadOverrideDurationSec != null ? (
+                <>
+                  <strong className="font-semibold text-slate-800 dark:text-slate-100">
+                    {formatDuration(workout.loadOverrideDurationSec)}
+                  </strong>
+                  <span className="text-slate-400">
+                    (corrected — recorded {formatDuration(workout.durationSec)})
+                  </span>
+                </>
+              ) : (
+                formatDuration(workout.durationSec)
+              )}
             </span>
             <span>{formatDistance(workout.distanceM, units)}</span>
             <span className="inline-flex items-center gap-1">
@@ -812,6 +936,18 @@ export const WorkoutPreviewPage: React.FC = () => {
           )}
           <button
             type="button"
+            onClick={() => setEditingLoad((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              editingLoad || workout.loadOverrideTss != null
+                ? 'border-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-amber-500/50 hover:text-amber-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'
+            }`}
+          >
+            <Edit3 className="h-3.5 w-3.5" />
+            {workout.loadOverrideTss != null ? 'Corrected Load' : 'Correct Load'}
+          </button>
+          <button
+            type="button"
             onClick={() => setEditingJournal((v) => !v)}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
               editingJournal
@@ -831,6 +967,274 @@ export const WorkoutPreviewPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Missing/Truncated HR Diagnostic Banner (Feature 2) */}
+      {workout.loadOverrideTss == null && volumeEstimate?.hrLooksTruncated && (
+        <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4 text-xs text-amber-950 dark:text-amber-200">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-1.5 font-bold">
+                <AlertTriangle className="h-4 w-4 text-amber-500" />
+                {volumeEstimate.hrWarning}
+              </div>
+              <p className="text-[11px] opacity-90">{volumeEstimate.basis}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditingLoad(true)}
+              className="rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-amber-400"
+            >
+              Correct Load
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Active Corrected Load Provenance Banner (Feature 1) */}
+      {workout.loadOverrideTss != null && (
+        <div className="rounded-2xl border border-cyan-500/35 bg-cyan-500/10 px-4 py-3 text-xs text-cyan-950 dark:text-cyan-100">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold">
+                Corrected load: {Math.round(workout.loadOverrideTss)} TSS (corrected — recorded{' '}
+                {workout.tss != null ? Math.round(workout.tss) : 0})
+              </span>
+              {workout.loadOverrideDurationSec != null && (
+                <span className="text-[11px] opacity-85">
+                  · Duration {Math.round(workout.loadOverrideDurationSec / 60)} min (recorded{' '}
+                  {Math.round(workout.durationSec / 60)} min)
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowCorrectionReason((v) => !v)}
+                className="rounded-md border border-cyan-500/40 bg-white/70 px-2 py-0.5 text-[11px] font-semibold text-cyan-800 hover:bg-white dark:bg-slate-900/60 dark:text-cyan-200"
+              >
+                {showCorrectionReason ? 'Hide reason' : 'Why corrected?'}
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingLoad((v) => !v)}
+                className="text-[11px] font-semibold text-cyan-700 hover:underline dark:text-cyan-300"
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                disabled={savingLoad}
+                onClick={() => void handleRemoveLoadCorrection()}
+                className="text-[11px] font-semibold text-rose-600 hover:underline dark:text-rose-400"
+              >
+                Remove correction
+              </button>
+            </div>
+          </div>
+          {showCorrectionReason && (
+            <div className="mt-2 border-t border-cyan-500/20 pt-2 text-[11px] opacity-90">
+              <p>
+                <strong>Reason:</strong> {workout.loadOverrideReason}
+              </p>
+              <p className="mt-0.5 opacity-75">
+                Source: {workout.loadOverrideSource === 'session_rpe'
+                  ? 'Session-RPE estimate'
+                  : workout.loadOverrideSource === 'volume_estimate'
+                    ? 'Documented exercise volume'
+                    : 'Manual entry'}
+                {workout.loadOverrideAt
+                  ? ` · Saved ${new Date(workout.loadOverrideAt).toLocaleString('en-US', {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })}`
+                  : ''}
+                {' · '}Original FIT/recorded values preserved.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Editable Corrected Load Panel (Feature 1 — works for any workout, never overwrites source) */}
+      {editingLoad && (
+        <form
+          onSubmit={handleSaveLoadCorrection}
+          className="rounded-2xl border border-amber-500/35 bg-white p-5 shadow-xs dark:bg-slate-900/90"
+        >
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Corrected Load (Non-Destructive)
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Original recorded values ({workout.tss != null ? `${Math.round(workout.tss)} TSS` : '0 TSS'},{' '}
+                {Math.round(workout.durationSec / 60)} min) are never overwritten. Removing the correction restores them exactly.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditingLoad(false)}
+              className="rounded-lg p-1 text-slate-400 hover:text-slate-600"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {/* Suggested-Value Helper (never auto-applies) */}
+          {loadSuggestion && (
+            <div className="mb-4 rounded-xl border border-slate-200/80 bg-slate-50/90 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950/70">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Suggested Estimate (confirm before applying)
+                  </div>
+                  <p className="font-medium text-slate-800 dark:text-slate-200">
+                    {loadSuggestion.basis}
+                  </p>
+                  {loadSuggestion.rpeWarning && (
+                    <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                      {loadSuggestion.rpeWarning}
+                    </p>
+                  )}
+                </div>
+                {loadSuggestion.suggestedTss != null && (
+                  <button
+                    type="button"
+                    onClick={handleApplySuggestion}
+                    className="shrink-0 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-bold text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
+                  >
+                    Use ~{Math.round(loadSuggestion.suggestedTss)} TSS
+                  </button>
+                )}
+              </div>
+
+              {/* Ask for RPE if missing or implausible instead of guessing */}
+              {loadSuggestion.needsRpeInput && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-200/70 pt-2.5 dark:border-slate-800">
+                  <span className="mr-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Confirm Session RPE:
+                  </span>
+                  {[4, 5, 6, 7, 8, 9].map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => {
+                        setHelperRpe(r);
+                        const dur = draftLoadDurationMin.trim() ? Number(draftLoadDurationMin) : null;
+                        void handleRefreshSuggestion(dur, r);
+                      }}
+                      className={`h-7 w-7 rounded-md text-xs font-bold transition ${
+                        helperRpe === r
+                          ? 'bg-orange-500 text-white'
+                          : 'border border-slate-300 bg-white text-slate-700 hover:border-orange-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                      }`}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Corrected Load (TSS) *
+              </span>
+              <input
+                type="number"
+                step="0.5"
+                min={0}
+                max={600}
+                required
+                placeholder="e.g. 30"
+                value={draftLoadTss}
+                onChange={(e) => {
+                  setDraftLoadTss(e.target.value);
+                  setDraftLoadSource('manual');
+                }}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Corrected Duration (min, optional)
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={1440}
+                placeholder={`Recorded: ${Math.round(workout.durationSec / 60)} min`}
+                value={draftLoadDurationMin}
+                onChange={(e) => {
+                  setDraftLoadDurationMin(e.target.value);
+                  const val = Number(e.target.value);
+                  if (Number.isFinite(val) && val >= 5) {
+                    void handleRefreshSuggestion(val, helperRpe);
+                  }
+                }}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Reason *
+              </span>
+              <input
+                type="text"
+                required
+                placeholder="e.g. HR missing first 20 min — deadlifts/squats not recorded"
+                value={draftLoadReason}
+                onChange={(e) => setDraftLoadReason(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+          </div>
+
+          {loadError && (
+            <p className="mt-2.5 text-xs font-semibold text-rose-600 dark:text-rose-400">
+              {loadError}
+            </p>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              {workout.loadOverrideTss != null && (
+                <button
+                  type="button"
+                  disabled={savingLoad}
+                  onClick={() => void handleRemoveLoadCorrection()}
+                  className="rounded-xl border border-rose-500/40 px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
+                >
+                  Remove correction &amp; restore recorded
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingLoad(false)}
+                className="rounded-xl px-3.5 py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingLoad}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-amber-400 disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {savingLoad ? 'Saving…' : 'Save Corrected Load'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
 
       {/* Editable Workout Journal Panel */}
       {editingJournal && (
@@ -989,8 +1393,8 @@ export const WorkoutPreviewPage: React.FC = () => {
           <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
             <div className="text-[11px] font-bold uppercase tracking-wider text-orange-500">Volume Lifted</div>
             <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white">
-              {computeTotalVolumeKg(workout.strengthExercises) > 0
-                ? `${Math.round(convertWeight(computeTotalVolumeKg(workout.strengthExercises), units)).toLocaleString('en-US')} ${weightUnit(units)}`
+              {computeTotalVolumeKg(workout.strengthExercises, profile?.weightKg ?? workout.weightUsedKg) > 0
+                ? `${Math.round(convertWeight(computeTotalVolumeKg(workout.strengthExercises, profile?.weightKg ?? workout.weightUsedKg), units)).toLocaleString('en-US')} ${weightUnit(units)}`
                 : '—'}
             </div>
             <div className="mt-0.5 text-xs text-slate-500">
@@ -1015,15 +1419,31 @@ export const WorkoutPreviewPage: React.FC = () => {
           />
           <MetricCard
             metricKey="tss"
-            label="Training Stress"
-            value={workout.tss != null ? String(Math.round(workout.tss)) : '—'}
-            sublabel={workout.tssSource === 'hr' ? 'hrTSS (Suunto HR)' : 'Session-RPE Est.'}
+            label={workout.loadOverrideTss != null ? 'Corrected Load' : 'Training Stress'}
+            value={
+              workout.loadOverrideTss != null
+                ? `${Math.round(workout.loadOverrideTss)} TSS`
+                : volumeEstimate?.hrLooksTruncated
+                  ? `~${Math.round(volumeEstimate.estimatedTss)} TSS`
+                  : workout.tss != null
+                    ? String(Math.round(workout.tss))
+                    : '—'
+            }
+            sublabel={
+              workout.loadOverrideTss != null
+                ? `corrected — recorded ${workout.tss != null ? Math.round(workout.tss) : 0}`
+                : volumeEstimate?.hrLooksTruncated
+                  ? `from exercises — recorded ${workout.tss != null ? Math.round(workout.tss) : 0}`
+                  : workout.tssSource === 'hr'
+                    ? 'hrTSS (Suunto HR)'
+                    : 'Session-RPE Est.'
+            }
             accentColor="#f59e0b"
             context={{
-              value: workout.tss,
-              tss: workout.tss,
+              value: workout.loadOverrideTss ?? workout.tss,
+              tss: workout.loadOverrideTss ?? workout.tss,
               tssSource: workout.tssSource,
-              durationSec: workout.durationSec,
+              durationSec: workout.loadOverrideDurationSec ?? workout.durationSec,
               lthr: workout.lthrUsed,
               age: riderAge,
               sex: riderSex,
@@ -1070,15 +1490,31 @@ export const WorkoutPreviewPage: React.FC = () => {
           />
           <MetricCard
             metricKey="tss"
-            label="Training Stress"
-            value={workout.tss != null ? String(Math.round(workout.tss)) : '—'}
-            sublabel={workout.tssSource === 'hr' ? 'hrTSS (Suunto HR)' : 'Session-RPE Est.'}
+            label={workout.loadOverrideTss != null ? 'Corrected Load' : 'Training Stress'}
+            value={
+              workout.loadOverrideTss != null
+                ? `${Math.round(workout.loadOverrideTss)} TSS`
+                : volumeEstimate?.hrLooksTruncated
+                  ? `~${Math.round(volumeEstimate.estimatedTss)} TSS`
+                  : workout.tss != null
+                    ? String(Math.round(workout.tss))
+                    : '—'
+            }
+            sublabel={
+              workout.loadOverrideTss != null
+                ? `corrected — recorded ${workout.tss != null ? Math.round(workout.tss) : 0}`
+                : volumeEstimate?.hrLooksTruncated
+                  ? `from exercises — recorded ${workout.tss != null ? Math.round(workout.tss) : 0}`
+                  : workout.tssSource === 'hr'
+                    ? 'hrTSS (Suunto HR)'
+                    : 'Session-RPE Est.'
+            }
             accentColor="#f59e0b"
             context={{
-              value: workout.tss,
-              tss: workout.tss,
+              value: workout.loadOverrideTss ?? workout.tss,
+              tss: workout.loadOverrideTss ?? workout.tss,
               tssSource: workout.tssSource,
-              durationSec: workout.durationSec,
+              durationSec: workout.loadOverrideDurationSec ?? workout.durationSec,
               lthr: workout.lthrUsed,
               age: riderAge,
               sex: riderSex,
@@ -1108,19 +1544,27 @@ export const WorkoutPreviewPage: React.FC = () => {
         />
         <MetricCard
           metricKey="tss"
-          label="TSS"
-          value={workout.tss != null ? String(Math.round(workout.tss)) : '—'}
+          label={workout.loadOverrideTss != null ? 'Corrected Load' : 'TSS'}
+          value={
+            workout.loadOverrideTss != null
+              ? `${Math.round(workout.loadOverrideTss)} TSS`
+              : workout.tss != null
+                ? String(Math.round(workout.tss))
+                : '—'
+          }
           sublabel={
-            workout.intensityFactor != null
-              ? `IF ${workout.intensityFactor.toFixed(2)} · ${workout.tssSource.toUpperCase()}`
-              : undefined
+            workout.loadOverrideTss != null
+              ? `corrected — recorded ${workout.tss != null ? Math.round(workout.tss) : 0}`
+              : workout.intensityFactor != null
+                ? `IF ${workout.intensityFactor.toFixed(2)} · ${workout.tssSource.toUpperCase()}`
+                : undefined
           }
           accentColor="#f59e0b"
           context={{
-            value: workout.tss,
-            tss: workout.tss,
+            value: workout.loadOverrideTss ?? workout.tss,
+            tss: workout.loadOverrideTss ?? workout.tss,
             tssSource: workout.tssSource,
-            durationSec: workout.durationSec,
+            durationSec: workout.loadOverrideDurationSec ?? workout.durationSec,
             normalizedPower: workout.normalizedPower,
             intensityFactor: workout.intensityFactor,
             ftpWatts: workout.ftpUsed,

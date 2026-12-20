@@ -457,4 +457,109 @@ describe('VeloLab HTTP API', () => {
     expect(ov.nextWorkout.twoOfThree.firedSignals).toContain('heavy legs (morning check-in)');
     expect(ov.coaching.weeklySummary.narrative).toContain('Next-week priority:');
   });
+
+  it('Feature 1 acceptance test: apply 30 TSS / 62 min load correction, verify PMC/acute load update, remove correction to restore exact original values', async () => {
+    // Create a strength workout with recorded 8 TSS / 42 min (no exercises so recorded 8 TSS is baseline)
+    const manualRes = await app.inject({
+      method: 'POST',
+      url: '/api/workouts/manual',
+      payload: {
+        date: '2026-12-17',
+        title: 'Leg Day',
+        workoutType: 'strength',
+        durationMin: 42,
+        avgHr: 90,
+        rpe: 8,
+      },
+    });
+    expect(manualRes.statusCode).toBe(200);
+    const created = manualRes.json().workout;
+    const origTss = created.tss;
+    const origDurationSec = created.durationSec;
+
+    // Baseline overview before correction
+    const baseOv = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/analytics/overview?startDate=2026-12-14&endDate=2026-12-20',
+      })
+    ).json();
+    const baseDec17Pmc = baseOv.pmc.find((p: { date: string }) => p.date === '2026-12-17');
+    const baseDec20Pmc = baseOv.pmc.find((p: { date: string }) => p.date === '2026-12-20');
+
+    // Apply 30 TSS / 62 min load correction
+    const reason = 'HR missing first 20 min — deadlifts/squats not recorded';
+    const overrideRes = await app.inject({
+      method: 'PUT',
+      url: `/api/workouts/${created.id}/load-override`,
+      payload: {
+        loadOverrideTss: 30,
+        loadOverrideDurationSec: 62 * 60,
+        loadOverrideSource: 'session_rpe',
+        loadOverrideReason: reason,
+      },
+    });
+    expect(overrideRes.statusCode).toBe(200);
+    const overridden = overrideRes.json().workout;
+    // Original recorded values MUST be preserved untouched
+    expect(overridden.tss).toBe(origTss);
+    expect(overridden.durationSec).toBe(origDurationSec);
+    expect(overridden.loadOverrideTss).toBe(30);
+    expect(overridden.loadOverrideDurationSec).toBe(3720);
+    expect(overridden.loadOverrideReason).toBe(reason);
+    expect(overridden.loadOverrideAt).toBeTruthy();
+
+    // Overview / PMC / weekly trend update from the corrected load
+    const corrOv = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/analytics/overview?startDate=2026-12-14&endDate=2026-12-20',
+      })
+    ).json();
+    const corrDec17Pmc = corrOv.pmc.find((p: { date: string }) => p.date === '2026-12-17');
+    const corrDec20Pmc = corrOv.pmc.find((p: { date: string }) => p.date === '2026-12-20');
+    expect(corrDec17Pmc.tss).toBe(30);
+    expect(corrDec20Pmc.atl).not.toBe(baseDec20Pmc.atl);
+
+    // Check workout detail returns loadSuggestion
+    const detailRes = await app.inject({
+      method: 'GET',
+      url: `/api/workouts/${created.id}?units=imperial`,
+    });
+    expect(detailRes.statusCode).toBe(200);
+    expect(detailRes.json().loadSuggestion).toBeTruthy();
+
+    // Remove correction -> original numbers restored exactly
+    const clearRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/workouts/${created.id}/load-override`,
+    });
+    expect(clearRes.statusCode).toBe(200);
+    const cleared = clearRes.json().workout;
+    expect(cleared.loadOverrideTss).toBeNull();
+    expect(cleared.loadOverrideDurationSec).toBeNull();
+    expect(cleared.loadOverrideReason).toBeNull();
+    expect(cleared.tss).toBe(origTss);
+
+    const restoredOv = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/analytics/overview?startDate=2026-12-14&endDate=2026-12-20',
+      })
+    ).json();
+    const restoredDec17Pmc = restoredOv.pmc.find((p: { date: string }) => p.date === '2026-12-17');
+    const restoredDec20Pmc = restoredOv.pmc.find((p: { date: string }) => p.date === '2026-12-20');
+    expect(restoredDec17Pmc.tss).toBe(baseDec17Pmc.tss);
+    expect(restoredDec20Pmc.atl).toBe(baseDec20Pmc.atl);
+
+    // Check expanded morning check-in ('leaden' + 'rough')
+    const feelRes = await app.inject({
+      method: 'POST',
+      url: '/api/wellness/feel',
+      payload: { date: '2026-12-20', feel: 'leaden', overallFeel: 'rough' },
+    });
+    expect(feelRes.statusCode).toBe(200);
+    expect(feelRes.json().feel).toBe('leaden');
+    expect(feelRes.json().overallFeel).toBe('rough');
+  });
 });

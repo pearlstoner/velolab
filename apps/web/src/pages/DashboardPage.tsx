@@ -2832,7 +2832,21 @@ export const DashboardPage: React.FC = () => {
                         {w.avgHr != null ? `${Math.round(w.avgHr)} bpm` : '—'}
                       </td>
                       <td className="px-3 py-3.5 text-right text-xs font-bold tabular-nums text-orange-600 dark:text-orange-400">
-                        {w.tss != null ? Math.round(w.tss) : '—'}
+                        {w.loadOverrideTss != null ? (
+                          <span
+                            className="text-cyan-700 dark:text-cyan-300"
+                            title={`Corrected load (recorded ${w.tss != null ? Math.round(w.tss) : 0} TSS): ${w.loadOverrideReason ?? ''}`}
+                          >
+                            {Math.round(w.loadOverrideTss)}
+                            <span className="ml-1 text-[10px] font-medium text-slate-400">
+                              (rec {w.tss != null ? Math.round(w.tss) : 0})
+                            </span>
+                          </span>
+                        ) : w.tss != null ? (
+                          Math.round(w.tss)
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="px-3 py-3.5 text-right text-xs tabular-nums text-cyan-600 dark:text-cyan-400">
                         {w.draftStats.hasDraft && w.draftStats.avgDraftPct != null ? (

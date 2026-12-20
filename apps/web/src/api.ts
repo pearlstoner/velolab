@@ -12,10 +12,12 @@ import type {
   GoalsSummary,
   ImpliedProfileMetrics,
   IntervalsSyncConfig,
+  LoadOverrideSource,
   MapRideSummary,
   MmpPoint,
   MonodCpModel,
   MorningLegsFeel,
+  MorningOverallFeel,
   MorningResourcesSummary,
   NextWorkoutRecommendation,
   PeriodComparison,
@@ -32,8 +34,10 @@ import type {
   SchedulePattern,
   SegmentAnalytics,
   StrengthExercise,
+  StrengthVolumeLoadEstimate,
   WellnessBaseline,
   WorkoutLap,
+  WorkoutLoadSuggestion,
   WorkoutStreams,
   WorkoutSummary,
   WorkoutType,
@@ -257,6 +261,8 @@ export const api = {
       cpModel: MonodCpModel;
       cpMetrics: RideCpMetrics | null;
       rideReport: RideReport;
+      volumeEstimate?: StrengthVolumeLoadEstimate | null;
+      loadSuggestion?: WorkoutLoadSuggestion | null;
     }>(`/api/workouts/${id}?units=${units}`),
 
   getWorkoutStreams: (id: number, maxPoints = 1800) =>
@@ -279,6 +285,36 @@ export const api = {
   updateWorkoutJournal: (id: number, payload: UpdateJournalPayload) =>
     fetchJson<{ workout: WorkoutSummary }>(`/api/workouts/${id}`, {
       method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  saveWorkoutLoadOverride: (
+    id: number,
+    payload: {
+      loadOverrideTss: number;
+      loadOverrideDurationSec?: number | null;
+      loadOverrideSource: LoadOverrideSource;
+      loadOverrideReason: string;
+    }
+  ) =>
+    fetchJson<{ workout: WorkoutSummary }>(`/api/workouts/${id}/load-override`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  clearWorkoutLoadOverride: (id: number) =>
+    fetchJson<{ workout: WorkoutSummary }>(`/api/workouts/${id}/load-override`, {
+      method: 'DELETE',
+    }),
+
+  getWorkoutLoadSuggestion: (
+    id: number,
+    payload: { durationMin?: number | null; rpe?: number | null; units?: 'metric' | 'imperial' }
+  ) =>
+    fetchJson<{ suggestion: WorkoutLoadSuggestion }>(`/api/workouts/${id}/load-suggestion`, {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
@@ -394,10 +430,18 @@ export const api = {
       method: 'DELETE',
     }),
 
-  setMorningFeel: (feel: MorningLegsFeel | null, date?: string) =>
-    fetchJson<{ date: string; feel: MorningLegsFeel | null }>('/api/wellness/feel', {
+  setMorningFeel: (
+    feel?: MorningLegsFeel | null,
+    date?: string,
+    overallFeel?: MorningOverallFeel | null
+  ) =>
+    fetchJson<{
+      date: string;
+      feel: MorningLegsFeel | null;
+      overallFeel: MorningOverallFeel | null;
+    }>('/api/wellness/feel', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ feel, date }),
+      body: JSON.stringify({ feel, overallFeel, date }),
     }),
 };

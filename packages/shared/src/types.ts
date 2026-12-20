@@ -63,7 +63,56 @@ export interface ZoneDefinition {
 export type AnchorSource = 'estimated' | 'tested';
 export type PriorBlockState = 'normal' | 'hard_block' | 'break';
 export type SchedulePattern = 'separate' | 'stacked';
-export type MorningLegsFeel = 'fresh' | 'normal' | 'heavy';
+export type MorningLegsFeel = 'fresh' | 'normal' | 'heavy' | 'leaden';
+export type MorningOverallFeel = 'good' | 'flat' | 'rough';
+export type LoadOverrideSource = 'manual' | 'session_rpe' | 'volume_estimate';
+export type StrengthSessionType = 'legs' | 'upper' | 'full_body' | 'core' | 'general';
+
+export interface StrengthVolumeLoadEstimate {
+  estimatedTss: number;
+  sessionType: StrengthSessionType;
+  totalVolumeKg: number;
+  typicalVolumeKg: number | null;
+  volumeRatio: number | null;
+  bodyweightUsedKg: number;
+  bodyweightSetCount: number;
+  totalCleanSets: number;
+  durationSecUsed: number;
+  hrLooksTruncated: boolean;
+  hrWarning: string | null;
+  basis: string;
+}
+
+export interface WorkoutLoadSuggestion {
+  suggestedTss: number | null;
+  suggestedDurationSec: number;
+  source: LoadOverrideSource;
+  basis: string;
+  needsRpeInput: boolean;
+  rpeWarning: string | null;
+  volumeEstimate: StrengthVolumeLoadEstimate | null;
+}
+
+export interface SorenessWindow {
+  active: boolean;
+  /** 1-indexed day within the rebuilding window (e.g. 2 of 3) */
+  dayOfWindow: number;
+  /** Total days in the window (2 for 24-48h typical, 3 for 48-72h overload, or extended by feel) */
+  windowDays: number;
+  /** True on day 2 peak of a 20%+ overload leg session */
+  isPeakDay: boolean;
+  /** Plain label shown on Today's plan: "Legs rebuilding, day N of M." */
+  label: string;
+  sourceWorkoutId: number;
+  sourceWorkoutTitle: string;
+  sourceWorkoutDate: string;
+  sessionVolumeKg: number;
+  typicalVolumeKg: number | null;
+  volumeRatio: number | null;
+  basis: string;
+  feelAdjustment: 'confirmed' | 'cleared' | 'extended' | 'none';
+  feelNote: string | null;
+}
 
 export interface AnchorChangeEntry {
   id: number;
@@ -304,7 +353,10 @@ export interface NextWorkoutRecommendation {
     triggered: boolean;
     firedSignals: string[];
     morningFeel: MorningLegsFeel | null;
+    morningOverallFeel?: MorningOverallFeel | null;
   };
+  /** Volume-driven leg soreness / rebuilding window (independent of HR; feel has veto power) */
+  sorenessWindow?: SorenessWindow | null;
   compliance?: ComplianceSummary;
   weeklyPlan?: WeeklyPlanSummary;
   cycling: NextSessionPrescription;
@@ -453,6 +505,13 @@ export interface WorkoutSummary {
   strengthExercises: StrengthExercise[];
   /** Validated activity step count from FIT session (used to deduplicate hike/walk steps from daily total) */
   activitySteps?: number | null;
+
+  // Non-destructive load correction (layered over recorded FIT/manual values; never overwrites source)
+  loadOverrideTss?: number | null;
+  loadOverrideDurationSec?: number | null;
+  loadOverrideSource?: LoadOverrideSource | null;
+  loadOverrideReason?: string | null;
+  loadOverrideAt?: string | null;
 
   createdAt: string;
 }
@@ -773,8 +832,10 @@ export interface DailyWellness {
   weightKg: number | null;
   steps: number | null;
   readiness: number | null;
-  /** Optional 1-tap morning legs feel tag ('fresh' | 'normal' | 'heavy') for 2-of-3 readiness rule */
+  /** Optional 1-tap morning legs feel tag ('fresh' | 'normal' | 'heavy' | 'leaden') */
   morningFeel?: MorningLegsFeel | null;
+  /** Optional 1-tap morning overall feel tag ('good' | 'flat' | 'rough') */
+  morningOverallFeel?: MorningOverallFeel | null;
   source: string;
   updatedAt: string;
 }

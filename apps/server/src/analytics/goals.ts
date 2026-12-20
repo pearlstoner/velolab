@@ -137,7 +137,9 @@ export function computeGoalsSummary(params: {
     .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
 
   for (const s of strengthChrono) {
-    const cleanStats = computeCleanStrengthStats(s.strengthExercises);
+    const cleanStats = computeCleanStrengthStats(s.strengthExercises, {
+      bodyweightKg: s.weightUsedKg > 0 ? s.weightUsedKg : currentProfile.weightKg,
+    });
     flaggedStrengthSetCount += cleanStats.flaggedSets.length;
 
     for (const ex of s.strengthExercises) {

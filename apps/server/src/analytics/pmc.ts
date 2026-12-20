@@ -1,18 +1,19 @@
-import type {
-  AcuteLoadSummary,
-  DailyWellness,
-  FatigueAgreementState,
-  FormZone,
-  PeriodComparison,
-  PeriodSummary,
-  PersonalRecord,
-  PmcPoint,
-  PriorBlockState,
-  ProfileSnapshot,
-  RecoveryEstimate,
-  WellnessBaseline,
-  WorkoutSummary,
-  ZoneDistributionEntry,
+import {
+  estimateStrengthVolumeLoad,
+  type AcuteLoadSummary,
+  type DailyWellness,
+  type FatigueAgreementState,
+  type FormZone,
+  type PeriodComparison,
+  type PeriodSummary,
+  type PersonalRecord,
+  type PmcPoint,
+  type PriorBlockState,
+  type ProfileSnapshot,
+  type RecoveryEstimate,
+  type WellnessBaseline,
+  type WorkoutSummary,
+  type ZoneDistributionEntry,
 } from '@velolab/shared';
 import { mergeMmpCurves } from './mmp.js';
 import { toLocalIsoDate, todayInTimezone } from './dates.js';
@@ -47,15 +48,46 @@ function daysBetween(earlierIsoDate: string, laterIsoDate: string): number {
 }
 
 /**
- * Resolves the effective daily TSS contribution of any workout (rides, strength, hikes).
- * Ensures strength sessions without power/HR TSS still count via session-RPE estimate.
+ * Resolves the effective duration of a workout, preferring a user load correction
+ * when present while keeping the original recorded duration intact.
  */
-export function effectiveWorkoutTss(w: WorkoutSummary): number {
+export function effectiveWorkoutDurationSec(w: WorkoutSummary): number {
+  if (
+    w.loadOverrideDurationSec != null &&
+    Number.isFinite(w.loadOverrideDurationSec) &&
+    w.loadOverrideDurationSec > 0
+  ) {
+    return w.loadOverrideDurationSec;
+  }
+  return w.durationSec;
+}
+
+/**
+ * Resolves the effective daily TSS contribution of any workout (rides, strength, hikes).
+ * Priority:
+ *  1. Non-destructive load override (`loadOverrideTss`) when present
+ *  2. Volume-based strength load estimate when a strength workout has documented exercises
+ *  3. Recorded power/HR TSS (`w.tss`)
+ *  4. Session-RPE fallback for strength/hike without power/HR/exercises
+ */
+export function effectiveWorkoutTss(
+  w: WorkoutSummary,
+  historyWorkouts?: WorkoutSummary[]
+): number {
+  if (w.loadOverrideTss != null && Number.isFinite(w.loadOverrideTss) && w.loadOverrideTss >= 0) {
+    return round(w.loadOverrideTss, 1);
+  }
+  if (w.workoutType === 'strength' && w.strengthExercises && w.strengthExercises.length > 0) {
+    const volEst = estimateStrengthVolumeLoad(w, historyWorkouts ?? []);
+    if (volEst && (volEst.hrLooksTruncated || w.tss == null || w.tss <= 0)) {
+      return volEst.estimatedTss;
+    }
+  }
   if (w.tss != null && Number.isFinite(w.tss) && w.tss > 0) return w.tss;
   if (w.workoutType === 'strength' || w.workoutType === 'hike') {
     const rpe = w.rpe != null ? Math.min(10, Math.max(1, w.rpe)) : 6;
     const rpeFactor = (rpe / 10) ** 1.35 * 75;
-    return round((Math.max(600, w.durationSec) / 3600) * rpeFactor, 1);
+    return round((Math.max(600, effectiveWorkoutDurationSec(w)) / 3600) * rpeFactor, 1);
   }
   return 0;
 }
@@ -154,7 +186,7 @@ export function computePmcSeries(
     const day = localDay(w.startedAt);
     if (day < firstRealDate) firstRealDate = day;
     if (day > maxRideDate) maxRideDate = day;
-    dailyTss.set(day, (dailyTss.get(day) ?? 0) + effectiveWorkoutTss(w));
+    dailyTss.set(day, (dailyTss.get(day) ?? 0) + effectiveWorkoutTss(w, active));
   }
 
   const { ctlSeed, atlSeed } = resolvePmcSeeds(seed);
@@ -263,11 +295,14 @@ export function computeAcuteLoadSummary(params: {
     priorBlockState: profile.priorBlockState,
   });
 
+  const tz = profile.timezone ?? null;
+  const localDay = (ts: string) => (tz ? toLocalIsoDate(ts, tz) : ts.slice(0, 10));
+
   // Build daily load map (all workouts: cycling, strength, hikes)
   const dailyLoad = new Map<string, number>();
   for (const w of active) {
-    const d = w.startedAt.slice(0, 10);
-    dailyLoad.set(d, (dailyLoad.get(d) ?? 0) + effectiveWorkoutTss(w));
+    const d = localDay(w.startedAt);
+    dailyLoad.set(d, (dailyLoad.get(d) ?? 0) + effectiveWorkoutTss(w, active));
   }
 
   // Rolling 7-day daily loads ending on asOfDate (asOfDate - 6 .. asOfDate)
@@ -590,7 +625,7 @@ export function computePersonalRecords(workouts: WorkoutSummary[]): {
     const volumeChecks: Array<{ key: string; label: string; value: number; unit: string }> = [
       { key: 'longest_distance', label: 'Longest Ride', value: w.distanceM, unit: 'm' },
       { key: 'biggest_climb', label: 'Biggest Climb', value: w.elevationGainM, unit: 'm' },
-      { key: 'highest_tss', label: 'Highest TSS', value: w.tss ?? 0, unit: 'TSS' },
+      { key: 'highest_tss', label: 'Highest TSS', value: effectiveWorkoutTss(w, active), unit: 'TSS' },
     ];
 
     for (const check of volumeChecks) {
@@ -685,7 +720,7 @@ export function computePeriodSummary(
     endDate,
     rideCount: periodWorkouts.length,
     totalDurationSec: round(
-      periodWorkouts.reduce((acc, w) => acc + w.durationSec, 0),
+      periodWorkouts.reduce((acc, w) => acc + effectiveWorkoutDurationSec(w), 0),
       0
     ),
     totalDistanceM: round(
@@ -697,7 +732,7 @@ export function computePeriodSummary(
       1
     ),
     totalTss: round(
-      periodWorkouts.reduce((acc, w) => acc + (w.tss ?? 0), 0),
+      periodWorkouts.reduce((acc, w) => acc + effectiveWorkoutTss(w, allWorkouts), 0),
       1
     ),
     totalWorkKj: round(

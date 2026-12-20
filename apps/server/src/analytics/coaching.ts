@@ -629,7 +629,9 @@ export function computeCoachingReport(params: {
       const recentReps: number[] = [];
       let excludedFlaggedCount = 0;
       for (const s of strengthSessions.slice(-4)) {
-        const clean = computeCleanStrengthStats(s.strengthExercises);
+        const clean = computeCleanStrengthStats(s.strengthExercises, {
+          bodyweightKg: s.weightUsedKg > 0 ? s.weightUsedKg : profile.weightKg,
+        });
         recentReps.push(...clean.cleanRepsList);
         excludedFlaggedCount += clean.flaggedSets.length;
       }

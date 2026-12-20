@@ -81,12 +81,12 @@ export function getExerciseSets(ex: StrengthExercise): StrengthSetDetail[] {
   }));
 }
 
-export function computeExerciseVolumeKg(ex: StrengthExercise): number {
-  return computeCleanStrengthStats([ex]).totalCleanVolumeKg;
+export function computeExerciseVolumeKg(ex: StrengthExercise, bodyweightKg?: number | null): number {
+  return computeCleanStrengthStats([ex], { bodyweightKg }).totalCleanVolumeKg;
 }
 
-export function computeTotalVolumeKg(exercises: StrengthExercise[]): number {
-  return computeCleanStrengthStats(exercises).totalCleanVolumeKg;
+export function computeTotalVolumeKg(exercises: StrengthExercise[], bodyweightKg?: number | null): number {
+  return computeCleanStrengthStats(exercises, { bodyweightKg }).totalCleanVolumeKg;
 }
 
 export function countTotalSets(exercises: StrengthExercise[]): number {

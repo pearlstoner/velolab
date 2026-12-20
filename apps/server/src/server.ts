@@ -14,12 +14,16 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import {
+  buildWorkoutLoadSuggestion,
+  estimateStrengthVolumeLoad,
   estimateWorkoutCalories,
   type ChartMetricId,
   type ChartPreset,
   type ChartRangeOption,
   type ChartScaleMode,
+  type LoadOverrideSource,
   type MorningLegsFeel,
+  type MorningOverallFeel,
   type ProfileSnapshot,
   type StrengthExercise,
   type WorkoutStreams,
@@ -50,6 +54,8 @@ import {
   computePersonalRecords,
   computePmcSeries,
   computeRecoveryEstimate,
+  effectiveWorkoutDurationSec,
+  effectiveWorkoutTss,
 } from './analytics/pmc.js';
 import {
   computeMorningResources,
@@ -154,9 +160,9 @@ function buildWeeklyTrend(
       byWeek.set(wk, bucket);
     }
     bucket.rideCount++;
-    bucket.tss += w.tss ?? 0;
+    bucket.tss += effectiveWorkoutTss(w, workouts);
     bucket.totalKcal += estimateWorkoutCalories(w, profile).kcal ?? 0;
-    bucket.durationSec += w.durationSec;
+    bucket.durationSec += effectiveWorkoutDurationSec(w);
     bucket.distanceM += w.distanceM;
     bucket.elevationGainM += w.elevationGainM;
     if (w.efficiencyFactor !== null) {
@@ -544,6 +550,15 @@ export async function buildServer(
         units,
       });
 
+      const volumeEstimate = estimateStrengthVolumeLoad(workout, allWorkouts, {
+        bodyweightKg: workout.weightUsedKg > 0 ? workout.weightUsedKg : profile.weightKg,
+        units,
+      });
+      const loadSuggestion = buildWorkoutLoadSuggestion(workout, allWorkouts, {
+        bodyweightKg: workout.weightUsedKg > 0 ? workout.weightUsedKg : profile.weightKg,
+        units,
+      });
+
       return {
         workout,
         laps,
@@ -553,6 +568,8 @@ export async function buildServer(
         cpModel,
         cpMetrics,
         rideReport,
+        volumeEstimate,
+        loadSuggestion,
       };
     }
   );
@@ -666,6 +683,93 @@ export async function buildServer(
       return reply.code(404).send({ error: 'Workout not found' });
     }
     return { workout: updated };
+  });
+
+  app.put<{
+    Params: { id: string };
+    Body: {
+      loadOverrideTss: number;
+      loadOverrideDurationSec?: number | null;
+      loadOverrideSource?: LoadOverrideSource;
+      loadOverrideReason: string;
+    };
+  }>('/api/workouts/:id/load-override', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id)) {
+      return reply.code(400).send({ error: 'Invalid workout ID' });
+    }
+    const b = request.body ?? ({} as never);
+    const tss = Number(b.loadOverrideTss);
+    if (!Number.isFinite(tss) || tss < 0 || tss > 600) {
+      return reply.code(400).send({ error: 'Corrected load (TSS) must be between 0 and 600' });
+    }
+    const durationSec =
+      b.loadOverrideDurationSec != null && b.loadOverrideDurationSec !== undefined
+        ? Number(b.loadOverrideDurationSec)
+        : null;
+    if (durationSec !== null && (!Number.isFinite(durationSec) || durationSec < 60 || durationSec > 86400)) {
+      return reply.code(400).send({ error: 'Corrected duration must be between 1 min and 24 hrs' });
+    }
+    const reason = typeof b.loadOverrideReason === 'string' ? b.loadOverrideReason.trim() : '';
+    if (!reason) {
+      return reply.code(400).send({ error: 'Please provide a brief reason for the corrected load' });
+    }
+    const source: LoadOverrideSource =
+      b.loadOverrideSource === 'session_rpe' ||
+      b.loadOverrideSource === 'volume_estimate' ||
+      b.loadOverrideSource === 'manual'
+        ? b.loadOverrideSource
+        : 'manual';
+
+    const updated = db.updateWorkoutLoadOverride(id, {
+      loadOverrideTss: tss,
+      loadOverrideDurationSec: durationSec,
+      loadOverrideSource: source,
+      loadOverrideReason: reason,
+    });
+    if (!updated) {
+      return reply.code(404).send({ error: 'Workout not found' });
+    }
+    return { workout: updated };
+  });
+
+  app.delete<{ Params: { id: string } }>(
+    '/api/workouts/:id/load-override',
+    async (request, reply) => {
+      const id = Number(request.params.id);
+      if (!Number.isInteger(id)) {
+        return reply.code(400).send({ error: 'Invalid workout ID' });
+      }
+      const updated = db.clearWorkoutLoadOverride(id);
+      if (!updated) {
+        return reply.code(404).send({ error: 'Workout not found' });
+      }
+      return { workout: updated };
+    }
+  );
+
+  app.post<{
+    Params: { id: string };
+    Body: { durationMin?: number | null; rpe?: number | null; units?: string };
+  }>('/api/workouts/:id/load-suggestion', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id)) {
+      return reply.code(400).send({ error: 'Invalid workout ID' });
+    }
+    const workout = db.getWorkoutById(id);
+    if (!workout) {
+      return reply.code(404).send({ error: 'Workout not found' });
+    }
+    const allWorkouts = db.listWorkouts();
+    const profile = db.getProfileForDate(workout.startedAt);
+    const units = request.body?.units === 'metric' ? 'metric' : 'imperial';
+    const suggestion = buildWorkoutLoadSuggestion(workout, allWorkouts, {
+      bodyweightKg: workout.weightUsedKg > 0 ? workout.weightUsedKg : profile.weightKg,
+      units,
+      draftDurationMin: request.body?.durationMin ?? null,
+      draftRpe: request.body?.rpe ?? null,
+    });
+    return { suggestion };
   });
 
   app.post<{
@@ -1028,11 +1132,35 @@ export async function buildServer(
   });
 
   app.post<{
-    Body: { date?: string; feel: MorningLegsFeel | null };
+    Body: {
+      date?: string;
+      feel?: MorningLegsFeel | null;
+      overallFeel?: MorningOverallFeel | null;
+    };
   }>('/api/wellness/feel', async (request, reply) => {
-    const { feel } = request.body ?? {};
-    if (feel !== null && feel !== 'fresh' && feel !== 'normal' && feel !== 'heavy') {
-      return reply.code(400).send({ error: "feel must be 'fresh', 'normal', 'heavy', or null" });
+    const { feel, overallFeel } = request.body ?? {};
+    if (
+      feel !== undefined &&
+      feel !== null &&
+      feel !== 'fresh' &&
+      feel !== 'normal' &&
+      feel !== 'heavy' &&
+      feel !== 'leaden'
+    ) {
+      return reply
+        .code(400)
+        .send({ error: "feel must be 'fresh', 'normal', 'heavy', 'leaden', or null" });
+    }
+    if (
+      overallFeel !== undefined &&
+      overallFeel !== null &&
+      overallFeel !== 'good' &&
+      overallFeel !== 'flat' &&
+      overallFeel !== 'rough'
+    ) {
+      return reply
+        .code(400)
+        .send({ error: "overallFeel must be 'good', 'flat', 'rough', or null" });
     }
     const utcToday = new Date().toISOString().slice(0, 10);
     const currentProfile = db.getProfileForDate(utcToday);
@@ -1040,8 +1168,13 @@ export async function buildServer(
       request.body?.date && /^\d{4}-\d{2}-\d{2}$/.test(request.body.date)
         ? request.body.date
         : todayInTimezone(currentProfile.timezone);
-    db.setMorningFeel(date, feel);
-    return { date, feel };
+    db.setMorningFeel(date, feel, overallFeel);
+    const saved = db.getDailyWellnessByDate(date);
+    return {
+      date,
+      feel: saved?.morningFeel ?? null,
+      overallFeel: saved?.morningOverallFeel ?? null,
+    };
   });
 
   // ── Custom Metric Chart: Full-Range Time Series Registry & Server-Side Presets ──

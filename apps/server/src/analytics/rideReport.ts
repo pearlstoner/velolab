@@ -177,12 +177,19 @@ export function computeRideReport(params: {
   // 1) STRENGTH SESSION REPORT
   // ---------------------------------------------------------------------------
   if (isStrength) {
-    const cleanStats = computeCleanStrengthStats(workout.strengthExercises);
+    const cleanStats = computeCleanStrengthStats(workout.strengthExercises, {
+      bodyweightKg: workout.weightUsedKg > 0 ? workout.weightUsedKg : profile.weightKg,
+    });
     const totalSets = cleanStats.totalCleanSets;
     const totalVolKg = cleanStats.totalCleanVolumeKg;
 
     const priorVols = priorRides
-      .map((r) => computeCleanStrengthStats(r.strengthExercises).totalCleanVolumeKg)
+      .map(
+        (r) =>
+          computeCleanStrengthStats(r.strengthExercises, {
+            bodyweightKg: r.weightUsedKg > 0 ? r.weightUsedKg : profile.weightKg,
+          }).totalCleanVolumeKg
+      )
       .filter((v) => v > 0);
     const avgPriorVol = avg(priorVols);
 

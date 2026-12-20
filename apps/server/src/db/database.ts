@@ -10,8 +10,10 @@ import {
   type DraftStats,
   type GeoBounds,
   type HalfSplitStats,
+  type LoadOverrideSource,
   type MmpPoint,
   type MorningLegsFeel,
+  type MorningOverallFeel,
   type PriorBlockState,
   type ProfileSnapshot,
   type RiderSex,
@@ -68,6 +70,13 @@ export interface UpdateJournalInput {
   notes?: string | null;
   routeName?: string | null;
   strengthExercises?: StrengthExercise[];
+}
+
+export interface UpdateLoadOverrideInput {
+  loadOverrideTss: number;
+  loadOverrideDurationSec?: number | null;
+  loadOverrideSource: LoadOverrideSource;
+  loadOverrideReason: string;
 }
 
 export type NewWorkoutInput = Omit<WorkoutSummary, 'id' | 'createdAt'>;
@@ -157,6 +166,11 @@ interface RawWorkoutRow {
   parent_workout_id: number | null;
   strength_exercises_json: string | null;
   activity_steps: number | null;
+  load_override_tss: number | null;
+  load_override_duration_sec: number | null;
+  load_override_source: string | null;
+  load_override_reason: string | null;
+  load_override_at: string | null;
   created_at: string;
 }
 
@@ -273,6 +287,16 @@ function mapWorkoutRow(row: RawWorkoutRow): WorkoutSummary {
       ? (JSON.parse(row.strength_exercises_json) as StrengthExercise[])
       : [],
     activitySteps: row.activity_steps ?? null,
+    loadOverrideTss: row.load_override_tss ?? null,
+    loadOverrideDurationSec: row.load_override_duration_sec ?? null,
+    loadOverrideSource:
+      row.load_override_source === 'manual' ||
+      row.load_override_source === 'session_rpe' ||
+      row.load_override_source === 'volume_estimate'
+        ? (row.load_override_source as LoadOverrideSource)
+        : null,
+    loadOverrideReason: row.load_override_reason ?? null,
+    loadOverrideAt: row.load_override_at ?? null,
     createdAt: row.created_at,
   };
 }
@@ -530,6 +554,21 @@ export class VeloDatabase {
     if (!workoutCols.has('activity_steps')) {
       this.db.exec('ALTER TABLE workouts ADD COLUMN activity_steps INTEGER');
     }
+    if (!workoutCols.has('load_override_tss')) {
+      this.db.exec('ALTER TABLE workouts ADD COLUMN load_override_tss REAL');
+    }
+    if (!workoutCols.has('load_override_duration_sec')) {
+      this.db.exec('ALTER TABLE workouts ADD COLUMN load_override_duration_sec REAL');
+    }
+    if (!workoutCols.has('load_override_source')) {
+      this.db.exec('ALTER TABLE workouts ADD COLUMN load_override_source TEXT');
+    }
+    if (!workoutCols.has('load_override_reason')) {
+      this.db.exec('ALTER TABLE workouts ADD COLUMN load_override_reason TEXT');
+    }
+    if (!workoutCols.has('load_override_at')) {
+      this.db.exec('ALTER TABLE workouts ADD COLUMN load_override_at TEXT');
+    }
 
     const wellnessCols = new Set(
       (this.db.prepare('PRAGMA table_info(daily_wellness)').all() as Array<{ name: string }>).map(
@@ -538,6 +577,9 @@ export class VeloDatabase {
     );
     if (!wellnessCols.has('morning_feel')) {
       this.db.exec('ALTER TABLE daily_wellness ADD COLUMN morning_feel TEXT');
+    }
+    if (!wellnessCols.has('morning_overall_feel')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN morning_overall_feel TEXT');
     }
   }
 
@@ -1109,6 +1151,7 @@ export class VeloDatabase {
       steps: number | null;
       readiness: number | null;
       morning_feel: string | null;
+      morning_overall_feel: string | null;
       source: string;
       updated_at: string;
     }>;
@@ -1125,24 +1168,86 @@ export class VeloDatabase {
       steps: r.steps,
       readiness: r.readiness,
       morningFeel:
-        r.morning_feel === 'fresh' || r.morning_feel === 'normal' || r.morning_feel === 'heavy'
+        r.morning_feel === 'fresh' ||
+        r.morning_feel === 'normal' ||
+        r.morning_feel === 'heavy' ||
+        r.morning_feel === 'leaden'
           ? (r.morning_feel as MorningLegsFeel)
+          : null,
+      morningOverallFeel:
+        r.morning_overall_feel === 'good' ||
+        r.morning_overall_feel === 'flat' ||
+        r.morning_overall_feel === 'rough'
+          ? (r.morning_overall_feel as MorningOverallFeel)
           : null,
       source: r.source,
       updatedAt: r.updated_at,
     }));
   }
 
-  setMorningFeel(date: string, feel: MorningLegsFeel | null): void {
+  setMorningFeel(
+    date: string,
+    feel: MorningLegsFeel | null | undefined,
+    overallFeel?: MorningOverallFeel | null
+  ): void {
+    const existing = this.getDailyWellnessByDate(date);
+    const nextFeel = feel !== undefined ? feel : (existing?.morningFeel ?? null);
+    const nextOverall =
+      overallFeel !== undefined ? overallFeel : (existing?.morningOverallFeel ?? null);
     this.db
       .prepare(
-        `INSERT INTO daily_wellness (date, morning_feel, source, updated_at)
-         VALUES (?, ?, 'manual', datetime('now'))
+        `INSERT INTO daily_wellness (date, morning_feel, morning_overall_feel, source, updated_at)
+         VALUES (?, ?, ?, 'manual', datetime('now'))
          ON CONFLICT(date) DO UPDATE SET
            morning_feel = excluded.morning_feel,
+           morning_overall_feel = excluded.morning_overall_feel,
            updated_at = datetime('now')`
       )
-      .run(date, feel);
+      .run(date, nextFeel, nextOverall);
+  }
+
+  updateWorkoutLoadOverride(id: number, input: UpdateLoadOverrideInput): WorkoutSummary | null {
+    const existing = this.getWorkoutById(id);
+    if (!existing) return null;
+    const nowIso = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE workouts
+         SET load_override_tss = ?,
+             load_override_duration_sec = ?,
+             load_override_source = ?,
+             load_override_reason = ?,
+             load_override_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        Math.round(input.loadOverrideTss * 10) / 10,
+        input.loadOverrideDurationSec != null && input.loadOverrideDurationSec > 0
+          ? Math.round(input.loadOverrideDurationSec)
+          : null,
+        input.loadOverrideSource,
+        input.loadOverrideReason.trim(),
+        nowIso,
+        id
+      );
+    return this.getWorkoutById(id);
+  }
+
+  clearWorkoutLoadOverride(id: number): WorkoutSummary | null {
+    const existing = this.getWorkoutById(id);
+    if (!existing) return null;
+    this.db
+      .prepare(
+        `UPDATE workouts
+         SET load_override_tss = NULL,
+             load_override_duration_sec = NULL,
+             load_override_source = NULL,
+             load_override_reason = NULL,
+             load_override_at = NULL
+         WHERE id = ?`
+      )
+      .run(id);
+    return this.getWorkoutById(id);
   }
 
   recordAnchorChanges(

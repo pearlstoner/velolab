@@ -178,7 +178,7 @@ export function computeChartTimeSeries(params: {
     dailyLoadByDate.set(
       d,
       round(
-        list.reduce((s, w) => s + effectiveWorkoutTss(w), 0),
+        list.reduce((s, w) => s + effectiveWorkoutTss(w, allWorkouts), 0),
         1
       )
     );

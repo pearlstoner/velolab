@@ -12,6 +12,7 @@ import type {
   WorkoutSummary,
 } from '@velolab/shared';
 import { effectiveWorkoutTss, isHardSessionForLoad } from './pmc.js';
+import { computeLegSorenessWindow } from './soreness.js';
 
 const WEIGHTS = {
   sleep: 0.35,
@@ -178,6 +179,7 @@ export interface DayResourcesEvaluation {
 export function evaluateResourcesForDate(params: {
   targetDate: string;
   workoutsByLocalDate: Map<string, WorkoutSummary[]>;
+  allWorkouts?: WorkoutSummary[];
   wellnessByDate: Map<string, DailyWellness>;
   sortedWellness: DailyWellness[];
   pmcByDate: Map<string, PmcPoint>;
@@ -191,6 +193,8 @@ export function evaluateResourcesForDate(params: {
     pmcByDate,
     profile,
   } = params;
+  const allWorkouts =
+    params.allWorkouts ?? Array.from(workoutsByLocalDate.values()).flat();
 
   const sleepNeed =
     profile.sleepNeedHours != null && profile.sleepNeedHours >= 5 && profile.sleepNeedHours <= 10
@@ -349,7 +353,7 @@ export function evaluateResourcesForDate(params: {
   const threeDaysWorkouts = workoutsByLocalDate.get(threeDaysAgoDate) ?? [];
   const todayWorkouts = workoutsByLocalDate.get(targetDate) ?? [];
 
-  const yestTss = yestWorkouts.reduce((s, w) => s + effectiveWorkoutTss(w), 0);
+  const yestTss = yestWorkouts.reduce((s, w) => s + effectiveWorkoutTss(w, allWorkouts), 0);
   const yestHard = yestWorkouts.some(isHardSessionForLoad);
   const yestLegs = yestWorkouts.some(
     (w) =>
@@ -361,6 +365,12 @@ export function evaluateResourcesForDate(params: {
       w.workoutType === 'strength' &&
       w.strengthExercises.some((e) => e.muscleGroup === 'legs' || e.muscleGroup === 'full_body')
   );
+  const sorenessWindow = computeLegSorenessWindow({
+    allWorkouts,
+    profile,
+    wellnessEntries: sortedWellness,
+    asOfDate: targetDate,
+  });
   const hardDaysLast3 =
     (yestHard ? 1 : 0) +
     (twoDaysWorkouts.some(isHardSessionForLoad) ? 1 : 0) +
@@ -375,7 +385,10 @@ export function evaluateResourcesForDate(params: {
     loadScoreVal = 96;
   }
 
-  if (!yestLegs && twoDaysLegs) {
+  if (sorenessWindow?.active) {
+    // Volume-driven leg soreness window (independent of HR)
+    loadScoreVal -= sorenessWindow.isPeakDay ? 14 : 10;
+  } else if (!yestLegs && twoDaysLegs && sorenessWindow?.feelAdjustment !== 'cleared') {
     loadScoreVal -= 8; // Leg strength within 48h peripheral cost
   }
   if (hardDaysLast3 >= 2) {
@@ -450,6 +463,7 @@ export function evaluateResourcesForDate(params: {
       weight: WEIGHTS.load,
       valueLabel: `${Math.round(yestTss)} TSS yest.`,
       context: [
+        sorenessWindow?.active ? sorenessWindow.label : null,
         acwr != null ? `A:C ${acwr.toFixed(2)}` : null,
         yestStepInfo.nonAct != null
           ? `${yestStepInfo.nonAct.toLocaleString('en-US')} non-act steps`
@@ -524,6 +538,37 @@ export function evaluateResourcesForDate(params: {
       reason: `${missingKey} missing — capped at 79 (Good)`,
     });
     capped = Math.min(capped, 79);
+  }
+
+  // Feel veto & volume-driven soreness cap: never print "High" (>= 80) to a tired athlete
+  const legsFeel = todayWell?.morningFeel ?? null;
+  const overallFeel = todayWell?.morningOverallFeel ?? null;
+  if (legsFeel === 'leaden' || overallFeel === 'rough') {
+    const reasonTag = [
+      legsFeel === 'leaden' ? 'legs leaden' : null,
+      overallFeel === 'rough' ? 'overall rough' : null,
+    ]
+      .filter(Boolean)
+      .join(' & ');
+    capsApplied.push({
+      limit: 64,
+      reason: `Morning check-in (${reasonTag}) — capped at 64 (Moderate)`,
+    });
+    capped = Math.min(capped, 64);
+  } else if (
+    legsFeel === 'heavy' ||
+    overallFeel === 'flat' ||
+    (sorenessWindow?.active && (sorenessWindow.isPeakDay || sorenessWindow.windowDays >= 3))
+  ) {
+    const capReason =
+      legsFeel === 'heavy' || overallFeel === 'flat'
+        ? `Morning check-in (${[legsFeel === 'heavy' ? 'legs heavy' : null, overallFeel === 'flat' ? 'overall flat' : null].filter(Boolean).join(' & ')}) — capped at 74 (Good)`
+        : `${sorenessWindow!.label} — capped at 74 (Good)`;
+    capsApplied.push({
+      limit: 74,
+      reason: capReason,
+    });
+    capped = Math.min(capped, 74);
   }
 
   const score = clamp(Math.round(capped), 0, 100);

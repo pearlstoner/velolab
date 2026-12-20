@@ -20,6 +20,7 @@ import {
   type WorkoutSummary,
 } from '@velolab/shared';
 import { computeAcuteLoadSummary, effectiveWorkoutTss, isHardSessionForLoad } from './pmc.js';
+import { computeLegSorenessWindow } from './soreness.js';
 
 function daysBetween(earlierIsoDate: string, laterIsoDate: string): number {
   const a = new Date(`${earlierIsoDate.slice(0, 10)}T00:00:00Z`).getTime();
@@ -280,7 +281,7 @@ export function computeNextWorkoutRecommendation(params: {
   let recentZ4PlusSec = 0;
   let recentTss7d = 0;
   for (const r of recentRides) {
-    recentTss7d += r.tss ?? 0;
+    recentTss7d += effectiveWorkoutTss(r, nonCropped);
     for (const z of r.powerZones) {
       if (z.zone === 2) recentZ2Sec += z.seconds;
       if (z.zone >= 4) recentZ4PlusSec += z.seconds;
@@ -313,8 +314,16 @@ export function computeNextWorkoutRecommendation(params: {
   const todayWellnessEntry =
     wellnessEntries.find((w) => w.date === asOfDate) ?? null;
   const morningFeel = todayWellnessEntry?.morningFeel ?? null;
-  const heavyLegsSignal = morningFeel === 'heavy';
+  const morningOverallFeel = todayWellnessEntry?.morningOverallFeel ?? null;
+  const heavyLegsSignal =
+    morningFeel === 'heavy' || morningFeel === 'leaden' || morningOverallFeel === 'rough';
   const latestRpeHigh = lastRide?.rpe != null && lastRide.rpe >= 8;
+  const sorenessWindow = computeLegSorenessWindow({
+    allWorkouts: nonCropped,
+    profile,
+    wellnessEntries,
+    asOfDate,
+  });
   const denseLoadSignal =
     acuteLoad.loadRatioStatus !== 'normal' ||
     acuteLoad.monotonyRisk ||
@@ -323,15 +332,19 @@ export function computeNextWorkoutRecommendation(params: {
     rhrElevated;
 
   // Explicit Two-of-Three Morning Readiness Rule (E6):
-  // 1) Poor sleep, 2) HRV below baseline band, 3) Heavy legs (1-tap check-in) or elevated RPE (>=8)
+  // 1) Poor sleep, 2) HRV below baseline band, 3) Heavy/leaden legs or rough overall feel or elevated RPE (>=8)
   const morningFlags: string[] = [];
   if (poorSleepSignal) morningFlags.push('short sleep');
   if (lowHrvSignal) morningFlags.push('HRV below baseline');
   if (heavyLegsSignal || latestRpeHigh) {
     morningFlags.push(
-      heavyLegsSignal
-        ? 'heavy legs (morning check-in)'
-        : `elevated RPE (${lastRide!.rpe}/10)`
+      morningFeel === 'leaden'
+        ? 'leaden legs (morning check-in)'
+        : morningFeel === 'heavy'
+          ? 'heavy legs (morning check-in)'
+          : morningOverallFeel === 'rough'
+            ? 'rough overall feel (morning check-in)'
+            : `elevated RPE (${lastRide!.rpe}/10)`
     );
   }
   const twoOfThreeFired = morningFlags.length >= 2;
@@ -402,7 +415,7 @@ export function computeNextWorkoutRecommendation(params: {
     }
 
     // Actual TSS vs expected session dose (±20% tolerance)
-    const actualTss = effectiveWorkoutTss(latestRecentRide);
+    const actualTss = effectiveWorkoutTss(latestRecentRide, nonCropped);
     const targetTss = isHardRide(latestRecentRide) ? 85 : 55;
     const doseStatus: ComplianceSummary['doseStatus'] =
       actualTss <= 0
@@ -1280,6 +1293,17 @@ export function computeNextWorkoutRecommendation(params: {
     stackedDays: buildDays(true),
   };
 
+  // Surface volume-driven soreness window in cycling & strength reasons when active
+  if (sorenessWindow?.active) {
+    const note = `${sorenessWindow.label} ${sorenessWindow.basis}${sorenessWindow.feelNote ? ` — ${sorenessWindow.feelNote}` : ''}`;
+    if (!cycling.reasons.includes(note)) {
+      cycling.reasons.unshift(note);
+    }
+    if (!strength.reasons.includes(note)) {
+      strength.reasons.unshift(note);
+    }
+  }
+
   return {
     asOfDate,
     readinessLabel,
@@ -1293,7 +1317,9 @@ export function computeNextWorkoutRecommendation(params: {
       triggered: twoOfThreeFired,
       firedSignals: morningFlags,
       morningFeel,
+      morningOverallFeel,
     },
+    sorenessWindow,
     compliance,
     weeklyPlan,
     cycling,

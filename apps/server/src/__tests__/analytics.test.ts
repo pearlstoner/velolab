@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildWorkoutLoadSuggestion,
+  computeCleanStrengthStats,
   DEFAULT_HR_ZONES,
   DEFAULT_POWER_ZONES,
+  estimateStrengthVolumeLoad,
+  lbToKg,
   type DailyWellness,
   type PeriodSummary,
   type ProfileSnapshot,
@@ -10,6 +14,7 @@ import {
 import { computeCoachingReport } from '../analytics/coaching.js';
 import { computeGoalsSummary } from '../analytics/goals.js';
 import { computeNextWorkoutRecommendation } from '../analytics/nextWorkout.js';
+import { computeLegSorenessWindow } from '../analytics/soreness.js';
 import { computeRideReport } from '../analytics/rideReport.js';
 import {
   computeRecoveryPerformanceComparison,
@@ -1583,5 +1588,273 @@ describe('Power & Physiological Analytics', () => {
     });
     expect(veryLowRec.cycling.intensityTag).toBe('rest');
     expect(veryLowRec.cycling.safetyNote).toContain('symptom');
+  });
+
+  it('Workout 42 failure case: bodyweight default, volume-based strength load, truncated HR flag, soreness window (Dec 19–20), and feel veto', () => {
+    const bwKg = lbToKg(184); // 83.46 kg
+    const rossProfile: ProfileSnapshot = {
+      ...TEST_PROFILE,
+      weightKg: bwKg,
+      timezone: 'America/New_York',
+      typicalWeeklyTss: 245,
+      priorBlockState: 'normal',
+    };
+
+    const mkStrength = (
+      id: number,
+      startedAt: string,
+      title: string,
+      opts: Partial<WorkoutSummary>
+    ): WorkoutSummary => ({
+      id,
+      fileHash: `str-${id}`,
+      sourceFilename: `str-${id}.fit`,
+      startedAt,
+      endedAt: startedAt,
+      title,
+      workoutType: 'strength',
+      workoutTypeManual: true,
+      rpe: 8,
+      notes: null,
+      isDemo: false,
+      routeName: null,
+      durationSec: 3300,
+      movingSec: 3300,
+      distanceM: 0,
+      elevationGainM: 0,
+      elevationLossM: 0,
+      avgPower: null,
+      maxPower: null,
+      normalizedPower: null,
+      intensityFactor: null,
+      tss: 25,
+      tssSource: 'hr',
+      variabilityIndex: null,
+      workKj: null,
+      wPerKg: null,
+      eftpWatts: null,
+      avgHr: 105,
+      maxHr: 138,
+      efficiencyFactor: null,
+      aerobicDecouplingPct: null,
+      avgCadence: null,
+      maxCadence: null,
+      avgSpeedMps: null,
+      maxSpeedMps: null,
+      draftStats: {
+        hasDraft: false,
+        avgDraftPct: null,
+        maxDraftPct: null,
+        draftingTimeSec: 0,
+        draftingPctOfRide: null,
+        avgPowerDrafting: null,
+        avgPowerSolo: null,
+      },
+      firstHalf: null,
+      secondHalf: null,
+      calories: null,
+      hasPower2: false,
+      hasLrBalance: false,
+      hasCoreTemp: false,
+      hasGps: false,
+      startLat: null,
+      startLng: null,
+      bounds: null,
+      ftpUsed: 153,
+      weightUsedKg: bwKg,
+      lthrUsed: 150,
+      mmp: [],
+      powerZones: [],
+      hrZones: [],
+      isCroppedSubset: false,
+      parentWorkoutId: null,
+      strengthExercises: [],
+      createdAt: startedAt,
+      ...opts,
+    });
+
+    // Dec 10 typical leg day (~22,500 lb)
+    const dec10Legs = mkStrength(35, '2026-12-10T23:00:00Z', 'Leg Day', {
+      durationSec: 3300, // 55 min
+      rpe: 7.5,
+      tss: 25,
+      strengthExercises: [
+        { name: 'Deadlift', muscleGroup: 'full_body', sets: 3, reps: 5, weightKg: lbToKg(195) },
+        { name: 'Barbell Back Squat', muscleGroup: 'legs', sets: 4, reps: 8, weightKg: lbToKg(135) },
+        { name: 'Leg Press', muscleGroup: 'legs', sets: 3, reps: 10, weightKg: lbToKg(200) },
+        { name: 'Bulgarian Split Squat', muscleGroup: 'legs', sets: 3, reps: 17, weightKg: null },
+      ],
+    });
+
+    // Workout 42: Thu Dec 17 19:59 ET (= 2026-12-18T00:59:00Z), HR missed first ~20 min
+    const workout42 = mkStrength(42, '2026-12-18T00:59:00Z', 'Leg Day', {
+      durationSec: 42 * 60, // 42 min recorded (real ~62 min)
+      movingSec: 42 * 60,
+      avgHr: 90,
+      maxHr: 126,
+      tss: 8,
+      tssSource: 'hr',
+      rpe: 8,
+      strengthExercises: [
+        {
+          name: 'Deadlift',
+          muscleGroup: 'full_body',
+          sets: 3,
+          reps: 5,
+          weightKg: lbToKg(205),
+          setDetails: [
+            { reps: 5, weightKg: lbToKg(185) },
+            { reps: 5, weightKg: lbToKg(195) },
+            { reps: 5, weightKg: lbToKg(205) },
+          ],
+        },
+        {
+          name: 'Barbell Back Squat',
+          muscleGroup: 'legs',
+          sets: 4,
+          reps: 8,
+          weightKg: lbToKg(143),
+          setDetails: [
+            { reps: 8, weightKg: lbToKg(135) },
+            { reps: 8, weightKg: lbToKg(143) },
+            { reps: 8, weightKg: lbToKg(143) },
+            { reps: 8, weightKg: lbToKg(143) },
+          ],
+        },
+        { name: 'Leg Press', muscleGroup: 'legs', sets: 3, reps: 10, weightKg: lbToKg(230) },
+        // Bulgarian split squats carry weightKg: null -> MUST use profile bodyweight (184 lb), never 0!
+        { name: 'Bulgarian Split Squat', muscleGroup: 'legs', sets: 3, reps: 20, weightKg: null },
+      ],
+    });
+
+    // 1) Bodyweight default prerequisite: Bulgarian split squats (3x20 @ 184 lb = 11,040 lb) included
+    const w42Stats = computeCleanStrengthStats(workout42.strengthExercises, { bodyweightKg: bwKg });
+    expect(w42Stats.bodyweightSetCount).toBe(3);
+    const totalLb = w42Stats.totalCleanVolumeKg * 2.2046226218;
+    expect(totalLb).toBeGreaterThan(24500);
+    expect(totalLb).toBeLessThan(26500);
+
+    // 2) Volume-based strength load estimate detects truncated HR & lands ~29-30 TSS
+    const volEst = estimateStrengthVolumeLoad(workout42, [dec10Legs, workout42], {
+      bodyweightKg: bwKg,
+      units: 'imperial',
+      overrideDurationSec: 62 * 60,
+    });
+    expect(volEst).not.toBeNull();
+    expect(volEst!.hrLooksTruncated).toBe(true);
+    expect(volEst!.hrWarning).toContain('Heart rate missing for part of this session');
+    expect(volEst!.estimatedTss).toBeGreaterThanOrEqual(27);
+    expect(volEst!.estimatedTss).toBeLessThanOrEqual(32);
+    expect(volEst!.basis).toContain('TSS');
+
+    // 3) New leg session with NO HR at all still gets a sensible load estimate & soreness window
+    const noHrLegDay = mkStrength(50, '2026-12-17T18:00:00Z', 'No-HR Leg Day', {
+      avgHr: null,
+      maxHr: null,
+      tss: null,
+      tssSource: 'none',
+      durationSec: 55 * 60,
+      strengthExercises: dec10Legs.strengthExercises,
+    });
+    const noHrEst = estimateStrengthVolumeLoad(noHrLegDay, [dec10Legs, noHrLegDay], {
+      bodyweightKg: bwKg,
+      units: 'imperial',
+    });
+    expect(noHrEst).not.toBeNull();
+    expect(noHrEst!.hrLooksTruncated).toBe(true);
+    expect(noHrEst!.estimatedTss).toBeGreaterThanOrEqual(22);
+    expect(noHrEst!.estimatedTss).toBeLessThanOrEqual(28);
+
+    // 4) Soreness window keys off volume alone (no HR required) and covers Dec 19 & Dec 20
+    const sorenessDec19 = computeLegSorenessWindow({
+      allWorkouts: [dec10Legs, workout42],
+      profile: rossProfile,
+      asOfDate: '2026-12-19',
+    });
+    expect(sorenessDec19?.active).toBe(true);
+    expect(sorenessDec19?.label).toBe('Legs rebuilding, day 2 of 3.');
+    expect(sorenessDec19?.isPeakDay).toBe(true);
+
+    const sorenessDec20 = computeLegSorenessWindow({
+      allWorkouts: [dec10Legs, workout42],
+      profile: rossProfile,
+      asOfDate: '2026-12-20',
+    });
+    expect(sorenessDec20?.active).toBe(true);
+    expect(sorenessDec20?.label).toBe('Legs rebuilding, day 3 of 3.');
+
+    // 5) Feel veto power: fresh clears window; heavy/leaden extends window to Dec 21
+    const mkWell = (
+      date: string,
+      morningFeel: DailyWellness['morningFeel'],
+      morningOverallFeel: DailyWellness['morningOverallFeel']
+    ): DailyWellness => ({
+      date,
+      sleepSecs: 8 * 3600,
+      sleepScore: 88,
+      sleepQuality: 4,
+      hrv: 46,
+      hrvSdnn: null,
+      restingHr: 48,
+      weightKg: bwKg,
+      steps: 7000,
+      readiness: 85,
+      morningFeel,
+      morningOverallFeel,
+      source: 'manual',
+      updatedAt: `${date}T08:00:00Z`,
+    });
+
+    const clearedDec20 = computeLegSorenessWindow({
+      allWorkouts: [dec10Legs, workout42],
+      profile: rossProfile,
+      wellnessEntries: [mkWell('2026-12-20', 'fresh', 'good')],
+      asOfDate: '2026-12-20',
+    });
+    expect(clearedDec20?.active).toBe(false);
+    expect(clearedDec20?.feelAdjustment).toBe('cleared');
+
+    const extendedDec21 = computeLegSorenessWindow({
+      allWorkouts: [dec10Legs, workout42],
+      profile: rossProfile,
+      wellnessEntries: [mkWell('2026-12-21', 'leaden', 'flat')],
+      asOfDate: '2026-12-21',
+    });
+    expect(extendedDec21?.active).toBe(true);
+    expect(extendedDec21?.feelAdjustment).toBe('extended');
+    expect(extendedDec21?.label).toBe('Legs rebuilding, day 4 of 4.');
+
+    // 6) Morning Resources on Dec 20 does NOT print 96 High when legs are rebuilding
+    const pmcDec20 = computePmcSeries([dec10Legs, workout42], undefined, '2026-12-20', {
+      typicalWeeklyTss: 245,
+      priorBlockState: 'normal',
+      timezone: 'America/New_York',
+    });
+    const resDec20 = computeMorningResources({
+      allWorkouts: [dec10Legs, workout42],
+      pmc: pmcDec20,
+      profile: rossProfile,
+      wellnessEntries: [
+        mkWell('2026-12-18', 'normal', 'good'),
+        mkWell('2026-12-19', 'heavy', 'flat'),
+        mkWell('2026-12-20', 'heavy', 'flat'),
+      ],
+      referenceDate: '2026-12-20',
+    });
+    expect(resDec20.score).toBeLessThanOrEqual(74);
+    expect(resDec20.band).not.toBe('high');
+
+    // 7) Implausible RPE (e.g. RPE 10 on easy ride) asks for RPE instead of silently trusting it
+    const badRpeRide = {
+      ...dec10Legs,
+      id: 99,
+      workoutType: 'endurance' as const,
+      intensityFactor: 0.65,
+      rpe: 10,
+      strengthExercises: [],
+    };
+    const sugg = buildWorkoutLoadSuggestion(badRpeRide, [dec10Legs], { units: 'imperial' });
+    expect(sugg.needsRpeInput).toBe(true);
+    expect(sugg.rpeWarning).toContain('RPE 10/10');
   });
 });
