@@ -377,29 +377,53 @@ export function computeRideReport(params: {
     });
   }
 
+  // Compute steady-state HR delta & low-HR settling guard (prevents percentage trap at low HR)
+  const hrDeltaBpm =
+    workout.firstHalf?.avgHr != null && workout.secondHalf?.avgHr != null
+      ? Math.round(workout.secondHalf.avgHr - workout.firstHalf.avgHr)
+      : null;
+  const aerobicHrCeilingForDrift =
+    profile.lt1HrBpm ?? Math.round((profile.maxHr || 170) * 0.75);
+  const isLowHrSettling =
+    workout.aerobicDecouplingPct != null &&
+    workout.aerobicDecouplingPct > 5 &&
+    workout.secondHalf?.avgHr != null &&
+    workout.secondHalf.avgHr <= aerobicHrCeilingForDrift &&
+    hrDeltaBpm != null &&
+    hrDeltaBpm <= 8;
+  const formatDriftLabel = (pct: number): string => {
+    if (hrDeltaBpm == null) return `${pct.toFixed(1)}%`;
+    const sign = hrDeltaBpm > 0 ? '+' : '';
+    return `${sign}${hrDeltaBpm} bpm, ${pct.toFixed(1)}%`;
+  };
+
   if (workout.aerobicDecouplingPct != null) {
     const notSteady =
       (workout.variabilityIndex != null && workout.variabilityIndex > 1.06) ||
       workout.durationSec < 1800;
     chips.push({
       label: 'Cardiac Drift',
-      value: `${workout.aerobicDecouplingPct.toFixed(1)}%`,
+      value: formatDriftLabel(workout.aerobicDecouplingPct),
       deltaText: notSteady
         ? 'Not steady — pacing varied'
         : workout.aerobicDecouplingPct < 0
           ? 'No upward drift'
-          : workout.aerobicDecouplingPct <= 5
-            ? 'Strong coupling'
-            : workout.aerobicDecouplingPct <= 8
-              ? 'Moderate drift'
-              : 'High drift',
+          : isLowHrSettling
+            ? 'Low-HR settling'
+            : workout.aerobicDecouplingPct <= 5
+              ? 'Strong coupling'
+              : workout.aerobicDecouplingPct <= 8
+                ? 'Moderate drift'
+                : 'High drift',
       tone: notSteady
         ? 'neutral'
-        : workout.aerobicDecouplingPct <= 5
-          ? 'positive'
-          : workout.aerobicDecouplingPct <= 8
-            ? 'neutral'
-            : 'caution',
+        : isLowHrSettling
+          ? 'neutral'
+          : workout.aerobicDecouplingPct <= 5
+            ? 'positive'
+            : workout.aerobicDecouplingPct <= 8
+              ? 'neutral'
+              : 'caution',
     });
   }
 
@@ -486,12 +510,19 @@ export function computeRideReport(params: {
     );
     const driftCeilingW =
       profile.lt1PowerWatts ?? pZonesForDrift[1].maxVal ?? Math.round(workout.ftpUsed * 0.75);
+    const driftDisplay = formatDriftLabel(workout.aerobicDecouplingPct);
 
-    if (workout.aerobicDecouplingPct <= 5.5) {
+    if (isLowHrSettling) {
       strengths.push({
-        title: `Solid Aerobic Coupling (${workout.aerobicDecouplingPct.toFixed(1)}% Drift)`,
+        title: `Low-HR Settling (${driftDisplay})`,
+        badge: `2nd Half ${Math.round(workout.secondHalf!.avgHr!)} bpm`,
+        detail: `Second-half HR stayed comfortably inside your aerobic ceiling (≤ ${aerobicHrCeilingForDrift} bpm). At low heart rates, a small ${hrDeltaBpm! >= 0 ? '+' : ''}${hrDeltaBpm} bpm rise looks larger as a percentage and reflects normal indoor settling rather than aerobic breakdown.`,
+      });
+    } else if (workout.aerobicDecouplingPct <= 5.5) {
+      strengths.push({
+        title: `Solid Aerobic Coupling (${driftDisplay})`,
         badge: workout.aerobicDecouplingPct <= 5 ? '≤ 5% Target' : 'At Target (~5%)',
-        detail: `Your power-to-heart-rate ratio stayed tightly coupled from first half to second half — proof you stayed comfortably within your aerobic durability for ${formatMin(workout.durationSec)}.`,
+        detail: `Your power-to-heart-rate ratio stayed tightly coupled from first half to second half (excluding the opening 10-min warm-up on ≥40 min rides) — proof you stayed comfortably within your aerobic durability for ${formatMin(workout.durationSec)}.`,
       });
     } else {
       const alreadyPacedEasy =
@@ -501,10 +532,10 @@ export function computeRideReport(params: {
       const detail = alreadyPacedEasy || steadyPower
         ? `Your power stayed steady (${
             workout.normalizedPower != null ? `NP ${Math.round(workout.normalizedPower)} W` : 'even pacing'
-          }), so ${workout.aerobicDecouplingPct.toFixed(1)}% second-half HR rise points primarily to indoor heat/fan cooling, hydration, or residual leg fatigue rather than starting too fast.`
-        : `Heart rate crept upward relative to power in the second half. Next time on a similar ride, ease the opening 15 minutes below ${driftCeilingW} W, boost indoor fan cooling, and sip water/electrolytes every 10–15 minutes.`;
+          }), so ${driftDisplay} second-half HR rise points primarily to indoor heat/fan cooling, hydration, or residual leg fatigue rather than starting too fast.`
+        : `Heart rate crept upward relative to power in the second half (${driftDisplay}). Next time on a similar ride, ease the opening 15 minutes below ${driftCeilingW} W, boost indoor fan cooling, and sip water/electrolytes every 10–15 minutes.`;
       improvements.push({
-        title: `Trim Second-Half Cardiac Drift (${workout.aerobicDecouplingPct.toFixed(1)}%)`,
+        title: `Second-Half Cardiac Drift (${driftDisplay})`,
         badge: 'Target ≤ 5%',
         detail,
       });
@@ -730,13 +761,16 @@ export function computeRideReport(params: {
       });
     }
     if (workout.aerobicDecouplingPct != null) {
-      const driftOk = workout.aerobicDecouplingPct <= 5.5;
+      const driftOk = workout.aerobicDecouplingPct <= 5.5 || isLowHrSettling;
+      const driftDisplay = formatDriftLabel(workout.aerobicDecouplingPct);
       execChecks.push({
         label: 'Cardiac Drift (≤ 5%)',
         status: driftOk ? 'pass' : 'warn',
-        detail: driftOk
-          ? `${workout.aerobicDecouplingPct.toFixed(1)}% drift — strong aerobic durability.`
-          : `${workout.aerobicDecouplingPct.toFixed(1)}% drift — boost fan cooling & hydration.`,
+        detail: isLowHrSettling
+          ? `${driftDisplay} — low-HR settling inside aerobic ceiling.`
+          : driftOk
+            ? `${driftDisplay} — strong aerobic durability.`
+            : `${driftDisplay} — boost fan cooling & hydration.`,
       });
     }
     if (workout.avgHr != null) {

@@ -135,8 +135,9 @@ describe('Power & Physiological Analytics', () => {
 
     const analytics = computeWorkoutAnalytics(streams, TEST_PROFILE);
     expect(analytics.efficiencyFactor).toBeCloseTo(220 / 152.5, 2);
-    expect(analytics.aerobicDecouplingPct).toBeGreaterThan(8.5);
-    expect(analytics.aerobicDecouplingPct).toBeLessThan(10.5);
+    // Excludes opening 10-min warm-up (600s) on >=40 min rides: steady 1st half (600..1500s) avg HR = 150, 2nd half (1500..2400s) = 160 -> ~6.25% decoupling
+    expect(analytics.aerobicDecouplingPct).toBeGreaterThan(5.5);
+    expect(analytics.aerobicDecouplingPct).toBeLessThan(7.0);
     expect(analytics.draftStats.hasDraft).toBe(true);
     expect(analytics.draftStats.avgDraftPct).toBe(12.5);
     expect(analytics.draftStats.draftingPctOfRide).toBe(50);
@@ -1892,5 +1893,142 @@ describe('Power & Physiological Analytics', () => {
     const sugg = buildWorkoutLoadSuggestion(badRpeRide, [dec10Legs], { units: 'imperial' });
     expect(sugg.needsRpeInput).toBe(true);
     expect(sugg.rpeWarning).toContain('RPE 10/10');
+  });
+
+  it('Cardiac drift fixes: excludes opening 10-min warm-up on >=40 min rides and applies low-HR settling guard with bpm+pct labels', () => {
+    // 1) 60-min steady ride (115 W): first 10 min HR ramps 85 -> 117 bpm, next 50 min rock steady at 117 bpm
+    const n = 3600;
+    const elapsedSec = Array.from({ length: n }, (_, i) => i);
+    const power = Array.from({ length: n }, () => 115);
+    const hr = Array.from({ length: n }, (_, i) =>
+      i < 600 ? Math.round(85 + (32 * i) / 600) : 117
+    );
+    const streams = {
+      elapsedSec,
+      power,
+      power2: Array(n).fill(null),
+      hr,
+      cadence: Array(n).fill(82),
+      speedMps: Array(n).fill(7.5),
+      altitudeM: Array(n).fill(100),
+      gradePct: Array(n).fill(0),
+      distanceM: elapsedSec.map((t) => t * 7.5),
+      lat: Array(n).fill(null),
+      lng: Array(n).fill(null),
+      draftPct: Array(n).fill(0),
+      lrBalance: Array(n).fill(null),
+      coreTempC: Array(n).fill(null),
+    };
+    const analytics = computeWorkoutAnalytics(streams, { ...TEST_PROFILE, maxHr: 175 });
+    expect(analytics.firstHalf?.avgHr).toBeCloseTo(117, 0);
+    expect(analytics.secondHalf?.avgHr).toBeCloseTo(117, 0);
+    expect(analytics.aerobicDecouplingPct).toBeCloseTo(0, 1);
+
+    // 2) Low-HR settling guard: 117 -> 124 bpm (+7 bpm, 5.6% drift) inside aerobic ceiling (<=131 bpm)
+    const lowHrRide: WorkoutSummary = {
+      id: 77,
+      fileHash: 'low-hr-77',
+      sourceFilename: 'low-hr.fit',
+      startedAt: '2026-12-19T14:00:00Z',
+      endedAt: '2026-12-19T15:00:00Z',
+      title: 'Zone 2 Base',
+      workoutType: 'endurance',
+      workoutTypeManual: false,
+      rpe: 5,
+      notes: null,
+      isDemo: false,
+      routeName: null,
+      durationSec: 3600,
+      movingSec: 3600,
+      distanceM: 25000,
+      elevationGainM: 120,
+      elevationLossM: 120,
+      avgPower: 114,
+      maxPower: 145,
+      normalizedPower: 115,
+      intensityFactor: 0.71,
+      tss: 50,
+      tssSource: 'power',
+      variabilityIndex: 1.01,
+      workKj: 410,
+      wPerKg: 1.37,
+      eftpWatts: null,
+      avgHr: 120.5,
+      maxHr: 126,
+      efficiencyFactor: 0.954,
+      aerobicDecouplingPct: 5.6,
+      avgCadence: 82,
+      maxCadence: 90,
+      avgSpeedMps: 7.0,
+      maxSpeedMps: 9.0,
+      draftStats: {
+        hasDraft: false,
+        avgDraftPct: null,
+        maxDraftPct: null,
+        draftingTimeSec: 0,
+        draftingPctOfRide: null,
+        avgPowerDrafting: null,
+        avgPowerSolo: null,
+      },
+      firstHalf: {
+        durationSec: 1500,
+        avgPower: 115,
+        normalizedPower: 115,
+        avgHr: 117,
+        efficiencyFactor: 0.983,
+        avgDraftPct: null,
+        avgCadence: 82,
+        avgSpeedMps: 7.0,
+      },
+      secondHalf: {
+        durationSec: 1500,
+        avgPower: 115,
+        normalizedPower: 115,
+        avgHr: 124,
+        efficiencyFactor: 0.927,
+        avgDraftPct: null,
+        avgCadence: 82,
+        avgSpeedMps: 7.0,
+      },
+      calories: 410,
+      hasPower2: false,
+      hasLrBalance: false,
+      hasCoreTemp: false,
+      hasGps: false,
+      startLat: null,
+      startLng: null,
+      bounds: null,
+      ftpUsed: 163,
+      weightUsedKg: 83.5,
+      lthrUsed: 159,
+      mmp: [],
+      powerZones: [],
+      hrZones: [],
+      isCroppedSubset: false,
+      parentWorkoutId: null,
+      strengthExercises: [],
+      createdAt: '2026-12-19T15:00:00Z',
+    };
+
+    const report = computeRideReport({
+      workout: lowHrRide,
+      allWorkouts: [lowHrRide],
+      profile: { ...TEST_PROFILE, ftpWatts: 163, lthr: 159, maxHr: 175 },
+      pmc: [],
+      prs: [],
+      cpModel: fitMonodCpModel([], 163),
+      cpMetrics: null,
+      dayWellness: null,
+      wellnessBaseline: null,
+      units: 'imperial',
+    });
+
+    const driftChip = report.chips.find((c) => c.label === 'Cardiac Drift');
+    expect(driftChip?.value).toBe('+7 bpm, 5.6%');
+    expect(driftChip?.deltaText).toBe('Low-HR settling');
+    expect(driftChip?.tone).toBe('neutral');
+    expect(report.improvements.some((i) => /cardiac drift/i.test(i.title))).toBe(false);
+    expect(report.strengths.some((s) => /Low-HR Settling \(\+7 bpm, 5\.6%\)/i.test(s.title))).toBe(true);
+    expect(report.executionGrade?.overallLabel).toBe('On Target');
   });
 });

@@ -457,20 +457,23 @@ export function computeWorkoutAnalytics(
       : null;
 
   // Half splits & aerobic decoupling (Pa:Hr)
+  // Standard Friel steady-state protocol: exclude opening 10-min warm-up (600s) on rides >= 40 min
+  // so cold-start HR ramp (e.g. 80 -> 117 bpm) does not manufacture fake decoupling.
   let firstHalf: HalfSplitStats | null = null;
   let secondHalf: HalfSplitStats | null = null;
   let aerobicDecouplingPct: number | null = null;
 
   const splitLen = Math.max(power1Hz.length, hr1Hz.length);
   if (splitLen >= 120) {
-    const mid = Math.floor(splitLen / 2);
+    const warmupSec = splitLen >= 2400 ? 600 : 0;
+    const mid = warmupSec + Math.floor((splitLen - warmupSec) / 2);
     firstHalf = computeHalfSplit(
       power1Hz,
       hr1Hz,
       draft1Hz,
       cadence1Hz,
       speed1Hz,
-      0,
+      warmupSec,
       Math.min(mid, splitLen)
     );
     secondHalf = computeHalfSplit(

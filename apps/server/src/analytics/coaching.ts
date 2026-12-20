@@ -190,28 +190,46 @@ export function computeCoachingReport(params: {
     }
   }
 
-  const decRides = rides.filter((w) => w.aerobicDecouplingPct != null && w.durationSec >= 2400);
+  const aerobicHrCeiling = profile.lt1HrBpm ?? Math.round((profile.maxHr || 170) * 0.75);
+  const isLowHrSettlingRide = (w: WorkoutSummary): boolean => {
+    if (w.aerobicDecouplingPct == null || w.aerobicDecouplingPct <= 5) return false;
+    if (w.firstHalf?.avgHr == null || w.secondHalf?.avgHr == null) return false;
+    const deltaBpm = Math.round(w.secondHalf.avgHr - w.firstHalf.avgHr);
+    return w.secondHalf.avgHr <= aerobicHrCeiling && deltaBpm <= 8;
+  };
+  const decRides = rides.filter(
+    (w) => w.aerobicDecouplingPct != null && w.durationSec >= 2400 && !isLowHrSettlingRide(w)
+  );
   const avgDec = avg(decRides.map((w) => w.aerobicDecouplingPct!));
+  const avgDriftBpm = avg(
+    decRides
+      .filter((w) => w.firstHalf?.avgHr != null && w.secondHalf?.avgHr != null)
+      .map((w) => w.secondHalf!.avgHr! - w.firstHalf!.avgHr!)
+  );
   if (avgDec != null) {
+    const bpmText =
+      avgDriftBpm != null
+        ? `${avgDriftBpm >= 0 ? '+' : ''}${Math.round(avgDriftBpm)} bpm, `
+        : '';
     if (avgDec < 5) {
       insights.push({
         id: 'decoupling_strong',
         category: 'how_youre_doing',
         tone: 'positive',
         title: 'Strong Aerobic Durability (<5% Drift)',
-        metricBadge: `${avgDec.toFixed(1)}% Pa:Hr`,
+        metricBadge: `${bpmText}${avgDec.toFixed(1)}% Pa:Hr`,
         summary: `Your heart rate stayed tightly coupled to power from start to finish on longer rides (${decRides.length} ride${decRides.length === 1 ? '' : 's'} analyzed).`,
         action: 'You have mastered this ride duration — you can comfortably extend your weekly long ride by 10–15 minutes.',
       });
-    } else if (avgDec > 7.5) {
+    } else if (avgDec > 7.5 && decRides.length >= 2) {
       insights.push({
         id: 'decoupling_high',
         category: 'do_less',
         tone: 'caution',
         title: 'Noticeable Late-Ride Cardiac Drift',
-        metricBadge: `${avgDec.toFixed(1)}% Pa:Hr`,
-        summary: `Heart rate drifted noticeably in the second half of your rides (avg ${avgDec.toFixed(1)}% decoupling).`,
-        action: 'Ease back slightly in the first half, add stronger indoor fan airflow, and drink electrolytes/carbs after 45 minutes.',
+        metricBadge: `${bpmText}${avgDec.toFixed(1)}% Pa:Hr`,
+        summary: `Heart rate drifted noticeably in the second half across ${decRides.length} longer rides (avg ${bpmText}${avgDec.toFixed(1)}% decoupling).`,
+        action: 'Check indoor fan airflow, hydration/electrolytes, and residual leg fatigue before reading this as a fitness dip.',
       });
     }
   }

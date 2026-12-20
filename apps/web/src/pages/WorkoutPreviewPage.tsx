@@ -1654,12 +1654,20 @@ export const WorkoutPreviewPage: React.FC = () => {
           value={workout.efficiencyFactor != null ? workout.efficiencyFactor.toFixed(2) : '—'}
           sublabel={
             workout.aerobicDecouplingPct != null
-              ? (workout.variabilityIndex != null && workout.variabilityIndex > 1.06) ||
-                workout.durationSec < 1800
-                ? `Drift ${formatPercent(workout.aerobicDecouplingPct)} (not steady — pacing varied)`
-                : workout.aerobicDecouplingPct < 0
-                  ? `Drift ${formatPercent(workout.aerobicDecouplingPct)} (no drift)`
-                  : `Drift ${formatPercent(workout.aerobicDecouplingPct)}`
+              ? (() => {
+                  const hrDelta =
+                    workout.firstHalf?.avgHr != null && workout.secondHalf?.avgHr != null
+                      ? Math.round(workout.secondHalf.avgHr - workout.firstHalf.avgHr)
+                      : null;
+                  const bpmStr =
+                    hrDelta != null ? `${hrDelta > 0 ? '+' : ''}${hrDelta} bpm, ` : '';
+                  return (workout.variabilityIndex != null && workout.variabilityIndex > 1.06) ||
+                    workout.durationSec < 1800
+                    ? `Drift ${bpmStr}${formatPercent(workout.aerobicDecouplingPct)} (not steady — pacing varied)`
+                    : workout.aerobicDecouplingPct < 0
+                      ? `Drift ${bpmStr}${formatPercent(workout.aerobicDecouplingPct)} (no drift)`
+                      : `Drift ${bpmStr}${formatPercent(workout.aerobicDecouplingPct)}`;
+                })()
               : 'NP ÷ Avg HR'
           }
           accentColor="#22d3ee"
