@@ -42,6 +42,7 @@ import {
   type MmpPoint,
   type PriorBlockState,
   type ProfileSnapshot,
+  type QuickFindLogEntry,
   type RiderSex,
   type ZoneDefinition,
 } from '@velolab/shared';
@@ -69,6 +70,7 @@ export const ProfilePage: React.FC = () => {
   const [intervalsBusy, setIntervalsBusy] = useState(false);
   const [intervalsMsg, setIntervalsMsg] = useState<string | null>(null);
   const [intervalsErr, setIntervalsErr] = useState<string | null>(null);
+  const [quickFindLogs, setQuickFindLogs] = useState<QuickFindLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -144,12 +146,18 @@ export const ProfilePage: React.FC = () => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    Promise.all([api.getProfile(), api.getBackupInfo(), api.getIntervalsConfig()])
-      .then(([res, bInfo, iCfg]) => {
+    Promise.all([
+      api.getProfile(),
+      api.getBackupInfo(),
+      api.getIntervalsConfig(),
+      api.getQuickFindLogs().catch(() => ({ logs: [] })),
+    ])
+      .then(([res, bInfo, iCfg, qfRes]) => {
         if (cancelled) return;
         setData(res);
         setBackupInfo(bInfo);
         setIntervalsCfg(iCfg);
+        setQuickFindLogs(qfRes.logs);
         if (iCfg.athleteId) setIntervalsAthleteId(iCfg.athleteId);
         loadSnapshotIntoForm(res.current, units);
       })
@@ -416,6 +424,24 @@ export const ProfilePage: React.FC = () => {
         </div>
       </div>
 
+      {/* Quick Section Jump Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white p-1.5 text-xs shadow-2xs dark:border-slate-800 dark:bg-slate-900/80">
+        {[
+          { href: '#physiology', label: 'Physiology & eFTP' },
+          { href: '#anchors', label: 'Anchors & Zones' },
+          { href: '#intervals', label: 'Intervals.icu Sync' },
+          { href: '#quickfind-log', label: 'Quick-Find Log' },
+        ].map((item) => (
+          <a
+            key={item.href}
+            href={item.href}
+            className="rounded-lg px-3 py-1 font-bold text-slate-600 transition hover:bg-cyan-500/12 hover:text-cyan-700 dark:text-slate-300 dark:hover:text-cyan-300"
+          >
+            {item.label}
+          </a>
+        ))}
+      </div>
+
       {/* Alerts */}
       {error && (
         <div className="flex items-center gap-2.5 rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs font-medium text-red-700 dark:text-red-300">
@@ -431,7 +457,7 @@ export const ProfilePage: React.FC = () => {
       )}
 
       {/* Top Row: Auto-Implied eFTP Card + Masters Age-Graded Power Profile */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <section id="physiology" className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Implied eFTP & Observed HR */}
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80 lg:col-span-6">
           <div className="flex items-start justify-between gap-3">
@@ -1800,6 +1826,57 @@ export const ProfilePage: React.FC = () => {
           <div className="mt-3 flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-300">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             {intervalsErr}
+          </div>
+        )}
+      </section>
+
+      {/* Quick-Find Local Search Log */}
+      <section id="quickfind-log" className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Quick-Find (⌘K) Usage Log
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Recent local searches — stored only in your SQLite DB to show what you reach for most.
+            </p>
+          </div>
+          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            {quickFindLogs.length} logged
+          </span>
+        </div>
+        {quickFindLogs.length === 0 ? (
+          <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+            Press <kbd className="rounded border border-slate-300 px-1 py-0.2 text-[10px] font-bold dark:border-slate-700">⌘K</kbd> or{' '}
+            <kbd className="rounded border border-slate-300 px-1 py-0.2 text-[10px] font-bold dark:border-slate-700">Ctrl+K</kbd> anywhere to jump to workouts, lifts, metrics, or settings.
+          </p>
+        ) : (
+          <div className="mt-3 max-h-56 overflow-y-auto divide-y divide-slate-200/70 rounded-xl border border-slate-200/80 dark:divide-slate-800 dark:border-slate-800">
+            {quickFindLogs.slice(0, 20).map((log) => (
+              <div
+                key={log.id}
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    &ldquo;{log.query}&rdquo;
+                  </span>
+                  {log.selectedTitle && (
+                    <span className="truncate text-slate-500 dark:text-slate-400">
+                      → {log.selectedTitle}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+                  {log.selectedCategory && (
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 font-bold uppercase dark:bg-slate-800">
+                      {log.selectedCategory}
+                    </span>
+                  )}
+                  <span className="tabular-nums">{log.createdAt.slice(0, 16)}</span>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </section>

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type {
   MorningLegsFeel,
+  MorningOverallFeel,
   NextSessionPrescription,
   NextWorkoutRecommendation,
   ProfileSnapshot,
@@ -210,6 +211,18 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
     }
   };
 
+  const handleSetMorningOverall = async (nextOverall: MorningOverallFeel) => {
+    const currentOverall = recommendation?.twoOfThree?.morningOverall ?? null;
+    const target: MorningOverallFeel | null = currentOverall === nextOverall ? null : nextOverall;
+    setSavingFeel(true);
+    try {
+      await api.setMorningFeel(undefined, recommendation?.asOfDate, target);
+      onProfileUpdated?.();
+    } finally {
+      setSavingFeel(false);
+    }
+  };
+
   useEffect(() => {
     const pref = recommendation?.weeklyPlan?.preferredPattern ?? currentProfile?.schedulePattern;
     if (pref === 'separate' || pref === 'stacked') {
@@ -309,7 +322,7 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/12 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
               <Compass className="h-3 w-3" />
-              Recommended Next Session
+              Today&apos;s Plan
             </span>
             <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${readinessPillClass}`}>
               {recommendation.readinessLabel}
@@ -441,35 +454,80 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
             )}
         </div>
 
-        {/* 1-Tap Morning Legs Feel (feeds the 3rd signal of the 2-of-3 Readiness Rule) */}
-        <div className="flex items-center gap-1">
-          <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            Morning Legs:
-          </span>
-          {(['fresh', 'normal', 'heavy'] as const).map((opt) => {
-            const active = recommendation.twoOfThree?.morningFeel === opt;
-            return (
-              <button
-                key={opt}
-                type="button"
-                disabled={savingFeel}
-                onClick={() => void handleSetMorningFeel(opt)}
-                className={`rounded-md px-2 py-0.5 text-[10px] font-bold capitalize transition ${
-                  active
-                    ? opt === 'heavy'
-                      ? 'bg-amber-500 text-white'
-                      : opt === 'fresh'
-                        ? 'bg-emerald-500 text-white'
-                        : 'bg-cyan-600 text-white'
-                    : 'border border-slate-200 bg-white text-slate-600 hover:border-cyan-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
-                }`}
-              >
-                {opt}
-              </button>
-            );
-          })}
+        {/* 2-Tap Morning Check-In: Legs (fresh/normal/heavy/leaden) + Overall (good/flat/rough) */}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1">
+            <span className="mr-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Legs:
+            </span>
+            {(['fresh', 'normal', 'heavy', 'leaden'] as const).map((opt) => {
+              const active = recommendation.twoOfThree?.morningFeel === opt;
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  disabled={savingFeel}
+                  onClick={() => void handleSetMorningFeel(opt)}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-bold capitalize transition ${
+                    active
+                      ? opt === 'leaden'
+                        ? 'bg-red-600 text-white'
+                        : opt === 'heavy'
+                          ? 'bg-amber-500 text-white'
+                          : opt === 'fresh'
+                            ? 'bg-emerald-500 text-white'
+                            : 'bg-cyan-600 text-white'
+                      : 'border border-slate-200 bg-white text-slate-600 hover:border-cyan-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  {opt}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-1">
+            <span className="mr-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Overall:
+            </span>
+            {(['good', 'flat', 'rough'] as const).map((opt) => {
+              const active = recommendation.twoOfThree?.morningOverall === opt;
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  disabled={savingFeel}
+                  onClick={() => void handleSetMorningOverall(opt)}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-bold capitalize transition ${
+                    active
+                      ? opt === 'rough'
+                        ? 'bg-red-600 text-white'
+                        : opt === 'flat'
+                          ? 'bg-amber-500 text-white'
+                          : 'bg-emerald-500 text-white'
+                      : 'border border-slate-200 bg-white text-slate-600 hover:border-cyan-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  {opt}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
+
+      {/* Active Leg Soreness Window or Feel-Wins Override notice */}
+      {(recommendation.sorenessWindow?.active || recommendation.twoOfThree?.feelOverrideNote) && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/[0.08] px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+          {recommendation.sorenessWindow?.active && (
+            <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-800 dark:text-amber-200">
+              {recommendation.sorenessWindow.label}
+            </span>
+          )}
+          {recommendation.twoOfThree?.feelOverrideNote && (
+            <span className="font-medium">{recommendation.twoOfThree.feelOverrideNote}</span>
+          )}
+        </div>
+      )}
 
       {/* Explicit 2-of-3 Morning Readiness Rule notice when triggered */}
       {recommendation.twoOfThree?.triggered && (

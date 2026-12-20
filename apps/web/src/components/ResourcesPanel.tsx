@@ -1,6 +1,29 @@
-import React from 'react';
-import { AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, BatteryCharging, Check, ShieldAlert } from 'lucide-react';
-import type { MorningResourcesSummary, ResourcesBand } from '@velolab/shared';
+import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowRight,
+  ArrowUpRight,
+  BatteryCharging,
+  Check,
+  RefreshCw,
+  ShieldAlert,
+} from 'lucide-react';
+import type {
+  MorningResourcesSummary,
+  ResourcesBand,
+  SleepOverrideSource,
+} from '@velolab/shared';
+import { api } from '../api';
+import { RadialGauge } from './RadialGauge';
+
+function formatSyncStamp(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const d = new Date(iso.includes('T') ? iso : `${iso.replace(' ', 'T')}Z`);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
 
 const BAND_STYLES: Record<
   ResourcesBand,
@@ -48,10 +71,81 @@ function barColor(score: number | null): string {
 
 export const ResourcesPanel: React.FC<{
   resources?: MorningResourcesSummary | null;
+  lastSyncedAt?: string | null;
+  onSyncComplete?: () => void;
   chartSelected?: boolean;
   onToggleChartSelect?: () => void;
-}> = ({ resources, chartSelected, onToggleChartSelect }) => {
+}> = ({ resources, lastSyncedAt, onSyncComplete, chartSelected, onToggleChartSelect }) => {
+  const [syncing, setSyncing] = useState(false);
+  const [syncErr, setSyncErr] = useState<string | null>(null);
+  const [sleepEditOpen, setSleepEditOpen] = useState(false);
+  const [sleepDate, setSleepDate] = useState('');
+  const [sleepHrs, setSleepHrs] = useState('8');
+  const [sleepMins, setSleepMins] = useState('15');
+  const [sleepSrc, setSleepSrc] = useState<SleepOverrideSource>('cpap');
+  const [sleepReason, setSleepReason] = useState('');
+  const [savingSleep, setSavingSleep] = useState(false);
+
   if (!resources) return null;
+
+  const openSleepEditor = () => {
+    const baseHrs = resources.sleepOverride?.effectiveHours ?? 8.0;
+    const h = Math.floor(baseHrs);
+    const m = Math.round((baseHrs - h) * 60);
+    setSleepDate(resources.date);
+    setSleepHrs(String(h));
+    setSleepMins(String(m));
+    setSleepSrc(resources.sleepOverride?.source ?? 'cpap');
+    setSleepReason(resources.sleepOverride?.reason ?? 'Split night — CPAP mask-on time');
+    setSleepEditOpen((prev) => !prev);
+  };
+
+  const handleSaveSleepOverride = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSleep(true);
+    setSyncErr(null);
+    try {
+      await api.setSleepOverride({
+        date: sleepDate || resources.date,
+        hours: Number(sleepHrs) || 0,
+        minutes: Number(sleepMins) || 0,
+        source: sleepSrc,
+        reason: sleepReason.trim() || null,
+      });
+      setSleepEditOpen(false);
+      onSyncComplete?.();
+    } catch (err) {
+      setSyncErr(err instanceof Error ? err.message : 'Failed to save sleep override');
+    } finally {
+      setSavingSleep(false);
+    }
+  };
+
+  const handleClearSleepOverride = async () => {
+    setSavingSleep(true);
+    try {
+      await api.setSleepOverride({ date: sleepDate || resources.date, clear: true });
+      setSleepEditOpen(false);
+      onSyncComplete?.();
+    } finally {
+      setSavingSleep(false);
+    }
+  };
+
+  const syncClock = formatSyncStamp(lastSyncedAt);
+
+  const handleSync = async () => {
+    setSyncing(true);
+    setSyncErr(null);
+    try {
+      await api.syncIntervalsWellness();
+      onSyncComplete?.();
+    } catch (err) {
+      setSyncErr(err instanceof Error ? err.message : 'Sync failed');
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const style = BAND_STYLES[resources.band];
   const hist = resources.history28d;
@@ -102,10 +196,14 @@ export const ResourcesPanel: React.FC<{
                 <Check className="h-3 w-3 stroke-[3]" />
               </button>
             )}
-            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+            <Link
+              to="/help#resources"
+              className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-600 transition hover:text-cyan-600 dark:text-slate-300 dark:hover:text-cyan-400"
+              title="Open Morning Resources in Metric Glossary"
+            >
               <BatteryCharging className="h-4 w-4 text-emerald-500" />
               Morning Resources
-            </span>
+            </Link>
             <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${style.bg}`}>
               {resources.bandLabel}
             </span>
@@ -118,42 +216,67 @@ export const ResourcesPanel: React.FC<{
             </span>
             <span className="text-[11px] text-slate-400">
               {resources.date} ({resources.timezone})
+              {syncClock ? ` · Synced ${syncClock}` : ''}
             </span>
+            <button
+              type="button"
+              onClick={handleSync}
+              disabled={syncing}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-bold text-slate-600 transition hover:border-cyan-500/50 hover:text-cyan-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:text-cyan-400"
+              title="Sync latest sleep, HRV, and RHR from Intervals.icu"
+            >
+              <RefreshCw className={`h-3 w-3 ${syncing ? 'animate-spin' : ''}`} />
+              {syncing ? 'Syncing…' : 'Sync'}
+            </button>
           </div>
-
-          <div className="mt-2 flex flex-wrap items-baseline gap-3">
-            <div className={`text-4xl font-black tracking-tight tabular-nums ${style.text}`}>
-              {resources.score}
-              <span className="ml-1 text-sm font-semibold text-slate-400">/100</span>
+          {syncErr && (
+            <div className="mt-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+              Sync note: {syncErr}
             </div>
+          )}
 
-            {resources.trendDelta7d != null && (
-              <span
-                className={`inline-flex items-center gap-0.5 rounded-lg px-2 py-0.5 text-xs font-bold tabular-nums ${
-                  resources.trendDelta7d >= 3
-                    ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
-                    : resources.trendDelta7d <= -3
-                      ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
-                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                }`}
-              >
-                {resources.trendDelta7d >= 3 ? (
-                  <ArrowUpRight className="h-3.5 w-3.5" />
-                ) : resources.trendDelta7d <= -3 ? (
-                  <ArrowDownRight className="h-3.5 w-3.5" />
-                ) : (
-                  <ArrowRight className="h-3.5 w-3.5" />
+          <div className="mt-3 flex flex-wrap items-center gap-4">
+            <RadialGauge
+              pct={resources.score}
+              color={style.bar}
+              size={84}
+              strokeWidth={7.5}
+              centerLabel={String(resources.score)}
+              centerSublabel="/100"
+              ariaLabel={`Morning Resources ${resources.score} out of 100 (${resources.bandLabel})`}
+            />
+
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                {resources.trendDelta7d != null && (
+                  <span
+                    className={`inline-flex items-center gap-0.5 rounded-lg px-2 py-0.5 text-xs font-bold tabular-nums ${
+                      resources.trendDelta7d >= 3
+                        ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                        : resources.trendDelta7d <= -3
+                          ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                          : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                    }`}
+                  >
+                    {resources.trendDelta7d >= 3 ? (
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    ) : resources.trendDelta7d <= -3 ? (
+                      <ArrowDownRight className="h-3.5 w-3.5" />
+                    ) : (
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    )}
+                    {resources.trendDelta7d > 0 ? '+' : ''}
+                    {resources.trendDelta7d} vs 7d avg ({resources.avg7d})
+                  </span>
                 )}
-                {resources.trendDelta7d > 0 ? '+' : ''}
-                {resources.trendDelta7d} vs 7d avg ({resources.avg7d})
-              </span>
-            )}
+              </div>
 
-            {resources.projection && (
-              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                {resources.projection.summaryLabel}
-              </span>
-            )}
+              {resources.projection && (
+                <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {resources.projection.summaryLabel}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Caps & Jeopardy Flags — always shown in plain language right beside the score */}
@@ -241,15 +364,21 @@ export const ResourcesPanel: React.FC<{
 
       {/* Four Always-Visible Component Bars */}
       <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-200/70 pt-3.5 sm:grid-cols-2 lg:grid-cols-4 dark:border-slate-800">
-        {resources.components.map((comp) => (
+        {resources.components.map((comp) => {
+          const glossarySlug = comp.key === 'load' ? 'recent_load' : comp.key;
+          return (
           <div key={comp.key} className="space-y-1">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-slate-800 dark:text-slate-100">
+              <Link
+                to={`/help#${glossarySlug}`}
+                className="font-bold text-slate-800 transition hover:text-cyan-600 dark:text-slate-100 dark:hover:text-cyan-400"
+                title={`Open ${comp.label} in Metric Glossary`}
+              >
                 {comp.label}{' '}
                 <span className="font-normal text-slate-400">
                   ({Math.round(comp.weight * 100)}%)
                 </span>
-              </span>
+              </Link>
               <span className="font-extrabold tabular-nums text-slate-900 dark:text-white">
                 {comp.score != null ? comp.score : '—'}
               </span>
@@ -267,14 +396,120 @@ export const ResourcesPanel: React.FC<{
               <strong className="text-slate-700 dark:text-slate-200">{comp.valueLabel}</strong> ·{' '}
               {comp.context}
             </div>
+            {comp.provenance && (
+              <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 dark:text-slate-500">
+                <span className="truncate">{comp.provenance}</span>
+                {comp.key === 'sleep' && (
+                  <button
+                    type="button"
+                    onClick={openSleepEditor}
+                    className="shrink-0 font-bold text-cyan-600 hover:underline dark:text-cyan-400"
+                    title="Enter CPAP mask-on time or manual sleep override (original watch value is preserved)"
+                  >
+                    {resources.sleepOverride ? 'Edit CPAP' : 'Fix / CPAP'}
+                  </button>
+                )}
+              </div>
+            )}
             {comp.flag && (
               <div className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
                 {comp.flag}
               </div>
             )}
           </div>
-        ))}
+          );
+        })}
       </div>
+
+      {/* 1-Step CPAP / Manual Sleep Override Drawer (non-destructive — watch value preserved) */}
+      {sleepEditOpen && (
+        <form
+          onSubmit={handleSaveSleepOverride}
+          className="mt-3 flex flex-wrap items-end gap-2.5 rounded-xl border border-indigo-500/35 bg-indigo-500/[0.06] p-3 text-xs"
+        >
+          <div className="w-full text-[11px] font-semibold text-indigo-900 dark:text-indigo-200">
+            Non-destructive Sleep Override — original watch value is preserved and never overwritten.
+          </div>
+          <label className="flex flex-col gap-0.5 text-[10px] font-bold uppercase text-slate-500">
+            Wake Date
+            <input
+              type="date"
+              value={sleepDate}
+              onChange={(e) => setSleepDate(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            />
+          </label>
+          <label className="flex flex-col gap-0.5 text-[10px] font-bold uppercase text-slate-500">
+            Source
+            <select
+              value={sleepSrc}
+              onChange={(e) => setSleepSrc(e.target.value as SleepOverrideSource)}
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            >
+              <option value="cpap">CPAP mask-on</option>
+              <option value="manual">Manual</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-0.5 text-[10px] font-bold uppercase text-slate-500">
+            Hours
+            <input
+              type="number"
+              min={1}
+              max={16}
+              value={sleepHrs}
+              onChange={(e) => setSleepHrs(e.target.value)}
+              className="w-14 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            />
+          </label>
+          <label className="flex flex-col gap-0.5 text-[10px] font-bold uppercase text-slate-500">
+            Min
+            <input
+              type="number"
+              min={0}
+              max={59}
+              value={sleepMins}
+              onChange={(e) => setSleepMins(e.target.value)}
+              className="w-14 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            />
+          </label>
+          <label className="flex min-w-[180px] flex-1 flex-col gap-0.5 text-[10px] font-bold uppercase text-slate-500">
+            Reason
+            <input
+              type="text"
+              value={sleepReason}
+              onChange={(e) => setSleepReason(e.target.value)}
+              placeholder="e.g. Split night — CPAP 8h19"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            />
+          </label>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="submit"
+              disabled={savingSleep}
+              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+            >
+              {savingSleep ? 'Saving…' : 'Apply'}
+            </button>
+            {resources.sleepOverride && (
+              <button
+                type="button"
+                disabled={savingSleep}
+                onClick={handleClearSleepOverride}
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-red-600 dark:border-slate-700 dark:text-slate-300"
+              >
+                Restore Watch
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSleepEditOpen(false)}
+              className="rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   );
 };

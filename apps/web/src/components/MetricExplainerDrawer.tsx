@@ -1,6 +1,11 @@
 import React, { useEffect } from 'react';
-import { X, Calculator, Sparkles, BookOpen, Gauge } from 'lucide-react';
-import { findBenchmarkBand, getMetricExplainer } from '@velolab/shared';
+import { Link } from 'react-router-dom';
+import { X, Calculator, Sparkles, BookOpen, Gauge, ExternalLink } from 'lucide-react';
+import {
+  findBenchmarkBand,
+  findGlossaryIdForMetricKey,
+  getMetricExplainer,
+} from '@velolab/shared';
 import { useApp } from '../context/AppContext';
 
 export const MetricExplainerDrawer: React.FC = () => {
@@ -185,6 +190,17 @@ export const MetricExplainerDrawer: React.FC = () => {
               <p className="mt-1 leading-relaxed text-slate-600 dark:text-slate-300">
                 {def.whyItMatters}
               </p>
+            </div>
+            <div className="pt-2">
+              <Link
+                to={`/help#${findGlossaryIdForMetricKey(activeExplainer.key)}`}
+                onClick={closeExplainer}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3.5 py-2 text-xs font-bold text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                Open full Glossary entry (live anchors &amp; caveats)
+                <ExternalLink className="h-3 w-3" />
+              </Link>
             </div>
           </div>
         </div>

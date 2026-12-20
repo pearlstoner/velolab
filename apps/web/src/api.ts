@@ -8,6 +8,7 @@ import type {
   ChartScaleMode,
   ChartSeriesResponse,
   CoachingReport,
+  CustomExercise,
   DailyWellness,
   GoalsSummary,
   ImpliedProfileMetrics,
@@ -16,7 +17,9 @@ import type {
   MmpPoint,
   MonodCpModel,
   MorningLegsFeel,
+  MorningOverallFeel,
   MorningResourcesSummary,
+  MuscleGroup,
   NextWorkoutRecommendation,
   PeriodComparison,
   PeriodSummary,
@@ -24,6 +27,8 @@ import type {
   PmcPoint,
   PriorBlockState,
   ProfileSnapshot,
+  QuickFindItem,
+  QuickFindLogEntry,
   RecoveryEstimate,
   RecoveryPerformanceComparison,
   RideCpMetrics,
@@ -31,6 +36,7 @@ import type {
   RiderSex,
   SchedulePattern,
   SegmentAnalytics,
+  SleepOverrideSource,
   StrengthExercise,
   WellnessBaseline,
   WorkoutLap,
@@ -394,10 +400,86 @@ export const api = {
       method: 'DELETE',
     }),
 
-  setMorningFeel: (feel: MorningLegsFeel | null, date?: string) =>
-    fetchJson<{ date: string; feel: MorningLegsFeel | null }>('/api/wellness/feel', {
+  setMorningFeel: (
+    feel: MorningLegsFeel | null | undefined,
+    date?: string,
+    overall?: MorningOverallFeel | null
+  ) =>
+    fetchJson<{
+      date: string;
+      feel: MorningLegsFeel | null;
+      overall: MorningOverallFeel | null;
+    }>('/api/wellness/feel', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ feel, date }),
+      body: JSON.stringify({
+        ...(feel !== undefined ? { feel } : {}),
+        ...(overall !== undefined ? { overall } : {}),
+        date,
+      }),
     }),
+
+  setSleepOverride: (payload: {
+    date?: string;
+    hours?: number;
+    minutes?: number;
+    source?: SleepOverrideSource;
+    reason?: string | null;
+    clear?: boolean;
+  }) =>
+    fetchJson<{
+      date: string;
+      wellness: DailyWellness | null;
+      resources: MorningResourcesSummary;
+      baseline: WellnessBaseline;
+    }>('/api/wellness/sleep-override', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  searchQuickFind: (query: string) =>
+    fetchJson<{ query: string; total: number; items: QuickFindItem[] }>(
+      `/api/search?q=${encodeURIComponent(query)}`
+    ),
+
+  logQuickFind: (payload: {
+    query: string;
+    selectedCategory?: string | null;
+    selectedTitle?: string | null;
+    selectedPath?: string | null;
+    resultCount?: number;
+  }) =>
+    fetchJson<{ entry: QuickFindLogEntry }>('/api/search/log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getQuickFindLogs: () => fetchJson<{ logs: QuickFindLogEntry[] }>('/api/search/logs'),
+
+  listCustomExercises: () => fetchJson<{ exercises: CustomExercise[] }>('/api/exercises'),
+
+  saveCustomExercise: (payload: {
+    name: string;
+    muscleGroup: MuscleGroup;
+    equipment?: string | null;
+    isBodyweight?: boolean;
+    isUnilateral?: boolean;
+  }) =>
+    fetchJson<{ exercise: CustomExercise; exercises: CustomExercise[] }>('/api/exercises', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  logDailyWeight: (payload: { date?: string; weightKg?: number; targetWeightKg?: number }) =>
+    fetchJson<{ date: string; wellness: DailyWellness | null; targetWeightKg: number }>(
+      '/api/wellness/weight',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
 };

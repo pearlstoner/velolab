@@ -3,14 +3,17 @@ import { Link, useLocation } from 'react-router-dom';
 import {
   Calendar,
   FileUp,
+  HelpCircle,
   Moon,
   Ruler,
+  Search,
   Sun,
   Upload,
 } from 'lucide-react';
 import { type DatePreset, useApp } from '../context/AppContext';
 import { ImportModal } from './ImportModal';
 import { MetricExplainerDrawer } from './MetricExplainerDrawer';
+import { QuickFindModal } from './QuickFindModal';
 
 const PRESETS: { key: Exclude<DatePreset, 'custom'>; label: string }[] = [
   { key: '7d', label: '7D' },
@@ -36,11 +39,24 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   } = useApp();
 
   const [customOpen, setCustomOpen] = useState(false);
+  const [quickFindOpen, setQuickFindOpen] = useState(false);
   const [draftStart, setDraftStart] = useState(dateRange.startDate);
   const [draftEnd, setDraftEnd] = useState(dateRange.endDate);
   const [globalDragOver, setGlobalDragOver] = useState(false);
   const dragCounter = useRef(0);
   const customPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  // Global ⌘K / Ctrl+K shortcut for Quick-Find
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickFindOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     setDraftStart(dateRange.startDate);
@@ -173,13 +189,27 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
             <nav className="flex items-center gap-1">
               {[
-                { to: '/', label: 'Dashboard' },
-                { to: '/cross-training', label: 'Strength & Hikes' },
-                { to: '/map', label: 'World Map' },
-                { to: '/compare', label: 'Compare Lab' },
-                { to: '/profile', label: 'Profile' },
+                { to: '/', label: 'Today', match: (p: string) => p === '/' },
+                {
+                  to: '/activities',
+                  label: 'Activities',
+                  match: (p: string) =>
+                    p.startsWith('/activities') ||
+                    p.startsWith('/cross-training') ||
+                    p.startsWith('/workouts/'),
+                },
+                {
+                  to: '/analytics',
+                  label: 'Analytics',
+                  match: (p: string) =>
+                    p.startsWith('/analytics') ||
+                    p.startsWith('/chart') ||
+                    p.startsWith('/compare'),
+                },
+                { to: '/map', label: 'Map', match: (p: string) => p.startsWith('/map') },
+                { to: '/profile', label: 'Profile', match: (p: string) => p.startsWith('/profile') },
               ].map((item) => {
-                const active = location.pathname === item.to;
+                const active = item.match(location.pathname);
                 return (
                   <Link
                     key={item.to}
@@ -199,6 +229,34 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
           {/* Right Controls */}
           <div className="flex flex-wrap items-center gap-2">
+            {/* Quick-Find (⌘K) trigger */}
+            <button
+              type="button"
+              onClick={() => setQuickFindOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100/80 px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition hover:border-cyan-500/50 hover:text-cyan-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-cyan-400"
+              title="Quick-Find (⌘K / Ctrl+K)"
+            >
+              <Search className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Search</span>
+              <kbd className="hidden rounded border border-slate-300/80 bg-white px-1 py-0.2 text-[10px] font-bold text-slate-500 md:inline-block dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400">
+                ⌘K
+              </kbd>
+            </button>
+
+            {/* Help & Metric Glossary */}
+            <Link
+              to="/help"
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                location.pathname === '/help'
+                  ? 'border-cyan-500/50 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300'
+                  : 'border-slate-200 bg-slate-100/80 text-slate-600 hover:border-cyan-500/50 hover:text-cyan-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-cyan-400'
+              }`}
+              title="Metric Glossary & 5-Screen Tutorial"
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Help</span>
+            </Link>
+
             {/* Date Range Bar (shown on Dashboard) */}
             {location.pathname === '/' && (
               <div className="relative flex flex-wrap items-center rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-900/90">
@@ -345,6 +403,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       {/* Drawers & Modals */}
       <MetricExplainerDrawer />
       <ImportModal />
+      <QuickFindModal open={quickFindOpen} onClose={() => setQuickFindOpen(false)} />
     </div>
   );
 };

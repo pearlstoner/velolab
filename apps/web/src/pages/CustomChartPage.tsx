@@ -4,6 +4,10 @@ import type { EChartsOption } from 'echarts';
 import {
   ArrowLeft,
   Bookmark,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  HelpCircle,
   LineChart,
   Loader2,
   Plus,
@@ -27,6 +31,7 @@ const ALL_METRIC_IDS: ChartMetricId[] = [
   'resources',
   'rhr',
   'dailyLoad',
+  'srpeLoad',
   'ctl',
   'atl',
   'tsb',
@@ -36,6 +41,102 @@ const ALL_METRIC_IDS: ChartMetricId[] = [
   'ef',
   'decoupling',
 ];
+
+const METRIC_PLAIN_GUIDE: Record<
+  ChartMetricId,
+  { whatItIs: string; implication: string; glossaryId: string }
+> = {
+  load7d: {
+    whatItIs: 'Total training stress (TSS) from rides, strength, and hikes over the past 7 days.',
+    implication:
+      'Sustained spikes well above your normal weekly load mean fatigue is stacking up — pair with HRV/Sleep to see if you are absorbing it.',
+    glossaryId: 'atl',
+  },
+  hrv: {
+    whatItIs: 'Overnight Heart Rate Variability — how recovered your nervous system is.',
+    implication:
+      'Staying inside or above your green baseline band means you are absorbing training; 2+ nights below band is a clear signal to ease up.',
+    glossaryId: 'hrv',
+  },
+  sleep: {
+    whatItIs: 'Total hours slept each night (using your CPAP override when entered, otherwise watch sleep).',
+    implication:
+      'Consistent 7.5h+ nights power recovery and adaptation; nights under 6h cap your daily capacity and make hard workouts counterproductive.',
+    glossaryId: 'sleep',
+  },
+  resources: {
+    whatItIs: 'Your 0–100 Morning Resources capacity score combining sleep, HRV, RHR, and recent load.',
+    implication:
+      'Above 65 means you can train normally; dipping into the 40s–50s means scale back intensity or take a rest day.',
+    glossaryId: 'resources',
+  },
+  rhr: {
+    whatItIs: 'Overnight resting heart rate while asleep (lower is generally calmer).',
+    implication:
+      'A jump of +3 to +5 bpm above your normal baseline often flags dehydration, poor recovery, or early illness before you feel it.',
+    glossaryId: 'rhr',
+  },
+  dailyLoad: {
+    whatItIs: 'Single-day training load (TSS) from cycling, strength, and hikes.',
+    implication:
+      'Healthy weeks look like peaks separated by low/zero rest days — flat moderate load every day builds fatigue without big fitness gains.',
+    glossaryId: 'np_if_tss',
+  },
+  srpeLoad: {
+    whatItIs: 'Subjective internal load (your 1–10 RPE rating × session minutes).',
+    implication:
+      'Captures how hard gym sessions and rides actually felt to your body — especially useful when leg lifting feels much harder than its TSS.',
+    glossaryId: 'srpe_load',
+  },
+  ctl: {
+    whatItIs: 'Fitness (42-day rolling average of daily TSS) — your long-term durability base.',
+    implication:
+      'A gentle upward slope (+3 to +6 pts/week) builds durable endurance; climbing too fast risks burnout or injury.',
+    glossaryId: 'ctl',
+  },
+  atl: {
+    whatItIs: 'Fatigue (7-day rolling average of daily TSS) — how much recent stress is in your legs.',
+    implication:
+      'Rises sharply after big blocks and drops quickly with 2–3 easy or rest days.',
+    glossaryId: 'atl',
+  },
+  tsb: {
+    whatItIs: 'Form (Fitness minus Fatigue) — negative during build blocks, positive when freshening up.',
+    implication:
+      'Do not panic at negative Form during a build week as long as sleep, HRV, and legs agree; aim to let Form bounce back toward 0 on rest/deload weeks.',
+    glossaryId: 'tsb',
+  },
+  nonActivitySteps: {
+    whatItIs: 'Daily life walking steps with logged hikes subtracted so hikes are never double-counted.',
+    implication:
+      'Very high daily walking days (>12k–16k non-workout steps) quietly drain leg recovery even on "rest" days.',
+    glossaryId: 'recent_load',
+  },
+  steps: {
+    whatItIs: 'Total daily steps recorded by your watch (including hikes and walks).',
+    implication:
+      'Shows overall daily movement; compare with Non-Activity Steps to separate life movement from logged hikes.',
+    glossaryId: 'recent_load',
+  },
+  weight: {
+    whatItIs: 'Body weight over time (from scale/Intervals.icu weigh-ins or profile checkpoints).',
+    implication:
+      'A gradual downward drift (~0.5 lb/wk) improves W/kg safely; dropping faster than ~1 lb/wk risks losing muscle mass.',
+    glossaryId: 'w_per_kg',
+  },
+  ef: {
+    whatItIs: 'Efficiency Factor (watts produced per heartbeat) on cycling rides.',
+    implication:
+      'When EF trends upward across similar Zone 2 rides over weeks, your aerobic engine is genuinely getting stronger.',
+    glossaryId: 'ef',
+  },
+  decoupling: {
+    whatItIs: 'Cardiac Drift (Pa:Hr %) — how much heart rate rose relative to power in the 2nd half of a ride.',
+    implication:
+      'Under 5% on steady Zone 2 rides shows strong aerobic durability; higher drift points to indoor heat, dehydration, or fatigue.',
+    glossaryId: 'decoupling',
+  },
+};
 
 const RANGE_OPTIONS: Array<{ value: ChartRangeOption; label: string }> = [
   { value: '7', label: '7d' },
@@ -133,6 +234,7 @@ export const CustomChartPage: React.FC = () => {
   const [showAnchorMarkers, setShowAnchorMarkers] = useState(true);
   const [showJeopardyFlags, setShowJeopardyFlags] = useState(true);
   const [showCalibrating, setShowCalibrating] = useState(true);
+  const [guideOpen, setGuideOpen] = useState(true);
 
   const [data, setData] = useState<ChartSeriesResponse | null>(null);
   const [presets, setPresets] = useState<ChartPreset[]>([]);
@@ -624,7 +726,11 @@ export const CustomChartPage: React.FC = () => {
                 type="button"
                 onClick={() => toggleMetric(id)}
                 disabled={!hasPoints && !active}
-                title={def ? `${def.label} (${def.unit}) · ${def.source}` : id}
+                title={
+                  def
+                    ? `${def.label} (${def.unit}) — ${METRIC_PLAIN_GUIDE[id].whatItIs}`
+                    : id
+                }
                 className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
                   active
                     ? 'border-transparent text-white shadow-xs'
@@ -672,6 +778,63 @@ export const CustomChartPage: React.FC = () => {
 
       {/* Main Chart Card */}
       <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+        {/* Layman's Guide to Reading the Chart */}
+        <div className="mb-3 rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-950/60">
+          <button
+            type="button"
+            onClick={() => setGuideOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 text-left font-bold text-slate-700 dark:text-slate-200"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <HelpCircle className="h-3.5 w-3.5 text-cyan-500" />
+              How to read this chart ({mode === 'normalized' ? 'Normalized mode' : 'Raw values mode'})
+            </span>
+            {guideOpen ? (
+              <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            )}
+          </button>
+          {guideOpen && (
+            <div className="mt-2 space-y-1.5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+              {mode === 'normalized' ? (
+                <p>
+                  <strong className="text-slate-900 dark:text-white">Normalized scale (σ vs. Baseline):</strong>{' '}
+                  Puts different units (hours, ms, TSS) on one shared vertical scale so you can spot patterns at a glance.{' '}
+                  <strong>0.0σ</strong> is your personal average, the{' '}
+                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                    green band (−1σ to +1σ)
+                  </span>{' '}
+                  is your normal day-to-day range, and dipping below <strong>−1σ</strong> means noticeably below normal.
+                  Switch to <strong>Raw</strong> anytime to see exact units.
+                </p>
+              ) : (
+                <p>
+                  <strong className="text-slate-900 dark:text-white">Raw values mode:</strong>{' '}
+                  Shows each metric in its exact native unit (hours, ms, bpm, TSS). Great for checking exact numbers on 1–2 metrics at a time.
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                <span>
+                  <strong className="text-orange-500">┆ Hard</strong> = hard bike session
+                </span>
+                <span>
+                  <strong className="text-pink-500">┆ Legs</strong> = lower-body strength
+                </span>
+                <span>
+                  <strong className="text-sky-500">┆ Anchor</strong> = FTP/LTHR/LT1 change
+                </span>
+                <span>
+                  <strong className="text-red-500">│ ⚠</strong> = systemic jeopardy flag
+                </span>
+                <span>
+                  <strong className="text-slate-600 dark:text-slate-300">Shaded area</strong> = PMC still calibrating
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+
         {loading && !data ? (
           <div className="flex h-[380px] flex-col items-center justify-center gap-2 text-slate-500">
             <Loader2 className="h-7 w-7 animate-spin text-cyan-500" />
@@ -744,6 +907,64 @@ export const CustomChartPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Plain-English Breakdown of Currently Plotted Metrics */}
+      {data && selectedMetrics.length > 0 && (
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Currently Plotted — What Each Line Means &amp; What It Implies
+            </h2>
+            <Link
+              to="/help"
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-600 hover:underline dark:text-cyan-400"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              All 23 metrics in Glossary →
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {selectedMetrics.map((id) => {
+              const def = data.series[id];
+              const guide = METRIC_PLAIN_GUIDE[id];
+              if (!def || !guide) return null;
+              return (
+                <div
+                  key={id}
+                  className="rounded-xl border border-slate-200/70 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/50"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: def.color }}
+                      />
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {def.label}{' '}
+                        <span className="font-normal text-slate-400">({def.unit})</span>
+                      </span>
+                    </div>
+                    <Link
+                      to={`/help#${guide.glossaryId}`}
+                      className="shrink-0 text-[10px] font-bold text-cyan-600 hover:underline dark:text-cyan-400"
+                    >
+                      Glossary →
+                    </Link>
+                  </div>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-700 dark:text-slate-200">
+                    <strong className="font-semibold text-slate-900 dark:text-white">What it is:</strong>{' '}
+                    {guide.whatItIs}
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                    <strong className="font-semibold text-cyan-700 dark:text-cyan-300">Implication:</strong>{' '}
+                    {guide.implication}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

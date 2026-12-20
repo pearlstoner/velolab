@@ -1636,6 +1636,8 @@ export const DashboardPage: React.FC = () => {
         {/* Morning Resources Score (0-100 positive framing with weakest-link caps & projection) */}
         <ResourcesPanel
           resources={overview?.resources}
+          lastSyncedAt={wellnessBaseline?.lastSyncedAt}
+          onSyncComplete={refreshData}
           chartSelected={selectedChartMetrics.includes('resources')}
           onToggleChartSelect={() => toggleChartMetric('resources')}
         />
@@ -1742,12 +1744,12 @@ export const DashboardPage: React.FC = () => {
                 }
                 sublabel={
                   wellnessBaseline.hrvBandLow != null && wellnessBaseline.hrvBandHigh != null
-                    ? `Band ${Math.round(wellnessBaseline.hrvBandLow)}–${Math.round(wellnessBaseline.hrvBandHigh)} ms · RHR ${
+                    ? `${wellnessBaseline.latestHrvDate ?? wellnessBaseline.latestDate ?? ''} · ${wellnessBaseline.latestHrvSource ?? 'Intervals.icu'} · Band ${Math.round(wellnessBaseline.hrvBandLow)}–${Math.round(wellnessBaseline.hrvBandHigh)} ms · RHR ${
                         wellnessBaseline.latestRestingHr != null
                           ? `${Math.round(wellnessBaseline.latestRestingHr)} bpm`
                           : '—'
                       }`
-                    : wellnessBaseline.latestDate ?? 'Synced via Intervals.icu'
+                    : `${wellnessBaseline.latestHrvDate ?? wellnessBaseline.latestDate ?? ''} · ${wellnessBaseline.latestHrvSource ?? 'Intervals.icu'}`
                 }
                 accentColor="#10b981"
                 sparkline={{
@@ -1789,11 +1791,39 @@ export const DashboardPage: React.FC = () => {
                     : undefined
                 }
                 sublabel={
-                  wellnessBaseline.latestDate
-                    ? `${wellnessBaseline.latestDate} · Target 7.5h`
-                    : 'Synced via Intervals.icu'
+                  wellnessBaseline.latestSleepNightLabel
+                    ? `Last night (${wellnessBaseline.latestSleepNightLabel}) · ${wellnessBaseline.latestSleepSource ?? 'Intervals.icu'}`
+                    : wellnessBaseline.latestDate
+                      ? `${wellnessBaseline.latestDate} · ${wellnessBaseline.latestSleepSource ?? 'Intervals.icu'}`
+                      : 'Synced via Intervals.icu'
                 }
                 accentColor="#6366f1"
+                gauge={
+                  wellnessBaseline.latestSleepHours != null
+                    ? {
+                        pct: Math.min(
+                          100,
+                          Math.round(
+                            (wellnessBaseline.latestSleepHours / (profile.sleepNeedHours ?? 7.5)) *
+                              100
+                          )
+                        ),
+                        color:
+                          wellnessBaseline.latestSleepHours >= (profile.sleepNeedHours ?? 7.5) * 0.95
+                            ? '#10b981'
+                            : wellnessBaseline.latestSleepHours >= 6.0
+                              ? '#06b6d4'
+                              : '#f59e0b',
+                        centerLabel: `${Math.min(
+                          100,
+                          Math.round(
+                            (wellnessBaseline.latestSleepHours / (profile.sleepNeedHours ?? 7.5)) *
+                              100
+                          )
+                        )}%`,
+                      }
+                    : undefined
+                }
                 sparkline={{
                   values: spark28Sleep,
                   color: '#6366f1',

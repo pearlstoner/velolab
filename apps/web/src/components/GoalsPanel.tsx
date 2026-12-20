@@ -1,13 +1,16 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, Dumbbell, Scale, Target, TrendingUp } from 'lucide-react';
 import {
   convertWeight,
   formatWeight,
+  lbToKg,
   weightUnit,
   type GoalsSummary,
   type UnitSystem,
 } from '@velolab/shared';
+import { api } from '../api';
+import { useApp } from '../context/AppContext';
 import { ChartInfoButton } from './ChartInfoButton';
 
 interface GoalsPanelProps {
@@ -16,11 +19,44 @@ interface GoalsPanelProps {
 }
 
 export const GoalsPanel: React.FC<GoalsPanelProps> = ({ goals, units }) => {
+  const { refreshData } = useApp();
+  const [weighInOpen, setWeighInOpen] = useState(false);
+  const [weighInDismissed, setWeighInDismissed] = useState(false);
+  const [weightDraft, setWeightDraft] = useState('');
+  const [savingWeight, setSavingWeight] = useState(false);
+
   if (!goals) return null;
 
   const u = weightUnit(units);
   const targetRateLabel = units === 'imperial' ? '~0.5 lb/wk' : '~0.25 kg/wk';
   const maxSafeRateLabel = units === 'imperial' ? '1.1 lb/wk' : '0.5 kg/wk';
+
+  const targetKg = goals.targetWeightKg ?? 77.1; // 170 lb default Lighter goal
+  const remainingKg = Math.max(0, Math.round((goals.currentWeightKg - targetKg) * 10) / 10);
+  const startKg = goals.earliestWeightKg ?? goals.currentWeightKg;
+  const totalSpanKg = Math.max(0.5, startKg - targetKg);
+  const progressPct =
+    startKg > targetKg
+      ? Math.max(0, Math.min(100, Math.round(((startKg - goals.currentWeightKg) / totalSpanKg) * 100)))
+      : goals.currentWeightKg <= targetKg
+        ? 100
+        : 0;
+
+  const handleLogWeight = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = Number(weightDraft);
+    if (!Number.isFinite(num) || num <= 0) return;
+    const kg = units === 'imperial' ? lbToKg(num) : num;
+    setSavingWeight(true);
+    try {
+      await api.logDailyWeight({ weightKg: Math.round(kg * 10) / 10 });
+      setWeighInOpen(false);
+      setWeightDraft('');
+      refreshData();
+    } finally {
+      setSavingWeight(false);
+    }
+  };
 
   const weeklyRateDisplay =
     goals.weeklyRateKg != null
@@ -118,11 +154,91 @@ export const GoalsPanel: React.FC<GoalsPanelProps> = ({ goals, units }) => {
               </>
             ) : (
               <>
-                Target <strong className="font-semibold">{targetRateLabel}</strong> (guardrail &le;{' '}
-                {maxSafeRateLabel}). Log periodic weight in Profile or Intervals.icu to track rate.
+                No trend yet — log weekly weigh-ins to track pace (target{' '}
+                <strong className="font-semibold">{targetRateLabel}</strong>, guardrail &le;{' '}
+                {maxSafeRateLabel}).
               </>
             )}
           </p>
+
+          {/* Lighter Goal Progress (e.g. 184 -> 170 lb) + Gentle Weekly Weigh-In */}
+          <div className="mt-2.5 rounded-lg border border-slate-200/80 bg-white/80 p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-900/70">
+            <div className="flex items-center justify-between gap-2 tabular-nums">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                Goal: {formatWeight(goals.currentWeightKg, units)} → {formatWeight(targetKg, units)}
+              </span>
+              <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                {remainingKg > 0
+                  ? `${Math.round(convertWeight(remainingKg, units) * 10) / 10} ${u} to go`
+                  : 'At goal'}
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+              <div
+                className="h-full rounded-full bg-emerald-500 transition-all"
+                style={{ width: `${Math.max(4, progressPct)}%` }}
+              />
+            </div>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10px] text-slate-400">
+                {goals.lastWeighInDate
+                  ? `Last weigh-in: ${goals.lastWeighInDate}`
+                  : 'No scale weigh-in yet'}
+              </span>
+              {!weighInOpen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWeightDraft(convertWeight(goals.currentWeightKg, units).toFixed(1));
+                    setWeighInOpen(true);
+                  }}
+                  className="text-[10px] font-bold text-cyan-600 hover:underline dark:text-cyan-400"
+                >
+                  {goals.weighInDue && !weighInDismissed ? 'Weekly weigh-in →' : '+ Log weigh-in'}
+                </button>
+              )}
+            </div>
+            {goals.weighInDue && !weighInDismissed && !weighInOpen && (
+              <div className="mt-1.5 flex items-center justify-between gap-2 rounded-md bg-cyan-500/[0.08] px-2 py-1 text-[10px] text-cyan-800 dark:text-cyan-200">
+                <span>Gentle weekly check-in — log today&apos;s weight (feeds W/kg &amp; BW lifts).</span>
+                <button
+                  type="button"
+                  onClick={() => setWeighInDismissed(true)}
+                  className="shrink-0 font-bold opacity-70 hover:opacity-100"
+                >
+                  Later
+                </button>
+              </div>
+            )}
+            {weighInOpen && (
+              <form onSubmit={handleLogWeight} className="mt-2 flex items-center gap-1.5">
+                <input
+                  type="number"
+                  step="0.1"
+                  min={units === 'imperial' ? 75 : 35}
+                  max={units === 'imperial' ? 500 : 250}
+                  value={weightDraft}
+                  onChange={(e) => setWeightDraft(e.target.value)}
+                  className="w-20 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-bold tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+                <span className="text-[10px] text-slate-400">{u}</span>
+                <button
+                  type="submit"
+                  disabled={savingWeight}
+                  className="rounded-md bg-emerald-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  {savingWeight ? 'Saving…' : 'Save'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWeighInOpen(false)}
+                  className="text-[10px] font-semibold text-slate-400 hover:text-slate-600"
+                >
+                  Cancel
+                </button>
+              </form>
+            )}
+          </div>
         </div>
 
         {/* 2) Fitter: W/kg Decomposition */}

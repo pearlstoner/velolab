@@ -46,11 +46,31 @@ export function getNormalizedSets(ex: StrengthExercise): StrengthSetDetail[] {
   }));
 }
 
+export function effectiveSetLoadKg(
+  ex: StrengthExercise,
+  set: StrengthSetDetail,
+  fallbackBodyweightKg?: number | null
+): number | null {
+  if (ex.isBodyweight) {
+    const bw = ex.bodyweightKg ?? fallbackBodyweightKg ?? null;
+    if (bw != null && bw > 0) {
+      const added = set.weightKg != null && Number.isFinite(set.weightKg) && set.weightKg > 0 ? set.weightKg : 0;
+      return Math.round((bw + added) * 10) / 10;
+    }
+    return set.weightKg;
+  }
+  return set.weightKg;
+}
+
 /**
  * Evaluates a workout's strength exercises, excluding any implausible sets (e.g. 1,212 reps)
  * from volume and rep-average calculations while reporting them cleanly for user review.
+ * Honors bodyweight (bodyweightKg + added load) and unilateral per-side (×2 sides) conventions.
  */
-export function computeCleanStrengthStats(exercises: StrengthExercise[]): CleanStrengthStats {
+export function computeCleanStrengthStats(
+  exercises: StrengthExercise[],
+  fallbackBodyweightKg?: number | null
+): CleanStrengthStats {
   let totalCleanSets = 0;
   let totalCleanVolumeKg = 0;
   const cleanRepsList: number[] = [];
@@ -58,22 +78,24 @@ export function computeCleanStrengthStats(exercises: StrengthExercise[]): CleanS
 
   for (const ex of exercises) {
     const sets = getNormalizedSets(ex);
+    const sideMultiplier = ex.isUnilateral ? 2 : 1;
     sets.forEach((s, idx) => {
-      const check = isPlausibleStrengthSet(s.reps, s.weightKg);
+      const effLoad = effectiveSetLoadKg(ex, s, fallbackBodyweightKg);
+      const check = isPlausibleStrengthSet(s.reps, effLoad);
       if (!check.valid) {
         flaggedSets.push({
           exerciseName: ex.name || 'Exercise',
           setIndex: idx + 1,
           reps: s.reps,
-          weightKg: s.weightKg,
+          weightKg: effLoad,
           reason: check.reason ?? 'Implausible set value',
         });
         return;
       }
       totalCleanSets += 1;
       cleanRepsList.push(s.reps);
-      if (s.weightKg != null && s.weightKg > 0) {
-        totalCleanVolumeKg += s.reps * s.weightKg;
+      if (effLoad != null && effLoad > 0) {
+        totalCleanVolumeKg += s.reps * effLoad * sideMultiplier;
       }
     });
   }

@@ -6,6 +6,27 @@ import {
   type MetricKey,
 } from '@velolab/shared';
 import { useApp } from '../context/AppContext';
+import { RadialGauge } from './RadialGauge';
+
+/** Plain-English one-line acronym reminders so every tile passes the Stranger Test */
+const ACRONYM_HINTS: Partial<Record<MetricKey, string>> = {
+  tsb: 'Training Stress Balance · Fitness minus Fatigue',
+  ctl: 'Chronic Training Load · 42-day fitness base',
+  atl: 'Acute Training Load · 7-day recent fatigue',
+  tss: 'Training Stress Score · Ride load vs FTP',
+  normalized_power: 'Normalized Power · Weighted steady-equivalent watts',
+  intensity_factor: 'Intensity Factor · Normalized Power ÷ FTP',
+  efficiency_factor: 'Efficiency Factor · Watts per heartbeat',
+  aerobic_decoupling: 'Cardiac Drift (Pa:Hr) · 1st vs 2nd half HR rise',
+  hrv: 'Heart Rate Variability · Overnight recovery tone',
+  avg_hr: 'Heart Rate · Beats per minute vs LTHR',
+  w_per_kg: 'Power-to-Weight · Watts per kilogram',
+  variability_index: 'Variability Index · NP ÷ Avg Power (pacing steadiness)',
+  eftp: 'Estimated FTP · Sustained threshold estimate',
+  vo2max: 'Max Oxygen Uptake · Aerobic ceiling estimate',
+  acwr: 'Acute:Chronic Ratio · 7-day vs 42-day load spike',
+  bikescore: 'CP-Based Stress · Skiba Critical Power load',
+};
 
 interface SparklineConfig {
   /** Up to 28 daily numeric points (null gaps allowed) */
@@ -25,6 +46,8 @@ interface MetricCardProps {
   badge?: { text: string; color: string };
   accentColor?: string;
   sparkline?: SparklineConfig;
+  /** Optional restrained radial ring for bounded 0-100% metrics (e.g. Sleep % of need) */
+  gauge?: { pct: number; color: string; centerLabel?: string };
   /** Optional multi-select toggle for the Custom Metric Chart */
   chartSelected?: boolean;
   onToggleChartSelect?: () => void;
@@ -108,12 +131,14 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   badge,
   accentColor,
   sparkline,
+  gauge,
   chartSelected,
   onToggleChartSelect,
   context,
 }) => {
   const { openExplainer } = useApp();
   const explainer = getMetricExplainer(metricKey);
+  const acronymHint = ACRONYM_HINTS[metricKey];
 
   return (
     <div
@@ -132,10 +157,17 @@ export const MetricCard: React.FC<MetricCardProps> = ({
           : 'border-slate-200/80 dark:border-slate-800/90'
       }`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-          {label ?? explainer.shortLabel}
-        </span>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <span className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            {label ?? explainer.shortLabel}
+          </span>
+          {acronymHint && (
+            <span className="block truncate text-[10px] font-medium text-slate-400 dark:text-slate-500">
+              {acronymHint}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-1">
           {onToggleChartSelect && (
             <button
@@ -164,22 +196,34 @@ export const MetricCard: React.FC<MetricCardProps> = ({
         </div>
       </div>
 
-      <div className="mt-2 flex items-end justify-between gap-2">
-        <div className="min-w-0 flex flex-wrap items-baseline gap-2">
-          <span
-            className="text-2xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white"
-            style={accentColor ? { color: accentColor } : undefined}
-          >
-            {value}
-          </span>
-          {badge && (
-            <span
-              className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
-              style={{ backgroundColor: `${badge.color}20`, color: badge.color }}
-            >
-              {badge.text}
-            </span>
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          {gauge && (
+            <RadialGauge
+              pct={gauge.pct}
+              color={gauge.color}
+              size={44}
+              strokeWidth={4.5}
+              centerLabel={gauge.centerLabel}
+              ariaLabel={`${label ?? explainer.shortLabel}: ${Math.round(gauge.pct)}%`}
+            />
           )}
+          <div className="min-w-0 flex flex-wrap items-baseline gap-2">
+            <span
+              className="text-2xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white"
+              style={accentColor ? { color: accentColor } : undefined}
+            >
+              {value}
+            </span>
+            {badge && (
+              <span
+                className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                style={{ backgroundColor: `${badge.color}20`, color: badge.color }}
+              >
+                {badge.text}
+              </span>
+            )}
+          </div>
         </div>
         {sparkline && <InlineSparkline config={sparkline} />}
       </div>
