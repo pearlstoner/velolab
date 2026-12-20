@@ -1787,7 +1787,7 @@ describe('Power & Physiological Analytics', () => {
     const mkWell = (
       date: string,
       morningFeel: DailyWellness['morningFeel'],
-      morningOverallFeel: DailyWellness['morningOverallFeel']
+      morningOverall: DailyWellness['morningOverall']
     ): DailyWellness => ({
       date,
       sleepSecs: 8 * 3600,
@@ -1800,7 +1800,7 @@ describe('Power & Physiological Analytics', () => {
       steps: 7000,
       readiness: 85,
       morningFeel,
-      morningOverallFeel,
+      morningOverall,
       source: 'manual',
       updatedAt: `${date}T08:00:00Z`,
     });

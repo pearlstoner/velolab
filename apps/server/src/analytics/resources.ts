@@ -1,18 +1,27 @@
-import type {
-  DailyWellness,
-  MorningResourcesSummary,
-  NextWorkoutRecommendation,
-  PmcPoint,
-  ProfileSnapshot,
-  ResourcesBand,
-  ResourcesComponentScore,
-  ResourcesConfidence,
-  ResourcesHistoryPoint,
-  ResourcesProjection,
-  WorkoutSummary,
+import {
+  computeCleanStrengthStats,
+  type DailyWellness,
+  type LegSorenessWindow,
+  type MorningResourcesSummary,
+  type NextWorkoutRecommendation,
+  type PmcPoint,
+  type ProfileSnapshot,
+  type ResourcesBand,
+  type ResourcesComponentScore,
+  type ResourcesConfidence,
+  type ResourcesHistoryPoint,
+  type ResourcesProjection,
+  type SleepOverrideSource,
+  type WorkoutSummary,
 } from '@velolab/shared';
 import { effectiveWorkoutTss, isHardSessionForLoad } from './pmc.js';
-import { computeLegSorenessWindow } from './soreness.js';
+import { computeLegSorenessWindow as computeVolumeLegSorenessWindow } from './soreness.js';
+import {
+  effectiveSleepSecs,
+  formatShortCalendarDate,
+  formatSleepNightSpan,
+  formatWellnessSource,
+} from './wellness.js';
 
 const WEIGHTS = {
   sleep: 0.35,
@@ -161,6 +170,120 @@ function scoreSleepComponent(
   return clamp(Math.round(base + modifier), 0, 100);
 }
 
+function isLegStrengthWorkout(w: WorkoutSummary): boolean {
+  if (w.workoutType !== 'strength') return false;
+  if (w.strengthExercises.length > 0) {
+    return w.strengthExercises.some(
+      (e) => e.muscleGroup === 'legs' || e.muscleGroup === 'full_body'
+    );
+  }
+  return /\b(leg|legs|lower|squat|deadlift|rdl)\b/i.test(w.title);
+}
+
+/**
+ * Computes the expected 48-72h leg soreness window after a lower-body strength session.
+ * Normal volume -> 2 days (48h). >=20% over rolling typical leg volume (or first heavy leg session) -> 3 days (72h),
+ * with Day 2 flagged as peak. Morning check-in ('fresh' clears; 'heavy'/'leaden' extends or activates).
+ */
+export function computeLegSorenessWindow(params: {
+  targetDate: string;
+  workoutsByLocalDate: Map<string, WorkoutSummary[]>;
+  todayWell: DailyWellness | null;
+}): LegSorenessWindow | null {
+  const { targetDate, workoutsByLocalDate, todayWell } = params;
+  const feel = todayWell?.morningFeel ?? null;
+
+  // Gather all leg strength sessions strictly before targetDate
+  const priorLegSessions: Array<{ date: string; title: string; volumeKg: number; daysAgo: number }> = [];
+  const targetTs = new Date(`${targetDate}T12:00:00Z`).getTime();
+  for (const [d, list] of workoutsByLocalDate.entries()) {
+    if (d >= targetDate) continue;
+    for (const w of list) {
+      if (!isLegStrengthWorkout(w)) continue;
+      const dTs = new Date(`${d}T12:00:00Z`).getTime();
+      const daysAgo = Math.round((targetTs - dTs) / 86400000);
+      if (daysAgo <= 0) continue;
+      const stats = computeCleanStrengthStats(w.strengthExercises);
+      priorLegSessions.push({
+        date: d,
+        title: w.title,
+        volumeKg: stats.totalCleanVolumeKg,
+        daysAgo,
+      });
+    }
+  }
+  priorLegSessions.sort((a, b) => a.daysAgo - b.daysAgo);
+
+  const latest = priorLegSessions[0] ?? null;
+  if (latest && latest.daysAgo <= 4) {
+    const olderVols = priorLegSessions
+      .slice(1)
+      .map((s) => s.volumeKg)
+      .filter((v) => v > 0);
+    const typicalVol = median(olderVols);
+    const volumeRatio =
+      typicalVol != null && typicalVol > 0 && latest.volumeKg > 0
+        ? Math.round((latest.volumeKg / typicalVol) * 100) / 100
+        : null;
+    const isHeavySession =
+      (volumeRatio != null && volumeRatio >= 1.2) ||
+      (olderVols.length === 0 && latest.volumeKg > 0);
+    const baseWindowDays = isHeavySession ? 3 : 2;
+    const clearedByCheckIn = feel === 'fresh';
+    const extendedByCheckIn =
+      !clearedByCheckIn &&
+      (feel === 'heavy' || feel === 'leaden') &&
+      latest.daysAgo > baseWindowDays;
+    const windowDays = extendedByCheckIn ? latest.daysAgo : baseWindowDays;
+    const withinWindow = latest.daysAgo <= windowDays;
+    const active = withinWindow && !clearedByCheckIn;
+
+    if (withinWindow || clearedByCheckIn) {
+      const isPeakDay = active && latest.daysAgo === 2;
+      const label = clearedByCheckIn
+        ? `Legs cleared by morning check-in (day ${latest.daysAgo} post-${latest.title})`
+        : `Legs rebuilding, day ${latest.daysAgo} of ${windowDays}${isPeakDay ? ' (peak)' : ''}${
+            feel === 'leaden' ? ' · feel leaden' : feel === 'heavy' ? ' · feel heavy' : ''
+          }`;
+      return {
+        active,
+        dayNumber: latest.daysAgo,
+        windowDays,
+        isPeakDay,
+        sourceDate: latest.date,
+        sourceTitle: latest.title,
+        volumeRatio,
+        isHeavySession,
+        clearedByCheckIn,
+        extendedByCheckIn,
+        label,
+      };
+    }
+  }
+
+  // Even without a logged leg session in the last 4 days, a 'leaden' or 'heavy' check-in activates soreness protection
+  if (feel === 'leaden' || feel === 'heavy') {
+    return {
+      active: true,
+      dayNumber: 1,
+      windowDays: feel === 'leaden' ? 2 : 1,
+      isPeakDay: feel === 'leaden',
+      sourceDate: targetDate,
+      sourceTitle: 'Morning check-in',
+      volumeRatio: null,
+      isHeavySession: feel === 'leaden',
+      clearedByCheckIn: false,
+      extendedByCheckIn: true,
+      label:
+        feel === 'leaden'
+          ? 'Legs feel leaden (morning check-in — feel overrides inferred load)'
+          : 'Legs feel heavy (morning check-in)',
+    };
+  }
+
+  return null;
+}
+
 export interface DayResourcesEvaluation {
   date: string;
   score: number;
@@ -173,6 +296,8 @@ export interface DayResourcesEvaluation {
   jeopardyFlags: string[];
   components: ResourcesComponentScore[];
   yesterdaySteps: MorningResourcesSummary['yesterdaySteps'];
+  sorenessWindow: LegSorenessWindow | null;
+  sleepOverride: MorningResourcesSummary['sleepOverride'];
   isHardDay: boolean;
 }
 
@@ -273,15 +398,33 @@ export function evaluateResourcesForDate(params: {
   const jeopardyFlags: string[] = [];
   const capsApplied: Array<{ limit: number; reason: string }> = [];
 
-  // ── 1) Sleep Component (35%) ──────────────────────────────────────────────
-  const sleepHours =
+  // ── 1) Sleep Component (35%) — honors non-destructive CPAP / manual override ──
+  const effSleepSec = effectiveSleepSecs(todayWell);
+  const sleepHours = effSleepSec != null ? effSleepSec / 3600 : null;
+  const isSleepOverride = Boolean(todayWell?.sleepOverrideSecs != null);
+  const originalSleepHours =
     todayWell?.sleepSecs != null && todayWell.sleepSecs > 0
-      ? todayWell.sleepSecs / 3600
+      ? Math.round((todayWell.sleepSecs / 3600) * 100) / 100
       : null;
+  const sleepOverride: MorningResourcesSummary['sleepOverride'] =
+    isSleepOverride && sleepHours != null && todayWell?.sleepOverrideSource
+      ? {
+          effectiveHours: Math.round(sleepHours * 100) / 100,
+          originalHours: originalSleepHours,
+          source: todayWell.sleepOverrideSource as SleepOverrideSource,
+          reason: todayWell.sleepOverrideReason ?? null,
+        }
+      : null;
+
   let sleepScoreVal: number | null = null;
   let sleepFlag: string | null = null;
   if (sleepHours != null) {
-    sleepScoreVal = scoreSleepComponent(sleepHours, sleepNeed, todayWell?.sleepScore ?? null);
+    // When overridden (e.g. CPAP on a split night), do not let a stale watch sleepScore drag down verified hours
+    sleepScoreVal = scoreSleepComponent(
+      sleepHours,
+      sleepNeed,
+      isSleepOverride ? null : (todayWell?.sleepScore ?? null)
+    );
     if (sleepHours < 6.0) {
       sleepFlag = `Sleep ${sleepHours.toFixed(1)}h (< 6.0h cliff)`;
     }
@@ -365,7 +508,7 @@ export function evaluateResourcesForDate(params: {
       w.workoutType === 'strength' &&
       w.strengthExercises.some((e) => e.muscleGroup === 'legs' || e.muscleGroup === 'full_body')
   );
-  const sorenessWindow = computeLegSorenessWindow({
+  const sorenessWindow = computeVolumeLegSorenessWindow({
     allWorkouts,
     profile,
     wellnessEntries: sortedWellness,
@@ -413,7 +556,34 @@ export function evaluateResourcesForDate(params: {
     if (stepFlag) jeopardyFlags.push(stepFlag);
   }
 
+  // Leg soreness window (48-72h) & morning feel penalty floor on Recent Load
+  // Fixes Dec 12 bug where Load read 92 while legs were still rebuilding / leaden.
+  if (sorenessWindow?.active) {
+    const floorCap =
+      todayWell?.morningFeel === 'leaden'
+        ? 48
+        : sorenessWindow.isPeakDay || todayWell?.morningFeel === 'heavy'
+          ? 55
+          : 62;
+    if (loadScoreVal > floorCap) {
+      loadScoreVal = floorCap;
+    }
+    loadFlag = loadFlag ? `${sorenessWindow.label}; ${loadFlag}` : sorenessWindow.label;
+  }
+
   loadScoreVal = clamp(Math.round(loadScoreVal), 0, 100);
+
+  const wellSourceLabel = todayWell ? formatWellnessSource(todayWell.source) : null;
+  const sleepNightLabel = formatSleepNightSpan(targetDate);
+  const shortDayLabel = formatShortCalendarDate(targetDate);
+  const sleepProvenance =
+    sleepHours != null
+      ? isSleepOverride && sleepOverride
+        ? `Last night (${sleepNightLabel}) · ${formatWellnessSource(sleepOverride.source)}${
+            sleepOverride.originalHours != null ? ` (watch ${sleepOverride.originalHours.toFixed(1)}h)` : ''
+          }`
+        : `Last night (${sleepNightLabel}) · ${wellSourceLabel ?? 'Synced'}`
+      : `No data for ${sleepNightLabel}`;
 
   const components: ResourcesComponentScore[] = [
     {
@@ -424,8 +594,11 @@ export function evaluateResourcesForDate(params: {
       valueLabel: sleepHours != null ? `${sleepHours.toFixed(1)}h` : 'Missing',
       context:
         sleepHours != null
-          ? `vs ${sleepNeed.toFixed(1)}h need${todayWell?.sleepScore != null ? ` · watch ${Math.round(todayWell.sleepScore)}` : ''}`
+          ? isSleepOverride && sleepOverride?.reason
+            ? `vs ${sleepNeed.toFixed(1)}h need · "${sleepOverride.reason}"`
+            : `vs ${sleepNeed.toFixed(1)}h need${todayWell?.sleepScore != null ? ` · watch ${Math.round(todayWell.sleepScore)}` : ''}`
           : 'No sleep logged for last night',
+      provenance: sleepProvenance,
       flag: sleepFlag,
     },
     {
@@ -440,6 +613,10 @@ export function evaluateResourcesForDate(params: {
             ? `30d band ${Math.round(hrvBandLow)}–${Math.round(hrvBandHigh)} ms`
             : 'Building 30d HRV band'
           : 'No overnight HRV synced',
+      provenance:
+        latestHrv != null
+          ? `${shortDayLabel} · ${wellSourceLabel ?? 'Synced'}`
+          : `No HRV for ${shortDayLabel}`,
       flag: hrvFlag,
     },
     {
@@ -454,6 +631,10 @@ export function evaluateResourcesForDate(params: {
             ? `vs ${Math.round(rhrMedian)} bpm overnight median`
             : 'Building overnight RHR median'
           : 'No overnight RHR synced',
+      provenance:
+        latestRhr != null
+          ? `${shortDayLabel} · ${wellSourceLabel ?? 'Synced'}`
+          : `No RHR for ${shortDayLabel}`,
       flag: rhrFlag,
     },
     {
@@ -471,6 +652,7 @@ export function evaluateResourcesForDate(params: {
       ]
         .filter(Boolean)
         .join(' · ') || 'No prior-day load',
+      provenance: `Thru ${formatShortCalendarDate(yesterdayDate)} · Rides, gym & steps`,
       flag: loadFlag,
     },
   ];
@@ -542,7 +724,7 @@ export function evaluateResourcesForDate(params: {
 
   // Feel veto & volume-driven soreness cap: never print "High" (>= 80) to a tired athlete
   const legsFeel = todayWell?.morningFeel ?? null;
-  const overallFeel = todayWell?.morningOverallFeel ?? null;
+  const overallFeel = todayWell?.morningOverall ?? null;
   if (legsFeel === 'leaden' || overallFeel === 'rough') {
     const reasonTag = [
       legsFeel === 'leaden' ? 'legs leaden' : null,
@@ -601,6 +783,8 @@ export function evaluateResourcesForDate(params: {
       medianNonActivitySteps: medianNonActSteps != null ? Math.round(medianNonActSteps) : null,
       stepPenalty,
     },
+    sorenessWindow,
+    sleepOverride,
     isHardDay: todayWorkouts.some(isHardSessionForLoad),
   };
 }
@@ -786,6 +970,8 @@ export function computeMorningResources(params: {
     jeopardyFlags: current.jeopardyFlags,
     components: current.components,
     yesterdaySteps: current.yesterdaySteps,
+    sorenessWindow: current.sorenessWindow,
+    sleepOverride: current.sleepOverride,
     projection: null,
     history28d,
   };

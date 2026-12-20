@@ -42,11 +42,29 @@ export interface StrengthExercise {
   muscleGroup: MuscleGroup;
   sets: number;
   reps: number;
-  /** Weight per rep in kg (canonical SI; converted to lb/kg in UI); null for bodyweight */
+  /** Weight per rep in kg (or added load in kg when isBodyweight is true); null for pure bodyweight */
   weightKg: number | null;
+  /** True when the movement lifts full body weight (load = bodyweightKg + added load) */
+  isBodyweight?: boolean;
+  /** Snapshot of profile bodyweight in kg when isBodyweight is true (never 0, never invented) */
+  bodyweightKg?: number | null;
+  /** True for unilateral exercises logged per side (volume accounts for both sides) */
+  isUnilateral?: boolean;
+  /** Optional equipment label (barbell, dumbbell, cable, machine, bodyweight, kettlebell) */
+  equipment?: string | null;
   /** Optional per-set breakdown for pyramid / varying-weight sets */
   setDetails?: StrengthSetDetail[];
   notes?: string;
+}
+
+export interface CustomExercise {
+  id: number;
+  name: string;
+  muscleGroup: MuscleGroup;
+  equipment: string | null;
+  isBodyweight: boolean;
+  isUnilateral: boolean;
+  createdAt: string;
 }
 
 export interface ZoneDefinition {
@@ -66,6 +84,7 @@ export type SchedulePattern = 'separate' | 'stacked';
 export type MorningLegsFeel = 'fresh' | 'normal' | 'heavy' | 'leaden';
 export type MorningOverallFeel = 'good' | 'flat' | 'rough';
 export type LoadOverrideSource = 'manual' | 'session_rpe' | 'volume_estimate';
+export type SleepOverrideSource = 'cpap' | 'manual';
 export type StrengthSessionType = 'legs' | 'upper' | 'full_body' | 'core' | 'general';
 
 export interface StrengthVolumeLoadEstimate {
@@ -93,26 +112,29 @@ export interface WorkoutLoadSuggestion {
   volumeEstimate: StrengthVolumeLoadEstimate | null;
 }
 
-export interface SorenessWindow {
+export interface LegSorenessWindow {
   active: boolean;
-  /** 1-indexed day within the rebuilding window (e.g. 2 of 3) */
-  dayOfWindow: number;
-  /** Total days in the window (2 for 24-48h typical, 3 for 48-72h overload, or extended by feel) */
+  dayNumber: number;
+  /** Alias for dayNumber (1-indexed day within window) */
+  dayOfWindow?: number;
   windowDays: number;
-  /** True on day 2 peak of a 20%+ overload leg session */
   isPeakDay: boolean;
-  /** Plain label shown on Today's plan: "Legs rebuilding, day N of M." */
-  label: string;
-  sourceWorkoutId: number;
-  sourceWorkoutTitle: string;
-  sourceWorkoutDate: string;
-  sessionVolumeKg: number;
-  typicalVolumeKg: number | null;
+  sourceDate: string;
+  sourceTitle: string;
+  sourceWorkoutId?: number;
+  sessionVolumeKg?: number;
+  typicalVolumeKg?: number | null;
   volumeRatio: number | null;
-  basis: string;
-  feelAdjustment: 'confirmed' | 'cleared' | 'extended' | 'none';
-  feelNote: string | null;
+  isHeavySession: boolean;
+  clearedByCheckIn: boolean;
+  extendedByCheckIn: boolean;
+  label: string;
+  basis?: string;
+  feelAdjustment?: 'confirmed' | 'cleared' | 'extended' | 'none';
+  feelNote?: string | null;
 }
+
+export type SorenessWindow = LegSorenessWindow;
 
 export interface AnchorChangeEntry {
   id: number;
@@ -353,10 +375,11 @@ export interface NextWorkoutRecommendation {
     triggered: boolean;
     firedSignals: string[];
     morningFeel: MorningLegsFeel | null;
-    morningOverallFeel?: MorningOverallFeel | null;
+    morningOverall?: MorningOverallFeel | null;
+    feelOverrideNote?: string | null;
   };
   /** Volume-driven leg soreness / rebuilding window (independent of HR; feel has veto power) */
-  sorenessWindow?: SorenessWindow | null;
+  sorenessWindow?: LegSorenessWindow | null;
   compliance?: ComplianceSummary;
   weeklyPlan?: WeeklyPlanSummary;
   cycling: NextSessionPrescription;
@@ -622,6 +645,8 @@ export interface ResourcesComponentScore {
   /** Plain-language value + baseline context (e.g. "HRV 42 ms — in baseline band") */
   valueLabel: string;
   context: string;
+  /** Date / night span, source, and sync provenance for this component */
+  provenance?: string | null;
   flag?: string | null;
 }
 
@@ -674,6 +699,15 @@ export interface MorningResourcesSummary {
   };
   /** Predicted end-of-day resources summing all planned sessions for today (clearly an estimate) */
   projection: ResourcesProjection | null;
+  /** Active leg-soreness recovery window (48-72h after lower-body strength) */
+  sorenessWindow?: LegSorenessWindow | null;
+  /** Non-destructive manual / CPAP sleep override active for today */
+  sleepOverride?: {
+    effectiveHours: number;
+    originalHours: number | null;
+    source: SleepOverrideSource;
+    reason: string | null;
+  } | null;
   /** Up to 28 days of historical morning resources scores with hard-session markers */
   history28d: ResourcesHistoryPoint[];
 }
@@ -683,6 +717,7 @@ export type ChartMetricId =
   | 'hrv'
   | 'rhr'
   | 'dailyLoad'
+  | 'srpeLoad'
   | 'load7d'
   | 'ctl'
   | 'atl'
@@ -832,10 +867,14 @@ export interface DailyWellness {
   weightKg: number | null;
   steps: number | null;
   readiness: number | null;
-  /** Optional 1-tap morning legs feel tag ('fresh' | 'normal' | 'heavy' | 'leaden') */
+  /** Optional 2-tap morning check-in tags (legs feel + overall feel) */
   morningFeel?: MorningLegsFeel | null;
-  /** Optional 1-tap morning overall feel tag ('good' | 'flat' | 'rough') */
-  morningOverallFeel?: MorningOverallFeel | null;
+  morningOverall?: MorningOverallFeel | null;
+  /** Optional non-destructive sleep override (original sleepSecs & source always preserved) */
+  sleepOverrideSecs?: number | null;
+  sleepOverrideSource?: SleepOverrideSource | null;
+  sleepOverrideReason?: string | null;
+  sleepOverrideAt?: string | null;
   source: string;
   updatedAt: string;
 }
@@ -843,6 +882,12 @@ export interface DailyWellness {
 export interface GoalsSummary {
   currentWeightKg: number;
   earliestWeightKg: number | null;
+  /** Target goal weight in kg (e.g. 77.1 kg / 170 lb) */
+  targetWeightKg?: number | null;
+  /** ISO date of the most recent scale / manual weigh-in */
+  lastWeighInDate?: string | null;
+  /** True when > 7 days since the last weigh-in (gentle weekly prompt, never daily nagging) */
+  weighInDue?: boolean;
   weightDeltaKg: number | null;
   /** Average weekly weight change in kg/week (negative = losing weight) */
   weeklyRateKg: number | null;
@@ -872,6 +917,19 @@ export interface WellnessBaseline {
   latestSleepHours: number | null;
   latestSleepScore: number | null;
   latestRestingHr: number | null;
+  /** Provenance fields: exact date/night, source, and last sync timestamp */
+  latestSleepDate?: string | null;
+  latestSleepNightLabel?: string | null;
+  latestSleepSource?: string | null;
+  latestSleepIsOverride?: boolean;
+  latestSleepOriginalHours?: number | null;
+  latestSleepOverrideReason?: string | null;
+  latestHrvDate?: string | null;
+  latestHrvSource?: string | null;
+  latestRhrDate?: string | null;
+  latestRhrSource?: string | null;
+  latestUpdatedAt?: string | null;
+  lastSyncedAt?: string | null;
   /** 30-day rolling HRV average (ms) */
   hrvAvg30d: number | null;
   /** Personal normal HRV band low (mean - 1 SD) */
@@ -884,6 +942,30 @@ export interface WellnessBaseline {
   sleepAvg7d: number | null;
   hrvStatus: 'above' | 'normal' | 'below' | 'unknown';
   daysCount: number;
+}
+
+export type QuickFindCategory = 'workout' | 'exercise' | 'glossary' | 'preset' | 'setting';
+
+export interface QuickFindItem {
+  id: string;
+  category: QuickFindCategory;
+  title: string;
+  subtitle: string;
+  /** In-app route to navigate to on select */
+  path: string;
+  /** Optional metric key to open in the Metric Explainer / Glossary */
+  metricKey?: string;
+  badge?: string;
+}
+
+export interface QuickFindLogEntry {
+  id: number;
+  query: string;
+  selectedCategory: string | null;
+  selectedTitle: string | null;
+  selectedPath: string | null;
+  resultCount: number;
+  createdAt: string;
 }
 
 export interface RecoveryPerformanceBucket {

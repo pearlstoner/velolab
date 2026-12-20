@@ -378,17 +378,24 @@ export function computeRideReport(params: {
   }
 
   if (workout.aerobicDecouplingPct != null) {
+    const notSteady =
+      (workout.variabilityIndex != null && workout.variabilityIndex > 1.06) ||
+      workout.durationSec < 1800;
     chips.push({
       label: 'Cardiac Drift',
       value: `${workout.aerobicDecouplingPct.toFixed(1)}%`,
-      deltaText:
-        workout.aerobicDecouplingPct <= 5
-          ? 'Strong coupling'
-          : workout.aerobicDecouplingPct <= 8
-            ? 'Moderate drift'
-            : 'High drift',
-      tone:
-        workout.aerobicDecouplingPct <= 5
+      deltaText: notSteady
+        ? 'Not steady — pacing varied'
+        : workout.aerobicDecouplingPct < 0
+          ? 'No upward drift'
+          : workout.aerobicDecouplingPct <= 5
+            ? 'Strong coupling'
+            : workout.aerobicDecouplingPct <= 8
+              ? 'Moderate drift'
+              : 'High drift',
+      tone: notSteady
+        ? 'neutral'
+        : workout.aerobicDecouplingPct <= 5
           ? 'positive'
           : workout.aerobicDecouplingPct <= 8
             ? 'neutral'

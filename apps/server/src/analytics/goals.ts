@@ -54,8 +54,17 @@ export function computeGoalsSummary(params: {
   profileSnapshots: ProfileSnapshot[];
   allWorkouts: WorkoutSummary[];
   wellnessEntries: DailyWellness[];
+  targetWeightKg?: number | null;
+  referenceDate?: string;
 }): GoalsSummary {
-  const { currentProfile, profileSnapshots, allWorkouts, wellnessEntries } = params;
+  const {
+    currentProfile,
+    profileSnapshots,
+    allWorkouts,
+    wellnessEntries,
+    targetWeightKg = 77.1,
+    referenceDate,
+  } = params;
 
   const realSnaps = [...profileSnapshots]
     .filter((s) => !isPlaceholderSnapshot(s))
@@ -80,6 +89,19 @@ export function computeGoalsSummary(params: {
 
   const latestWeightPt = weightSeries[weightSeries.length - 1] ?? null;
   const currentWeightKg = latestWeightPt?.weightKg ?? currentProfile.weightKg;
+  const latestScalePt =
+    [...weightSeries].reverse().find((p) => p.source === 'wellness') ?? latestWeightPt;
+  const lastWeighInDate = latestScalePt?.date ?? null;
+  const refIso = referenceDate ?? new Date().toISOString().slice(0, 10);
+  const daysSinceWeighIn =
+    lastWeighInDate != null
+      ? Math.round(
+          (new Date(`${refIso}T00:00:00Z`).getTime() -
+            new Date(`${lastWeighInDate}T00:00:00Z`).getTime()) /
+            86400000
+        )
+      : 999;
+  const weighInDue = daysSinceWeighIn >= 7;
   const earliestWeightPt = weightSeries.length >= 2 ? weightSeries[0] : null;
   const earliestWeightKg = earliestWeightPt?.weightKg ?? null;
   const weightDeltaKg =
@@ -197,6 +219,9 @@ export function computeGoalsSummary(params: {
   return {
     currentWeightKg,
     earliestWeightKg,
+    targetWeightKg: targetWeightKg != null && targetWeightKg > 30 ? round(targetWeightKg, 1) : null,
+    lastWeighInDate,
+    weighInDue,
     weightDeltaKg,
     weeklyRateKg,
     weightRateStatus,

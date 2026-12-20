@@ -21,11 +21,57 @@ function meanOrNull(nums: number[], decimals = 2): number | null {
   return round(nums.reduce((a, b) => a + b, 0) / nums.length, decimals);
 }
 
+const SHORT_MONTHS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+] as const;
+
+/** Formats a wake-up ISO date (e.g. "2026-12-12") as a night span: "Dec 11 → 12". */
+export function formatSleepNightSpan(wakeIsoDate: string): string {
+  const wake = new Date(`${wakeIsoDate.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(wake.getTime())) return wakeIsoDate;
+  const bed = new Date(wake.getTime() - 86400 * 1000);
+  const bMon = SHORT_MONTHS[bed.getUTCMonth()];
+  const bDay = bed.getUTCDate();
+  const wMon = SHORT_MONTHS[wake.getUTCMonth()];
+  const wDay = wake.getUTCDate();
+  return bMon === wMon ? `${bMon} ${bDay} → ${wDay}` : `${bMon} ${bDay} → ${wMon} ${wDay}`;
+}
+
+export function formatShortCalendarDate(isoDate: string): string {
+  const d = new Date(`${isoDate.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  return `${SHORT_MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+
+export function effectiveSleepSecs(entry: DailyWellness | null | undefined): number | null {
+  if (!entry) return null;
+  if (entry.sleepOverrideSecs != null && entry.sleepOverrideSecs > 0) {
+    return entry.sleepOverrideSecs;
+  }
+  if (entry.sleepSecs != null && entry.sleepSecs > 0) {
+    return entry.sleepSecs;
+  }
+  return null;
+}
+
+export function formatWellnessSource(source: string | null | undefined): string {
+  if (!source) return 'Synced';
+  const s = source.toLowerCase();
+  if (s === 'intervals' || s === 'intervals.icu') return 'Intervals.icu';
+  if (s === 'cpap') return 'CPAP override';
+  if (s === 'manual') return 'Manual override';
+  return source;
+}
+
 /**
  * Computes personal 30-day HRV baseline band (mean ± 1 SD), 30-day RHR average,
  * and 7-day sleep average from stored DailyWellness entries (sorted ascending by date).
  */
-export function computeWellnessBaseline(entries: DailyWellness[]): WellnessBaseline {
+export function computeWellnessBaseline(
+  entries: DailyWellness[],
+  lastSyncedAt?: string | null
+): WellnessBaseline {
   if (entries.length === 0) {
     return {
       latestDate: null,
@@ -33,6 +79,15 @@ export function computeWellnessBaseline(entries: DailyWellness[]): WellnessBasel
       latestSleepHours: null,
       latestSleepScore: null,
       latestRestingHr: null,
+      latestSleepDate: null,
+      latestSleepNightLabel: null,
+      latestSleepSource: null,
+      latestHrvDate: null,
+      latestHrvSource: null,
+      latestRhrDate: null,
+      latestRhrSource: null,
+      latestUpdatedAt: null,
+      lastSyncedAt: lastSyncedAt ?? null,
       hrvAvg30d: null,
       hrvBandLow: null,
       hrvBandHigh: null,
@@ -49,7 +104,8 @@ export function computeWellnessBaseline(entries: DailyWellness[]): WellnessBasel
     .find((e) => e.hrv != null || e.sleepSecs != null || e.restingHr != null) ?? sorted[sorted.length - 1];
 
   const latestHrvEntry = [...sorted].reverse().find((e) => e.hrv != null) ?? null;
-  const latestSleepEntry = [...sorted].reverse().find((e) => e.sleepSecs != null && e.sleepSecs > 0) ?? null;
+  const latestSleepEntry =
+    [...sorted].reverse().find((e) => effectiveSleepSecs(e) != null) ?? null;
   const latestRhrEntry = [...sorted].reverse().find((e) => e.restingHr != null) ?? null;
 
   // 30-day window ending at latest HRV date
@@ -96,16 +152,17 @@ export function computeWellnessBaseline(entries: DailyWellness[]): WellnessBasel
   }
   const rhrAvg30d = meanOrNull(rhrValues30d, 1);
 
-  // 7-day rolling sleep average
+  // 7-day rolling sleep average (honoring non-destructive sleep overrides)
   const sleepValues7d: number[] = [];
   if (latestSleepEntry) {
     const endTs = new Date(`${latestSleepEntry.date}T00:00:00Z`).getTime();
     const startTs = endTs - 7 * 86400 * 1000;
     for (const e of sorted) {
-      if (e.sleepSecs == null || e.sleepSecs <= 0) continue;
+      const eff = effectiveSleepSecs(e);
+      if (eff == null) continue;
       const ts = new Date(`${e.date}T00:00:00Z`).getTime();
       if (ts >= startTs && ts <= endTs) {
-        sleepValues7d.push(e.sleepSecs / 3600);
+        sleepValues7d.push(eff / 3600);
       }
     }
   }
@@ -122,13 +179,32 @@ export function computeWellnessBaseline(entries: DailyWellness[]): WellnessBasel
     else hrvStatus = 'normal';
   }
 
+  const latestSleepEff = effectiveSleepSecs(latestSleepEntry);
+  const latestSleepIsOverride = Boolean(latestSleepEntry?.sleepOverrideSecs != null);
+
   return {
     latestDate: latestWithAny.date,
     latestHrv,
-    latestSleepHours:
-      latestSleepEntry?.sleepSecs != null ? round(latestSleepEntry.sleepSecs / 3600, 2) : null,
+    latestSleepHours: latestSleepEff != null ? round(latestSleepEff / 3600, 2) : null,
     latestSleepScore: latestSleepEntry?.sleepScore ?? null,
     latestRestingHr: latestRhrEntry?.restingHr != null ? round(latestRhrEntry.restingHr, 0) : null,
+    latestSleepDate: latestSleepEntry?.date ?? null,
+    latestSleepNightLabel: latestSleepEntry ? formatSleepNightSpan(latestSleepEntry.date) : null,
+    latestSleepSource: latestSleepEntry
+      ? formatWellnessSource(
+          latestSleepIsOverride ? latestSleepEntry.sleepOverrideSource : latestSleepEntry.source
+        )
+      : null,
+    latestSleepIsOverride,
+    latestSleepOriginalHours:
+      latestSleepEntry?.sleepSecs != null ? round(latestSleepEntry.sleepSecs / 3600, 2) : null,
+    latestSleepOverrideReason: latestSleepEntry?.sleepOverrideReason ?? null,
+    latestHrvDate: latestHrvEntry?.date ?? null,
+    latestHrvSource: latestHrvEntry ? formatWellnessSource(latestHrvEntry.source) : null,
+    latestRhrDate: latestRhrEntry?.date ?? null,
+    latestRhrSource: latestRhrEntry ? formatWellnessSource(latestRhrEntry.source) : null,
+    latestUpdatedAt: latestWithAny.updatedAt ?? null,
+    lastSyncedAt: lastSyncedAt ?? latestWithAny.updatedAt ?? null,
     hrvAvg30d,
     hrvBandLow,
     hrvBandHigh,

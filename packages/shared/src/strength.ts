@@ -106,18 +106,43 @@ export function getNormalizedSets(ex: StrengthExercise): StrengthSetDetail[] {
   }));
 }
 
+export function effectiveSetLoadKg(
+  ex: StrengthExercise,
+  set: StrengthSetDetail,
+  fallbackBodyweightKg?: number | null
+): number {
+  const bw = resolveBodyweightKg(ex.bodyweightKg ?? fallbackBodyweightKg);
+  if (ex.isBodyweight) {
+    const added =
+      set.weightKg != null && Number.isFinite(set.weightKg) && set.weightKg > 0
+        ? set.weightKg
+        : 0;
+    return Math.round((bw + added) * 10) / 10;
+  }
+  if (set.weightKg != null && Number.isFinite(set.weightKg) && set.weightKg > 0) {
+    return set.weightKg;
+  }
+  // Bodyweight default: null or 0 weight uses profile bodyweight — never 0, never null
+  return Math.round(bw * 10) / 10;
+}
+
 /**
  * Evaluates a workout's strength exercises, excluding any implausible sets (e.g. 1,212 reps)
  * from volume and rep-average calculations while reporting them cleanly for user review.
  *
+ * Honors bodyweight (bodyweightKg + added load) and unilateral per-side (×2 sides) conventions.
  * Bodyweight sets (`weightKg == null` or `0`) use profile bodyweight by default — never 0,
  * never null in the volume maths.
  */
 export function computeCleanStrengthStats(
   exercises: StrengthExercise[],
-  options?: CleanStrengthOptions
+  optionsOrBw?: CleanStrengthOptions | number | null
 ): CleanStrengthStats {
-  const bwKg = resolveBodyweightKg(options?.bodyweightKg);
+  const rawBw =
+    typeof optionsOrBw === 'number' || optionsOrBw == null
+      ? optionsOrBw
+      : optionsOrBw.bodyweightKg;
+  const bwKg = resolveBodyweightKg(rawBw);
   let totalCleanSets = 0;
   let totalCleanVolumeKg = 0;
   let bodyweightSetCount = 0;
@@ -126,26 +151,27 @@ export function computeCleanStrengthStats(
 
   for (const ex of exercises) {
     const sets = getNormalizedSets(ex);
+    const sideMultiplier = ex.isUnilateral ? 2 : 1;
     sets.forEach((s, idx) => {
-      const check = isPlausibleStrengthSet(s.reps, s.weightKg);
+      const effLoad = effectiveSetLoadKg(ex, s, bwKg);
+      const check = isPlausibleStrengthSet(s.reps, effLoad);
       if (!check.valid) {
         flaggedSets.push({
           exerciseName: ex.name || 'Exercise',
           setIndex: idx + 1,
           reps: s.reps,
-          weightKg: s.weightKg,
+          weightKg: effLoad,
           reason: check.reason ?? 'Implausible set value',
         });
         return;
       }
       totalCleanSets += 1;
       cleanRepsList.push(s.reps);
-      if (s.weightKg != null && s.weightKg > 0) {
-        totalCleanVolumeKg += s.reps * s.weightKg;
-      } else {
-        // Bodyweight exercise: use athlete profile bodyweight — never 0
-        totalCleanVolumeKg += s.reps * bwKg;
+      if (ex.isBodyweight || s.weightKg == null || s.weightKg <= 0) {
         bodyweightSetCount += 1;
+      }
+      if (effLoad > 0) {
+        totalCleanVolumeKg += s.reps * effLoad * sideMultiplier;
       }
     });
   }

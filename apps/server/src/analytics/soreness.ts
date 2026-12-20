@@ -108,7 +108,7 @@ export function computeLegSorenessWindow(params: {
   // Morning check-in feel has veto power
   const todayWell = wellnessEntries.find((e) => e.date === asOfDate) ?? null;
   const legsFeel: MorningLegsFeel | null = todayWell?.morningFeel ?? null;
-  const overallFeel: MorningOverallFeel | null = todayWell?.morningOverallFeel ?? null;
+  const overallFeel: MorningOverallFeel | null = todayWell?.morningOverall ?? null;
 
   const feelHeavy = legsFeel === 'heavy' || legsFeel === 'leaden';
   const feelRough = overallFeel === 'rough';
@@ -166,16 +166,20 @@ export function computeLegSorenessWindow(params: {
 
   return {
     active,
+    dayNumber: daysSince,
     dayOfWindow: daysSince,
     windowDays,
     isPeakDay: active && isPeakDay,
-    label,
+    sourceDate: latest.localDate,
+    sourceTitle: w.title,
     sourceWorkoutId: w.id,
-    sourceWorkoutTitle: w.title,
-    sourceWorkoutDate: latest.localDate,
     sessionVolumeKg: stats.totalCleanVolumeKg,
     typicalVolumeKg,
     volumeRatio,
+    isHeavySession: isOverload20 || isHeavyEvening,
+    clearedByCheckIn: feelAdjustment === 'cleared',
+    extendedByCheckIn: feelAdjustment === 'extended',
+    label,
     basis,
     feelAdjustment,
     feelNote,

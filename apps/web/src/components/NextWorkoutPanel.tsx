@@ -211,8 +211,8 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
     }
   };
 
-  const handleSetOverallFeel = async (nextOverall: MorningOverallFeel) => {
-    const currentOverall = recommendation?.twoOfThree?.morningOverallFeel ?? null;
+  const handleSetMorningOverall = async (nextOverall: MorningOverallFeel) => {
+    const currentOverall = recommendation?.twoOfThree?.morningOverall ?? null;
     const target: MorningOverallFeel | null = currentOverall === nextOverall ? null : nextOverall;
     setSavingFeel(true);
     try {
@@ -322,7 +322,7 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/12 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
               <Compass className="h-3 w-3" />
-              Recommended Next Session
+              Today&apos;s Plan
             </span>
             <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${readinessPillClass}`}>
               {recommendation.readinessLabel}
@@ -454,8 +454,8 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
             )}
         </div>
 
-        {/* 1-Tap Morning Check-In: Legs + Overall (feel has veto power over soreness & readiness) */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* 2-Tap Morning Check-In: Legs (fresh/normal/heavy/leaden) + Overall (good/flat/rough) */}
+        <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1">
             <span className="mr-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
               Legs:
@@ -471,7 +471,7 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
                   className={`rounded-md px-2 py-0.5 text-[10px] font-bold capitalize transition ${
                     active
                       ? opt === 'leaden'
-                        ? 'bg-rose-600 text-white'
+                        ? 'bg-red-600 text-white'
                         : opt === 'heavy'
                           ? 'bg-amber-500 text-white'
                           : opt === 'fresh'
@@ -490,17 +490,17 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
               Overall:
             </span>
             {(['good', 'flat', 'rough'] as const).map((opt) => {
-              const active = recommendation.twoOfThree?.morningOverallFeel === opt;
+              const active = recommendation.twoOfThree?.morningOverall === opt;
               return (
                 <button
                   key={opt}
                   type="button"
                   disabled={savingFeel}
-                  onClick={() => void handleSetOverallFeel(opt)}
+                  onClick={() => void handleSetMorningOverall(opt)}
                   className={`rounded-md px-2 py-0.5 text-[10px] font-bold capitalize transition ${
                     active
                       ? opt === 'rough'
-                        ? 'bg-rose-600 text-white'
+                        ? 'bg-red-600 text-white'
                         : opt === 'flat'
                           ? 'bg-amber-500 text-white'
                           : 'bg-emerald-500 text-white'
@@ -515,28 +515,37 @@ export const NextWorkoutPanel: React.FC<NextWorkoutPanelProps> = ({
         </div>
       </div>
 
-      {/* Volume-Driven Leg Soreness / Rebuilding Window (Feature 3) */}
-      {recommendation.sorenessWindow && (
+      {/* Volume-Driven Leg Soreness / Rebuilding Window & Feel-Wins Override */}
+      {(recommendation.sorenessWindow || recommendation.twoOfThree?.feelOverrideNote) && (
         <div
           className={`mb-3 rounded-xl border px-3 py-2 text-xs ${
-            recommendation.sorenessWindow.active
+            recommendation.sorenessWindow?.active || recommendation.twoOfThree?.feelOverrideNote
               ? 'border-orange-500/35 bg-orange-500/10 text-orange-950 dark:text-orange-200'
               : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-950 dark:text-emerald-200'
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <strong className="font-bold">{recommendation.sorenessWindow.label}</strong>
-              {recommendation.sorenessWindow.isPeakDay && (
-                <span className="ml-2 rounded-full bg-orange-500/20 px-2 py-0.5 text-[10px] font-bold text-orange-700 dark:text-orange-300">
-                  Day 2 peak
-                </span>
+              {recommendation.sorenessWindow && (
+                <>
+                  <strong className="font-bold">{recommendation.sorenessWindow.label}</strong>
+                  {recommendation.sorenessWindow.isPeakDay && (
+                    <span className="ml-2 rounded-full bg-orange-500/20 px-2 py-0.5 text-[10px] font-bold text-orange-700 dark:text-orange-300">
+                      Day 2 peak
+                    </span>
+                  )}
+                  {recommendation.sorenessWindow.basis && (
+                    <span className="ml-2 text-[11px] opacity-85">
+                      {recommendation.sorenessWindow.basis}
+                    </span>
+                  )}
+                </>
               )}
-              <span className="ml-2 text-[11px] opacity-85">
-                {recommendation.sorenessWindow.basis}
-              </span>
+              {recommendation.twoOfThree?.feelOverrideNote && (
+                <span className="ml-2 font-medium">{recommendation.twoOfThree.feelOverrideNote}</span>
+              )}
             </div>
-            {recommendation.sorenessWindow.feelNote && (
+            {recommendation.sorenessWindow?.feelNote && (
               <span className="text-[11px] font-semibold opacity-90">
                 {recommendation.sorenessWindow.feelNote}
               </span>

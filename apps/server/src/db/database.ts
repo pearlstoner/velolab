@@ -6,6 +6,7 @@ import {
   DEFAULT_POWER_ZONES,
   type AnchorChangeEntry,
   type AnchorSource,
+  type CustomExercise,
   type DailyWellness,
   type DraftStats,
   type GeoBounds,
@@ -14,9 +15,12 @@ import {
   type MmpPoint,
   type MorningLegsFeel,
   type MorningOverallFeel,
+  type MuscleGroup,
   type PriorBlockState,
   type ProfileSnapshot,
+  type QuickFindLogEntry,
   type RiderSex,
+  type SleepOverrideSource,
   type SchedulePattern,
   type StrengthExercise,
   type WorkoutLap,
@@ -570,6 +574,29 @@ export class VeloDatabase {
       this.db.exec('ALTER TABLE workouts ADD COLUMN load_override_at TEXT');
     }
 
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS quick_find_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        query TEXT NOT NULL,
+        selected_category TEXT,
+        selected_title TEXT,
+        selected_path TEXT,
+        result_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_quick_find_logs_created ON quick_find_logs(created_at DESC, id DESC);
+
+      CREATE TABLE IF NOT EXISTS custom_exercises (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        muscle_group TEXT NOT NULL DEFAULT 'upper',
+        equipment TEXT,
+        is_bodyweight INTEGER NOT NULL DEFAULT 0,
+        is_unilateral INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+
     const wellnessCols = new Set(
       (this.db.prepare('PRAGMA table_info(daily_wellness)').all() as Array<{ name: string }>).map(
         (c) => c.name
@@ -578,8 +605,20 @@ export class VeloDatabase {
     if (!wellnessCols.has('morning_feel')) {
       this.db.exec('ALTER TABLE daily_wellness ADD COLUMN morning_feel TEXT');
     }
-    if (!wellnessCols.has('morning_overall_feel')) {
-      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN morning_overall_feel TEXT');
+    if (!wellnessCols.has('morning_overall')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN morning_overall TEXT');
+    }
+    if (!wellnessCols.has('sleep_override_secs')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN sleep_override_secs INTEGER');
+    }
+    if (!wellnessCols.has('sleep_override_source')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN sleep_override_source TEXT');
+    }
+    if (!wellnessCols.has('sleep_override_reason')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN sleep_override_reason TEXT');
+    }
+    if (!wellnessCols.has('sleep_override_at')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN sleep_override_at TEXT');
     }
   }
 
@@ -1151,7 +1190,11 @@ export class VeloDatabase {
       steps: number | null;
       readiness: number | null;
       morning_feel: string | null;
-      morning_overall_feel: string | null;
+      morning_overall: string | null;
+      sleep_override_secs: number | null;
+      sleep_override_source: string | null;
+      sleep_override_reason: string | null;
+      sleep_override_at: string | null;
       source: string;
       updated_at: string;
     }>;
@@ -1174,12 +1217,19 @@ export class VeloDatabase {
         r.morning_feel === 'leaden'
           ? (r.morning_feel as MorningLegsFeel)
           : null,
-      morningOverallFeel:
-        r.morning_overall_feel === 'good' ||
-        r.morning_overall_feel === 'flat' ||
-        r.morning_overall_feel === 'rough'
-          ? (r.morning_overall_feel as MorningOverallFeel)
+      morningOverall:
+        r.morning_overall === 'good' ||
+        r.morning_overall === 'flat' ||
+        r.morning_overall === 'rough'
+          ? (r.morning_overall as MorningOverallFeel)
           : null,
+      sleepOverrideSecs: r.sleep_override_secs ?? null,
+      sleepOverrideSource:
+        r.sleep_override_source === 'cpap' || r.sleep_override_source === 'manual'
+          ? (r.sleep_override_source as SleepOverrideSource)
+          : null,
+      sleepOverrideReason: r.sleep_override_reason ?? null,
+      sleepOverrideAt: r.sleep_override_at ?? null,
       source: r.source,
       updatedAt: r.updated_at,
     }));
@@ -1188,19 +1238,19 @@ export class VeloDatabase {
   setMorningFeel(
     date: string,
     feel: MorningLegsFeel | null | undefined,
-    overallFeel?: MorningOverallFeel | null
+    overall?: MorningOverallFeel | null
   ): void {
     const existing = this.getDailyWellnessByDate(date);
     const nextFeel = feel !== undefined ? feel : (existing?.morningFeel ?? null);
     const nextOverall =
-      overallFeel !== undefined ? overallFeel : (existing?.morningOverallFeel ?? null);
+      overall !== undefined ? overall : (existing?.morningOverall ?? null);
     this.db
       .prepare(
-        `INSERT INTO daily_wellness (date, morning_feel, morning_overall_feel, source, updated_at)
+        `INSERT INTO daily_wellness (date, morning_feel, morning_overall, source, updated_at)
          VALUES (?, ?, ?, 'manual', datetime('now'))
          ON CONFLICT(date) DO UPDATE SET
            morning_feel = excluded.morning_feel,
-           morning_overall_feel = excluded.morning_overall_feel,
+           morning_overall = excluded.morning_overall,
            updated_at = datetime('now')`
       )
       .run(date, nextFeel, nextOverall);
@@ -1248,6 +1298,61 @@ export class VeloDatabase {
       )
       .run(id);
     return this.getWorkoutById(id);
+  }
+
+  setSleepOverride(
+    date: string,
+    input:
+      | { clear: true }
+      | {
+          clear?: false;
+          sleepSecs: number;
+          source: SleepOverrideSource;
+          reason: string | null;
+        }
+  ): DailyWellness | null {
+    if (input.clear) {
+      this.db
+        .prepare(
+          `UPDATE daily_wellness
+           SET sleep_override_secs = NULL,
+               sleep_override_source = NULL,
+               sleep_override_reason = NULL,
+               sleep_override_at = NULL,
+               updated_at = datetime('now')
+           WHERE date = ?`
+        )
+        .run(date);
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO daily_wellness (
+             date, sleep_override_secs, sleep_override_source, sleep_override_reason, sleep_override_at, source, updated_at
+           ) VALUES (?, ?, ?, ?, datetime('now'), 'manual', datetime('now'))
+           ON CONFLICT(date) DO UPDATE SET
+             sleep_override_secs = excluded.sleep_override_secs,
+             sleep_override_source = excluded.sleep_override_source,
+             sleep_override_reason = excluded.sleep_override_reason,
+             sleep_override_at = datetime('now'),
+             updated_at = datetime('now')`
+        )
+        .run(date, Math.round(input.sleepSecs), input.source, input.reason);
+    }
+    return this.getDailyWellnessByDate(date);
+  }
+
+  setDailyWeight(date: string, weightKg: number): DailyWellness | null {
+    const rounded = Math.round(weightKg * 10) / 10;
+    this.db
+      .prepare(
+        `INSERT INTO daily_wellness (date, weight_kg, source, updated_at)
+         VALUES (?, ?, 'manual', datetime('now'))
+         ON CONFLICT(date) DO UPDATE SET
+           weight_kg = excluded.weight_kg,
+           updated_at = datetime('now')`
+      )
+      .run(date, rounded);
+    return this.getDailyWellnessByDate(date);
   }
 
   recordAnchorChanges(
@@ -1307,5 +1412,145 @@ export class VeloDatabase {
       cnt: number;
     };
     return row.cnt;
+  }
+
+  logQuickFindQuery(input: {
+    query: string;
+    selectedCategory?: string | null;
+    selectedTitle?: string | null;
+    selectedPath?: string | null;
+    resultCount?: number;
+  }): QuickFindLogEntry {
+    const cleanQuery = input.query.trim().slice(0, 120);
+    const info = this.db
+      .prepare(
+        `INSERT INTO quick_find_logs (query, selected_category, selected_title, selected_path, result_count)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(
+        cleanQuery,
+        input.selectedCategory ?? null,
+        input.selectedTitle ?? null,
+        input.selectedPath ?? null,
+        input.resultCount ?? 0
+      );
+    const row = this.db
+      .prepare('SELECT * FROM quick_find_logs WHERE id = ?')
+      .get(Number(info.lastInsertRowid)) as {
+      id: number;
+      query: string;
+      selected_category: string | null;
+      selected_title: string | null;
+      selected_path: string | null;
+      result_count: number;
+      created_at: string;
+    };
+    return {
+      id: row.id,
+      query: row.query,
+      selectedCategory: row.selected_category,
+      selectedTitle: row.selected_title,
+      selectedPath: row.selected_path,
+      resultCount: row.result_count,
+      createdAt: row.created_at,
+    };
+  }
+
+  listQuickFindLogs(limit = 50): QuickFindLogEntry[] {
+    const rows = this.db
+      .prepare('SELECT * FROM quick_find_logs ORDER BY id DESC LIMIT ?')
+      .all(limit) as Array<{
+      id: number;
+      query: string;
+      selected_category: string | null;
+      selected_title: string | null;
+      selected_path: string | null;
+      result_count: number;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      query: r.query,
+      selectedCategory: r.selected_category,
+      selectedTitle: r.selected_title,
+      selectedPath: r.selected_path,
+      resultCount: r.result_count,
+      createdAt: r.created_at,
+    }));
+  }
+
+  listCustomExercises(): CustomExercise[] {
+    const rows = this.db
+      .prepare('SELECT * FROM custom_exercises ORDER BY name ASC')
+      .all() as Array<{
+      id: number;
+      name: string;
+      muscle_group: string;
+      equipment: string | null;
+      is_bodyweight: number;
+      is_unilateral: number;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      muscleGroup: (r.muscle_group === 'legs' ||
+      r.muscle_group === 'upper' ||
+      r.muscle_group === 'core' ||
+      r.muscle_group === 'full_body'
+        ? r.muscle_group
+        : 'upper') as MuscleGroup,
+      equipment: r.equipment,
+      isBodyweight: r.is_bodyweight === 1,
+      isUnilateral: r.is_unilateral === 1,
+      createdAt: r.created_at,
+    }));
+  }
+
+  upsertCustomExercise(input: {
+    name: string;
+    muscleGroup: MuscleGroup;
+    equipment?: string | null;
+    isBodyweight?: boolean;
+    isUnilateral?: boolean;
+  }): CustomExercise {
+    const cleanName = input.name.trim();
+    this.db
+      .prepare(
+        `INSERT INTO custom_exercises (name, muscle_group, equipment, is_bodyweight, is_unilateral)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET
+           muscle_group = excluded.muscle_group,
+           equipment = excluded.equipment,
+           is_bodyweight = excluded.is_bodyweight,
+           is_unilateral = excluded.is_unilateral`
+      )
+      .run(
+        cleanName,
+        input.muscleGroup,
+        input.equipment?.trim() || null,
+        input.isBodyweight ? 1 : 0,
+        input.isUnilateral ? 1 : 0
+      );
+    const row = this.db
+      .prepare('SELECT * FROM custom_exercises WHERE name = ? COLLATE NOCASE')
+      .get(cleanName) as {
+      id: number;
+      name: string;
+      muscle_group: string;
+      equipment: string | null;
+      is_bodyweight: number;
+      is_unilateral: number;
+      created_at: string;
+    };
+    return {
+      id: row.id,
+      name: row.name,
+      muscleGroup: row.muscle_group as MuscleGroup,
+      equipment: row.equipment,
+      isBodyweight: row.is_bodyweight === 1,
+      isUnilateral: row.is_unilateral === 1,
+      createdAt: row.created_at,
+    };
   }
 }

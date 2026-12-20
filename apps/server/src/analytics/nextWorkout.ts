@@ -314,38 +314,51 @@ export function computeNextWorkoutRecommendation(params: {
   const todayWellnessEntry =
     wellnessEntries.find((w) => w.date === asOfDate) ?? null;
   const morningFeel = todayWellnessEntry?.morningFeel ?? null;
-  const morningOverallFeel = todayWellnessEntry?.morningOverallFeel ?? null;
-  const heavyLegsSignal =
-    morningFeel === 'heavy' || morningFeel === 'leaden' || morningOverallFeel === 'rough';
+  const morningOverall = todayWellnessEntry?.morningOverall ?? null;
+  const leadenLegsSignal = morningFeel === 'leaden';
+  const heavyLegsSignal = morningFeel === 'heavy' || leadenLegsSignal;
+  const overallDownSignal = morningOverall === 'flat' || morningOverall === 'rough';
   const latestRpeHigh = lastRide?.rpe != null && lastRide.rpe >= 8;
-  const sorenessWindow = computeLegSorenessWindow({
-    allWorkouts: nonCropped,
-    profile,
-    wellnessEntries,
-    asOfDate,
-  });
+  const sorenessWindow =
+    computeLegSorenessWindow({
+      allWorkouts: nonCropped,
+      profile,
+      wellnessEntries,
+      asOfDate,
+    }) ??
+    resources?.sorenessWindow ??
+    null;
+  const sorenessActive = Boolean(sorenessWindow?.active);
   const denseLoadSignal =
     acuteLoad.loadRatioStatus !== 'normal' ||
     acuteLoad.monotonyRisk ||
     acuteLoad.rampCaution ||
     latestRpeHigh ||
-    rhrElevated;
+    rhrElevated ||
+    sorenessActive;
 
-  // Explicit Two-of-Three Morning Readiness Rule (E6):
-  // 1) Poor sleep, 2) HRV below baseline band, 3) Heavy/leaden legs or rough overall feel or elevated RPE (>=8)
+  // Explicit Two-of-Three Morning Readiness Rule (E6) + 2-tap check-in (legs + overall):
+  // 1) Poor sleep, 2) HRV below baseline band, 3) Heavy/leaden legs, flat/rough overall, or elevated RPE (>=8)
   const morningFlags: string[] = [];
   if (poorSleepSignal) morningFlags.push('short sleep');
   if (lowHrvSignal) morningFlags.push('HRV below baseline');
-  if (heavyLegsSignal || latestRpeHigh) {
-    morningFlags.push(
-      morningFeel === 'leaden'
+  if (heavyLegsSignal || overallDownSignal || latestRpeHigh) {
+    const feelBits = [
+      leadenLegsSignal
         ? 'leaden legs (morning check-in)'
-        : morningFeel === 'heavy'
+        : heavyLegsSignal
           ? 'heavy legs (morning check-in)'
-          : morningOverallFeel === 'rough'
-            ? 'rough overall feel (morning check-in)'
-            : `elevated RPE (${lastRide!.rpe}/10)`
-    );
+          : null,
+      morningOverall === 'rough'
+        ? 'rough overall (morning check-in)'
+        : morningOverall === 'flat'
+          ? 'flat overall (morning check-in)'
+          : null,
+      !heavyLegsSignal && !overallDownSignal && latestRpeHigh
+        ? `elevated RPE (${lastRide!.rpe}/10)`
+        : null,
+    ].filter(Boolean);
+    morningFlags.push(feelBits.join(' · '));
   }
   const twoOfThreeFired = morningFlags.length >= 2;
 
@@ -495,17 +508,31 @@ export function computeNextWorkoutRecommendation(params: {
             ? 'As Written (Resources 65–79)'
             : 'Full Dose (Resources 80–100)';
 
-  // Overall readiness state (Agreement Rule + Morning Resources bands + Compliance; TSB alone NEVER triggers 'strained')
+  // Overall readiness state (Feel wins on disagreement + Agreement Rule + Morning Resources + Compliance)
   type ReadinessState = 'strained' | 'cautious' | 'ready' | 'primed';
   let readinessState: ReadinessState = 'ready';
+  let feelOverrideNote: string | null = null;
+  const watchLooksStrong =
+    (resources == null || resources.score >= 65) && !poorSleepSignal && !lowHrvSignal;
+
   if (
+    leadenLegsSignal ||
+    morningOverall === 'rough' ||
     acuteLoad.agreementState === 'systemic_critical' ||
     wellnessStrained ||
     twoOfThreeFired ||
     (resources != null && (resources.band === 'very_low' || resources.band === 'low'))
   ) {
     readinessState = 'strained';
+    if ((leadenLegsSignal || morningOverall === 'rough') && watchLooksStrong) {
+      feelOverrideNote = `Feel wins — your morning check-in (${
+        leadenLegsSignal ? 'leaden legs' : 'rough overall'
+      }) overrides strong watch markers today.`;
+    }
   } else if (
+    heavyLegsSignal ||
+    overallDownSignal ||
+    sorenessActive ||
     acuteLoad.agreementState === 'peripheral_load' ||
     acuteLoad.agreementState === 'caution_mixed' ||
     acuteLoad.rampCaution ||
@@ -519,6 +546,11 @@ export function computeNextWorkoutRecommendation(params: {
     (isMasters50 && daysSinceLastHardRide != null && daysSinceLastHardRide <= 1)
   ) {
     readinessState = 'cautious';
+    if ((heavyLegsSignal || overallDownSignal) && watchLooksStrong) {
+      feelOverrideNote = `Feel wins — keeping today easy/aerobic based on your morning check-in (${
+        heavyLegsSignal ? 'heavy legs' : 'flat overall'
+      }) despite solid watch markers.`;
+    }
   } else if (
     (resources == null || resources.band === 'high') &&
     (wellnessStrong || hrvStatus === 'unknown') &&
@@ -1295,13 +1327,23 @@ export function computeNextWorkoutRecommendation(params: {
 
   // Surface volume-driven soreness window in cycling & strength reasons when active
   if (sorenessWindow?.active) {
-    const note = `${sorenessWindow.label} ${sorenessWindow.basis}${sorenessWindow.feelNote ? ` — ${sorenessWindow.feelNote}` : ''}`;
-    if (!cycling.reasons.includes(note)) {
-      cycling.reasons.unshift(note);
-    }
-    if (!strength.reasons.includes(note)) {
-      strength.reasons.unshift(note);
-    }
+    const note = sorenessWindow.basis
+      ? `${sorenessWindow.label} ${sorenessWindow.basis}${sorenessWindow.feelNote ? ` — ${sorenessWindow.feelNote}` : ''}`
+      : sorenessWindow.label;
+    cycling = {
+      ...cycling,
+      reasons: cycling.reasons.includes(note) ? cycling.reasons : [note, ...cycling.reasons],
+    };
+    strength = {
+      ...strength,
+      reasons: strength.reasons.includes(note) ? strength.reasons : [note, ...strength.reasons],
+    };
+  }
+  if (feelOverrideNote) {
+    cycling = {
+      ...cycling,
+      reasons: [feelOverrideNote, ...cycling.reasons],
+    };
   }
 
   return {
@@ -1317,7 +1359,8 @@ export function computeNextWorkoutRecommendation(params: {
       triggered: twoOfThreeFired,
       firedSignals: morningFlags,
       morningFeel,
-      morningOverallFeel,
+      morningOverall,
+      feelOverrideNote,
     },
     sorenessWindow,
     compliance,

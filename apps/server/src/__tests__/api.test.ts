@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Encoder, Profile } from '@garmin/fitsdk';
 import type { FastifyInstance } from 'fastify';
+import type { VeloDatabase } from '../db/database.js';
 import { buildServer } from '../server.js';
 
 function makeFitFile(startIso: string, durationSec: number, powerWatts: number): Buffer {
@@ -65,10 +66,12 @@ function buildMultipart(files: Array<{ name: string; content: Buffer }>): {
 
 describe('VeloLab HTTP API', () => {
   let app: FastifyInstance;
+  let db: VeloDatabase;
 
   beforeEach(async () => {
     const built = await buildServer({ dbPath: ':memory:', rawFitsDir: null });
     app = built.app;
+    db = built.db;
   });
 
   afterEach(async () => {
@@ -456,6 +459,168 @@ describe('VeloLab HTTP API', () => {
     expect(ov.nextWorkout.twoOfThree.morningFeel).toBe('heavy');
     expect(ov.nextWorkout.twoOfThree.firedSignals).toContain('heavy legs (morning check-in)');
     expect(ov.coaching.weeklySummary.narrative).toContain('Next-week priority:');
+
+    // 3) Round 4 Slice 1: Quick-Find search, local query log, and wellness provenance
+    const searchRes = await app.inject({ method: 'GET', url: '/api/search?q=hrv' });
+    expect(searchRes.statusCode).toBe(200);
+    const searchJson = searchRes.json();
+    expect(searchJson.items.some((i: { id: string }) => i.id === 'g_hrv')).toBe(true);
+
+    const logRes = await app.inject({
+      method: 'POST',
+      url: '/api/search/log',
+      payload: {
+        query: 'hrv',
+        selectedCategory: 'glossary',
+        selectedTitle: 'Overnight HRV (rMSSD)',
+        selectedPath: '/',
+        resultCount: searchJson.total,
+      },
+    });
+    expect(logRes.statusCode).toBe(200);
+    expect(logRes.json().entry.query).toBe('hrv');
+
+    const logsRes = await app.inject({ method: 'GET', url: '/api/search/logs' });
+    expect(logsRes.statusCode).toBe(200);
+    expect(logsRes.json().logs.length).toBeGreaterThanOrEqual(1);
+    expect(logsRes.json().logs[0].selectedTitle).toBe('Overnight HRV (rMSSD)');
+
+    // Seed a wellness row and verify sleep night-span + source provenance
+    db.upsertDailyWellness([
+      {
+        date: '2026-12-11',
+        sleepSecs: 26280,
+        sleepScore: 76,
+        sleepQuality: null,
+        hrv: 41,
+        hrvSdnn: null,
+        restingHr: 50,
+        weightKg: 83.5,
+        steps: 6400,
+        readiness: null,
+        source: 'intervals',
+      },
+    ]);
+    const wellRes = await app.inject({ method: 'GET', url: '/api/wellness' });
+    expect(wellRes.statusCode).toBe(200);
+    const wb = wellRes.json().baseline;
+    expect(wb.latestSleepNightLabel).toBe('Dec 10 → 11');
+    expect(wb.latestSleepSource).toBe('Intervals.icu');
+
+    // 4) Round 4 Slice 2: Full metric glossary & tutorial searchable via Quick-Find
+    const monoSearch = await app.inject({ method: 'GET', url: '/api/search?q=monotony' });
+    expect(monoSearch.statusCode).toBe(200);
+    const monoHit = monoSearch.json().items.find((i: { id: string }) => i.id === 'g_monotony');
+    expect(monoHit).toBeDefined();
+    expect(monoHit.path).toBe('/help#monotony');
+
+    const tutSearch = await app.inject({ method: 'GET', url: '/api/search?q=tutorial' });
+    expect(tutSearch.statusCode).toBe(200);
+    expect(tutSearch.json().items.some((i: { path: string }) => i.path === '/help?tab=tutorial')).toBe(true);
+
+    // 5) Round 4 Slice 3: Dec 11 CPAP Sleep Override (non-destructive) + 2-tap check-in + Soreness Window
+    const cpapRes = await app.inject({
+      method: 'POST',
+      url: '/api/wellness/sleep-override',
+      payload: {
+        date: '2026-12-11',
+        hours: 8,
+        minutes: 19,
+        source: 'cpap',
+        reason: 'Split night — CPAP 8h19',
+      },
+    });
+    expect(cpapRes.statusCode).toBe(200);
+    const cpapJson = cpapRes.json();
+    expect(cpapJson.wellness.sleepSecs).toBe(26280); // original watch value preserved!
+    expect(cpapJson.wellness.sleepOverrideSecs).toBe(8 * 3600 + 19 * 60);
+    expect(cpapJson.baseline.latestSleepIsOverride).toBe(true);
+    expect(cpapJson.baseline.latestSleepOriginalHours).toBe(7.3);
+    expect(cpapJson.baseline.latestSleepHours).toBeCloseTo(8.32, 1);
+    expect(cpapJson.resources.sleepOverride.source).toBe('cpap');
+    expect(cpapJson.resources.components.find((c: { key: string }) => c.key === 'sleep').score).toBe(100);
+
+    // Verify 2-tap check-in ('leaden' + 'flat') persists and triggers feel-wins override
+    const checkInRes = await app.inject({
+      method: 'POST',
+      url: '/api/wellness/feel',
+      payload: { date: '2026-12-11', feel: 'leaden', overall: 'flat' },
+    });
+    expect(checkInRes.statusCode).toBe(200);
+    expect(checkInRes.json().feel).toBe('leaden');
+    expect(checkInRes.json().overall).toBe('flat');
+
+    // 6) Round 4 Slice 4: Custom exercises library + honest bodyweight/unilateral math + sRPE load series
+    const exRes = await app.inject({
+      method: 'POST',
+      url: '/api/exercises',
+      payload: {
+        name: 'Single-Leg Step-Up',
+        muscleGroup: 'legs',
+        equipment: 'dumbbell',
+        isBodyweight: true,
+        isUnilateral: true,
+      },
+    });
+    expect(exRes.statusCode).toBe(200);
+    expect(exRes.json().exercise.name).toBe('Single-Leg Step-Up');
+    expect(exRes.json().exercise.isBodyweight).toBe(true);
+    expect(exRes.json().exercise.isUnilateral).toBe(true);
+
+    // Searchable via Quick-Find immediately
+    const exSearch = await app.inject({ method: 'GET', url: '/api/search?q=Step-Up' });
+    expect(exSearch.statusCode).toBe(200);
+    expect(exSearch.json().items.some((i: { title: string }) => i.title === 'Single-Leg Step-Up')).toBe(true);
+
+    // Manual strength session with RPE=7, 45 min -> srpeLoad = 315 AU in /api/analytics/series
+    const strRes = await app.inject({
+      method: 'POST',
+      url: '/api/workouts/manual',
+      payload: {
+        date: '2026-12-11',
+        title: 'Honest Legs',
+        workoutType: 'strength',
+        durationMin: 45,
+        rpe: 7,
+        strengthExercises: [
+          {
+            name: 'Single-Leg Step-Up',
+            muscleGroup: 'legs',
+            sets: 3,
+            reps: 10,
+            weightKg: 10,
+            isBodyweight: true,
+            bodyweightKg: 83.5,
+            isUnilateral: true,
+            equipment: 'dumbbell',
+          },
+        ],
+      },
+    });
+    expect(strRes.statusCode).toBe(200);
+
+    const seriesRes = await app.inject({ method: 'GET', url: '/api/analytics/series?range=28' });
+    expect(seriesRes.statusCode).toBe(200);
+    const seriesJson = seriesRes.json();
+    expect(seriesJson.series.srpeLoad).toBeDefined();
+    const dec11Idx = seriesJson.dates.indexOf('2026-12-11');
+    expect(dec11Idx).toBeGreaterThanOrEqual(0);
+    expect(seriesJson.series.srpeLoad.values[dec11Idx]).toBeGreaterThanOrEqual(315);
+
+    // 7) Round 4 Slice 6: Unified weekly weigh-in updates daily_wellness + active profile weight + goals
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const wtRes = await app.inject({
+      method: 'POST',
+      url: '/api/wellness/weight',
+      payload: { date: todayIso, weightKg: 82.8, targetWeightKg: 77.1 },
+    });
+    expect(wtRes.statusCode).toBe(200);
+    expect(wtRes.json().wellness.weightKg).toBe(82.8);
+    expect(wtRes.json().targetWeightKg).toBe(77.1);
+    const ovAfterWt = (await app.inject({ method: 'GET', url: '/api/analytics/overview' })).json();
+    expect(ovAfterWt.goals.currentWeightKg).toBe(82.8);
+    expect(ovAfterWt.goals.targetWeightKg).toBe(77.1);
+    expect(ovAfterWt.goals.weighInDue).toBe(false);
   });
 
   it('Feature 1 acceptance test: apply 30 TSS / 62 min load correction, verify PMC/acute load update, remove correction to restore exact original values', async () => {

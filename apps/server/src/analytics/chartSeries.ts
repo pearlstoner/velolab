@@ -23,6 +23,7 @@ import {
   toLocalIsoDate,
   todayInTimezone,
 } from './resources.js';
+import { effectiveSleepSecs } from './wellness.js';
 
 export const BUILTIN_CHART_PRESETS: ChartPreset[] = [
   {
@@ -185,9 +186,11 @@ export function computeChartTimeSeries(params: {
   }
 
   const sleepVals: (number | null)[] = [];
+  const sleepNotes: (string | null)[] = [];
   const hrvVals: (number | null)[] = [];
   const rhrVals: (number | null)[] = [];
   const dailyLoadVals: (number | null)[] = [];
+  const srpeLoadVals: (number | null)[] = [];
   const load7dVals: (number | null)[] = [];
   const ctlVals: (number | null)[] = [];
   const atlVals: (number | null)[] = [];
@@ -225,12 +228,27 @@ export function computeChartTimeSeries(params: {
     const pmcPt = pmcByDate.get(d) ?? null;
     const dayWorkouts = workoutsByLocalDate.get(d) ?? [];
 
-    // Wellness raw values
-    const sleepHrs =
-      well?.sleepSecs != null && well.sleepSecs > 0 ? round(well.sleepSecs / 3600, 2) : null;
+    // Wellness raw values (honoring non-destructive sleep overrides)
+    const effSleep = effectiveSleepSecs(well);
+    const sleepHrs = effSleep != null ? round(effSleep / 3600, 2) : null;
     sleepVals.push(sleepHrs);
+    sleepNotes.push(
+      well?.sleepOverrideSecs != null
+        ? `${well.sleepOverrideSource === 'cpap' ? 'CPAP' : 'Manual'} override${
+            well.sleepSecs != null ? ` (watch ${(well.sleepSecs / 3600).toFixed(1)}h)` : ''
+          }${well.sleepOverrideReason ? ` · ${well.sleepOverrideReason}` : ''}`
+        : null
+    );
     hrvVals.push(well?.hrv != null ? round(well.hrv, 1) : null);
     rhrVals.push(well?.restingHr != null ? round(well.restingHr, 1) : null);
+
+    // Session-RPE load (sRPE * durationMin) summed across the day's workouts with RPE
+    const rpeWorkouts = dayWorkouts.filter((w) => w.rpe != null && w.rpe > 0 && w.durationSec > 0);
+    const daySrpe =
+      rpeWorkouts.length > 0
+        ? Math.round(rpeWorkouts.reduce((sum, w) => sum + w.rpe! * (w.durationSec / 60), 0))
+        : null;
+    srpeLoadVals.push(daySrpe);
 
     // Weight: prefer daily wellness scale reading; otherwise carry forward real profile snapshot weight (explicitly tagged!)
     if (well?.weightKg != null && well.weightKg > 30 && well.weightKg < 250) {
@@ -372,12 +390,13 @@ export function computeChartTimeSeries(params: {
       id: 'sleep',
       label: 'Sleep',
       unit: 'hrs',
-      source: 'Intervals.icu (Suunto)',
+      source: 'Intervals.icu (Suunto / CPAP)',
       color: '#6366f1',
       baseline: sleepNeed,
       normScale: 0.75,
       baselineBand: [sleepNeed - 0.5, sleepNeed + 0.75],
       values: sleepVals,
+      pointNotes: sleepNotes,
     },
     hrv: {
       id: 'hrv',
@@ -412,6 +431,16 @@ export function computeChartTimeSeries(params: {
       baseline: round(typicalWeeklyTss / 7, 1),
       normScale: Math.max(15, round(typicalWeeklyTss / 7, 1)),
       values: dailyLoadVals,
+    },
+    srpeLoad: {
+      id: 'srpeLoad',
+      label: 'Session-RPE Load',
+      unit: 'AU',
+      source: 'VeloLab (sRPE × min)',
+      color: '#ec4899',
+      baseline: meanOrNull(srpeLoadVals) ?? 300,
+      normScale: sdOrFallback(srpeLoadVals, 120),
+      values: srpeLoadVals,
     },
     load7d: {
       id: 'load7d',

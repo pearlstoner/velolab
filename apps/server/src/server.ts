@@ -16,6 +16,7 @@ import multipart from '@fastify/multipart';
 import {
   buildWorkoutLoadSuggestion,
   estimateStrengthVolumeLoad,
+  GLOSSARY_ENTRIES,
   estimateWorkoutCalories,
   type ChartMetricId,
   type ChartPreset,
@@ -24,7 +25,10 @@ import {
   type LoadOverrideSource,
   type MorningLegsFeel,
   type MorningOverallFeel,
+  type MuscleGroup,
   type ProfileSnapshot,
+  type QuickFindItem,
+  type SleepOverrideSource,
   type StrengthExercise,
   type WorkoutStreams,
   type WorkoutSummary,
@@ -950,7 +954,8 @@ export async function buildServer(
     const periodWellness = allWellness.filter(
       (w) => w.date >= startDate && w.date <= endDate
     );
-    const wellnessBaseline = computeWellnessBaseline(allWellness);
+    const intervalsLastSyncedAt = db.getSetting('intervals_last_synced_at');
+    const wellnessBaseline = computeWellnessBaseline(allWellness, intervalsLastSyncedAt);
     const pmcFullForResources = computePmcSeries(allWorkouts, undefined, today, pmcSeed);
     const resources = computeMorningResources({
       allWorkouts,
@@ -993,11 +998,19 @@ export async function buildServer(
       referenceDate: today,
     });
     resources.projection = computeResourcesProjection(resources.score, nextWorkout);
+    const savedGoalWeightRaw = db.getSetting('goal_weight_kg');
+    const targetWeightKg =
+      savedGoalWeightRaw != null && Number.isFinite(Number(savedGoalWeightRaw))
+        ? Number(savedGoalWeightRaw)
+        : 77.1; // 170 lb default Lighter target
+
     const goals = computeGoalsSummary({
       currentProfile,
       profileSnapshots: db.listProfileSnapshots(),
       allWorkouts,
       wellnessEntries: allWellness,
+      targetWeightKg,
+      referenceDate: today,
     });
 
     return {
@@ -1125,9 +1138,10 @@ export async function buildServer(
   }>('/api/wellness', async (request) => {
     const entries = db.listDailyWellness(request.query.startDate, request.query.endDate);
     const allWellness = db.listDailyWellness();
+    const intervalsLastSyncedAt = db.getSetting('intervals_last_synced_at');
     return {
       entries,
-      baseline: computeWellnessBaseline(allWellness),
+      baseline: computeWellnessBaseline(allWellness, intervalsLastSyncedAt),
     };
   });
 
@@ -1135,10 +1149,13 @@ export async function buildServer(
     Body: {
       date?: string;
       feel?: MorningLegsFeel | null;
+      overall?: MorningOverallFeel | null;
       overallFeel?: MorningOverallFeel | null;
     };
   }>('/api/wellness/feel', async (request, reply) => {
-    const { feel, overallFeel } = request.body ?? {};
+    const body = request.body ?? {};
+    const feel = body.feel;
+    const overall = body.overall !== undefined ? body.overall : body.overallFeel;
     if (
       feel !== undefined &&
       feel !== null &&
@@ -1152,29 +1169,363 @@ export async function buildServer(
         .send({ error: "feel must be 'fresh', 'normal', 'heavy', 'leaden', or null" });
     }
     if (
-      overallFeel !== undefined &&
-      overallFeel !== null &&
-      overallFeel !== 'good' &&
-      overallFeel !== 'flat' &&
-      overallFeel !== 'rough'
+      overall !== undefined &&
+      overall !== null &&
+      overall !== 'good' &&
+      overall !== 'flat' &&
+      overall !== 'rough'
     ) {
-      return reply
-        .code(400)
-        .send({ error: "overallFeel must be 'good', 'flat', 'rough', or null" });
+      return reply.code(400).send({ error: "overall must be 'good', 'flat', 'rough', or null" });
     }
     const utcToday = new Date().toISOString().slice(0, 10);
     const currentProfile = db.getProfileForDate(utcToday);
     const date =
-      request.body?.date && /^\d{4}-\d{2}-\d{2}$/.test(request.body.date)
-        ? request.body.date
+      body.date && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+        ? body.date
         : todayInTimezone(currentProfile.timezone);
-    db.setMorningFeel(date, feel, overallFeel);
-    const saved = db.getDailyWellnessByDate(date);
+    const existing = db.getDailyWellnessByDate(date);
+    const nextFeel = feel !== undefined ? feel : (existing?.morningFeel ?? null);
+    const nextOverall = overall !== undefined ? overall : (existing?.morningOverall ?? null);
+    db.setMorningFeel(date, nextFeel, nextOverall);
+    return { date, feel: nextFeel, overall: nextOverall, overallFeel: nextOverall };
+  });
+
+  app.post<{
+    Body: {
+      date?: string;
+      hours?: number;
+      minutes?: number;
+      sleepSecs?: number;
+      source?: SleepOverrideSource;
+      reason?: string | null;
+      clear?: boolean;
+    };
+  }>('/api/wellness/sleep-override', async (request, reply) => {
+    const body = request.body ?? {};
+    const utcToday = new Date().toISOString().slice(0, 10);
+    const currentProfile = db.getProfileForDate(utcToday);
+    const date =
+      body.date && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+        ? body.date
+        : todayInTimezone(currentProfile.timezone);
+
+    let updated;
+    if (body.clear) {
+      updated = db.setSleepOverride(date, { clear: true });
+    } else {
+      let totalSecs: number;
+      if (typeof body.sleepSecs === 'number' && Number.isFinite(body.sleepSecs)) {
+        totalSecs = Math.round(body.sleepSecs);
+      } else {
+        const hrs = Number(body.hours ?? 0);
+        const mins = Number(body.minutes ?? 0);
+        if (!Number.isFinite(hrs) || !Number.isFinite(mins)) {
+          return reply.code(400).send({ error: 'Valid hours/minutes or sleepSecs required.' });
+        }
+        totalSecs = Math.round(hrs * 3600 + mins * 60);
+      }
+      if (totalSecs < 600 || totalSecs > 18 * 3600) {
+        return reply
+          .code(400)
+          .send({ error: 'Sleep override must be between 10 minutes and 18 hours.' });
+      }
+      const source: SleepOverrideSource = body.source === 'manual' ? 'manual' : 'cpap';
+      const reason = body.reason?.trim() || null;
+      updated = db.setSleepOverride(date, { sleepSecs: totalSecs, source, reason });
+    }
+
+    const allWellness = db.listDailyWellness();
+    const allWorkouts = db.listWorkouts();
+    const today = todayInTimezone(currentProfile.timezone);
+    const pmcSeed = {
+      typicalWeeklyTss: currentProfile.typicalWeeklyTss,
+      priorBlockState: currentProfile.priorBlockState,
+      timezone: currentProfile.timezone,
+    };
+    const pmcFull = computePmcSeries(allWorkouts, undefined, today, pmcSeed);
+    const resources = computeMorningResources({
+      allWorkouts,
+      pmc: pmcFull,
+      profile: currentProfile,
+      wellnessEntries: allWellness,
+      referenceDate: date,
+    });
+    const baseline = computeWellnessBaseline(
+      allWellness,
+      db.getSetting('intervals_last_synced_at')
+    );
+
+    return { date, wellness: updated, resources, baseline };
+  });
+
+  app.post<{
+    Body: {
+      date?: string;
+      weightKg?: number;
+      targetWeightKg?: number;
+    };
+  }>('/api/wellness/weight', async (request, reply) => {
+    const body = request.body ?? {};
+    const utcToday = new Date().toISOString().slice(0, 10);
+    const currentProfile = db.getProfileForDate(utcToday);
+    const date =
+      body.date && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+        ? body.date
+        : todayInTimezone(currentProfile.timezone);
+
+    if (typeof body.targetWeightKg === 'number' && Number.isFinite(body.targetWeightKg)) {
+      if (body.targetWeightKg < 35 || body.targetWeightKg > 200) {
+        return reply.code(400).send({ error: 'Target weight must be between 35 and 200 kg.' });
+      }
+      db.setSetting('goal_weight_kg', String(Math.round(body.targetWeightKg * 10) / 10));
+    }
+
+    let updatedWellness = null;
+    if (typeof body.weightKg === 'number' && Number.isFinite(body.weightKg)) {
+      if (body.weightKg < 35 || body.weightKg > 250) {
+        return reply.code(400).send({ error: 'Weight must be between 35 and 250 kg.' });
+      }
+      const roundedKg = Math.round(body.weightKg * 10) / 10;
+      updatedWellness = db.setDailyWeight(date, roundedKg);
+
+      // Keep active profile weight unified so W/kg, weight series & bodyweight strength defaults share one source
+      if (Math.abs(currentProfile.weightKg - roundedKg) >= 0.05) {
+        db.createProfileSnapshot({
+          ...currentProfile,
+          weightKg: roundedKg,
+        });
+      }
+    }
+
     return {
       date,
-      feel: saved?.morningFeel ?? null,
-      overallFeel: saved?.morningOverallFeel ?? null,
+      wellness: updatedWellness,
+      targetWeightKg: Number(db.getSetting('goal_weight_kg') ?? 77.1),
     };
+  });
+
+  // ── Global Quick-Find (⌘K) Search & Local Query Log ───────────────────────
+  const QUICK_FIND_SETTINGS: QuickFindItem[] = [
+    { id: 'nav_today', category: 'setting', title: 'Today (Dashboard)', subtitle: "Morning Resources, Today's plan, and daily evidence", path: '/' },
+    { id: 'nav_chart', category: 'setting', title: 'Custom Metric Chart', subtitle: 'Plot any metrics together with anchor-change overlays', path: '/chart' },
+    { id: 'nav_strength', category: 'setting', title: 'Strength & Cross-Training', subtitle: 'Logged gym sessions, top-set progression, hikes', path: '/cross-training' },
+    { id: 'nav_compare', category: 'setting', title: 'Compare Lab', subtitle: 'Compare two date ranges side by side', path: '/compare' },
+    { id: 'nav_map', category: 'setting', title: 'World Map', subtitle: 'All GPS rides and routes on an interactive map', path: '/map' },
+    { id: 'set_profile', category: 'setting', title: 'Profile & Physiology Anchors', subtitle: 'FTP, LTHR, LT1 talk-test caps, weight, timezone & Anchor Audit', path: '/profile' },
+    { id: 'set_intervals', category: 'setting', title: 'Intervals.icu Sleep & HRV Sync', subtitle: 'Configure API key and sync overnight wellness data', path: '/profile#intervals' },
+    { id: 'set_backup', category: 'setting', title: 'Backups & Data Export', subtitle: 'SQLite snapshots and portable workout exports', path: '/profile#backups' },
+    { id: 'nav_help', category: 'setting', title: 'Help, Metric Glossary & Tutorial', subtitle: 'Every metric explained with your live anchors + 5-screen walkthrough', path: '/help' },
+    { id: 'nav_tutorial', category: 'setting', title: '5-Screen Tutorial Walkthrough', subtitle: "Resources → Today's Plan → Execution → Compliance → Weekly Summary", path: '/help?tab=tutorial' },
+  ];
+
+  const QUICK_FIND_GLOSSARY: Array<QuickFindItem & { keywords: string }> = GLOSSARY_ENTRIES.map(
+    (g) => ({
+      id: `g_${g.id}`,
+      category: 'glossary',
+      title: g.title,
+      subtitle: `${g.group} · ${g.whatItIs.slice(0, 95)}${g.whatItIs.length > 95 ? '…' : ''}`,
+      path: `/help#${g.id}`,
+      metricKey: g.metricKeys[0],
+      keywords: `${g.keywords} ${g.group.toLowerCase()}`,
+    })
+  );
+
+  app.get<{ Querystring: { q?: string } }>('/api/search', async (request) => {
+    const rawQ = (request.query.q ?? '').trim();
+    const q = rawQ.toLowerCase();
+    const matches = (text: string | null | undefined) =>
+      !q || (text ?? '').toLowerCase().includes(q);
+
+    const results: QuickFindItem[] = [];
+
+    // 1) Settings & Destinations
+    for (const item of QUICK_FIND_SETTINGS) {
+      if (matches(item.title) || matches(item.subtitle)) {
+        results.push(item);
+      }
+    }
+
+    // 2) Metric Glossary entries
+    for (const g of QUICK_FIND_GLOSSARY) {
+      if (matches(g.title) || matches(g.subtitle) || matches(g.keywords)) {
+        results.push({
+          id: g.id,
+          category: 'glossary',
+          title: g.title,
+          subtitle: g.subtitle,
+          path: g.path,
+          metricKey: g.metricKey,
+          badge: 'Metric',
+        });
+      }
+    }
+
+    // 3) Custom Chart Presets (built-in + saved)
+    let savedPresets: ChartPreset[] = [];
+    const savedRaw = db.getSetting('chart_presets_json');
+    if (savedRaw) {
+      try {
+        const parsed = JSON.parse(savedRaw);
+        if (Array.isArray(parsed)) savedPresets = parsed;
+      } catch {
+        // ignore
+      }
+    }
+    for (const p of [...BUILTIN_CHART_PRESETS, ...savedPresets]) {
+      const sub = `${p.metrics.join(', ')} · ${p.range === 'all' ? 'All time' : `${p.range}d`}`;
+      if (matches(p.name) || matches(sub)) {
+        results.push({
+          id: `preset_${p.id}`,
+          category: 'preset',
+          title: p.name,
+          subtitle: sub,
+          path: `/chart?preset=${encodeURIComponent(p.id)}`,
+          badge: p.isBuiltIn ? 'Preset' : 'Saved Preset',
+        });
+      }
+    }
+
+    // 4) Workouts (title, route, notes, type) + Strength Exercises
+    const allWorkouts = db.listWorkouts();
+    const exerciseMap = new Map<string, { name: string; muscleGroup: string; count: number; lastDate: string }>();
+
+    for (const w of allWorkouts) {
+      if (w.isCroppedSubset) continue;
+      for (const ex of w.strengthExercises) {
+        const clean = ex.name.trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        const prev = exerciseMap.get(key);
+        const dateStr = w.startedAt.slice(0, 10);
+        if (!prev) {
+          exerciseMap.set(key, { name: clean, muscleGroup: ex.muscleGroup, count: 1, lastDate: dateStr });
+        } else {
+          prev.count += 1;
+          if (dateStr > prev.lastDate) prev.lastDate = dateStr;
+        }
+      }
+
+      if (
+        matches(w.title) ||
+        matches(w.routeName) ||
+        matches(w.notes) ||
+        matches(w.workoutType) ||
+        matches(w.startedAt.slice(0, 10))
+      ) {
+        const tssPart = w.tss != null ? `${Math.round(w.tss)} TSS` : `${Math.round(w.durationSec / 60)}m`;
+        results.push({
+          id: `workout_${w.id}`,
+          category: 'workout',
+          title: w.title,
+          subtitle: `${w.startedAt.slice(0, 10)} · ${w.workoutType.replace('_', ' ')} · ${tssPart}${w.routeName ? ` · ${w.routeName}` : ''}`,
+          path: `/workouts/${w.id}`,
+          badge: w.workoutType === 'strength' ? 'Strength' : w.workoutType === 'hike' ? 'Hike' : 'Ride',
+        });
+      }
+    }
+
+    for (const ex of exerciseMap.values()) {
+      if (matches(ex.name) || matches(ex.muscleGroup)) {
+        results.push({
+          id: `ex_${ex.name.toLowerCase().replace(/\s+/g, '_')}`,
+          category: 'exercise',
+          title: ex.name,
+          subtitle: `${ex.muscleGroup.replace('_', ' ')} · ${ex.count} session${ex.count === 1 ? '' : 's'} (last ${ex.lastDate})`,
+          path: '/cross-training',
+          badge: 'Lift',
+        });
+      }
+    }
+
+    for (const ex of db.listCustomExercises()) {
+      const key = ex.name.toLowerCase();
+      if (!exerciseMap.has(key) && (matches(ex.name) || matches(ex.muscleGroup) || matches(ex.equipment))) {
+        results.push({
+          id: `custom_ex_${ex.id}`,
+          category: 'exercise',
+          title: ex.name,
+          subtitle: `${ex.muscleGroup.replace('_', ' ')}${ex.equipment ? ` · ${ex.equipment}` : ''}${ex.isBodyweight ? ' · bodyweight' : ''}${ex.isUnilateral ? ' · per side' : ''}`,
+          path: '/cross-training',
+          badge: 'Custom Lift',
+        });
+      }
+    }
+
+    // Prioritize tighter title matches first and cap total items for crisp modal UX
+    const scored = results
+      .map((item) => {
+        const tl = item.title.toLowerCase();
+        const score = !q ? 1 : tl === q ? 4 : tl.startsWith(q) ? 3 : tl.includes(q) ? 2 : 1;
+        return { item, score };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 24)
+      .map((x) => x.item);
+
+    return { query: rawQ, total: results.length, items: scored };
+  });
+
+  app.post<{
+    Body: {
+      query?: string;
+      selectedCategory?: string | null;
+      selectedTitle?: string | null;
+      selectedPath?: string | null;
+      resultCount?: number;
+    };
+  }>('/api/search/log', async (request, reply) => {
+    const q = (request.body?.query ?? '').trim();
+    if (!q && !request.body?.selectedTitle) {
+      return reply.code(400).send({ error: 'query or selectedTitle is required' });
+    }
+    const entry = db.logQuickFindQuery({
+      query: q || request.body?.selectedTitle || '',
+      selectedCategory: request.body?.selectedCategory ?? null,
+      selectedTitle: request.body?.selectedTitle ?? null,
+      selectedPath: request.body?.selectedPath ?? null,
+      resultCount: Number(request.body?.resultCount ?? 0),
+    });
+    return { entry };
+  });
+
+  app.get('/api/search/logs', async () => {
+    return { logs: db.listQuickFindLogs(50) };
+  });
+
+  // ── Custom Exercises Library (First-Class Citizens) ───────────────────────
+  app.get('/api/exercises', async () => {
+    return { exercises: db.listCustomExercises() };
+  });
+
+  app.post<{
+    Body: {
+      name?: string;
+      muscleGroup?: MuscleGroup;
+      equipment?: string | null;
+      isBodyweight?: boolean;
+      isUnilateral?: boolean;
+    };
+  }>('/api/exercises', async (request, reply) => {
+    const body = request.body ?? {};
+    const name = (body.name ?? '').trim();
+    if (!name) {
+      return reply.code(400).send({ error: 'Exercise name is required.' });
+    }
+    const mg: MuscleGroup =
+      body.muscleGroup === 'legs' ||
+      body.muscleGroup === 'upper' ||
+      body.muscleGroup === 'core' ||
+      body.muscleGroup === 'full_body'
+        ? body.muscleGroup
+        : 'upper';
+    const exercise = db.upsertCustomExercise({
+      name,
+      muscleGroup: mg,
+      equipment: body.equipment ?? null,
+      isBodyweight: Boolean(body.isBodyweight),
+      isUnilateral: Boolean(body.isUnilateral),
+    });
+    return { exercise, exercises: db.listCustomExercises() };
   });
 
   // ── Custom Metric Chart: Full-Range Time Series Registry & Server-Side Presets ──
