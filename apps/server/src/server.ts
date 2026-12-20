@@ -777,6 +777,22 @@ export async function buildServer(
   });
 
   app.post<{
+    Params: { id: string };
+    Body: { dismissed?: boolean };
+  }>('/api/workouts/:id/dismiss-hr-warning', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id)) {
+      return reply.code(400).send({ error: 'Invalid workout ID' });
+    }
+    const dismissed = request.body?.dismissed !== false;
+    const updated = db.setHrWarningDismissed(id, dismissed);
+    if (!updated) {
+      return reply.code(404).send({ error: 'Workout not found' });
+    }
+    return { workout: updated };
+  });
+
+  app.post<{
     Body: {
       date: string; // YYYY-MM-DD
       title: string;

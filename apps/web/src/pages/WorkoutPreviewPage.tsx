@@ -367,6 +367,21 @@ export const WorkoutPreviewPage: React.FC = () => {
     }
   };
 
+  const handleDismissHrWarning = async () => {
+    if (!workout) return;
+    setSavingLoad(true);
+    try {
+      const res = await api.dismissWorkoutHrWarning(workout.id, true);
+      setWorkout(res.workout);
+      setVolumeEstimate((prev) =>
+        prev ? { ...prev, hrLooksTruncated: false, hrWarning: null } : null
+      );
+      refreshData();
+    } finally {
+      setSavingLoad(false);
+    }
+  };
+
   const handleSaveJournal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!workout) return;
@@ -979,13 +994,23 @@ export const WorkoutPreviewPage: React.FC = () => {
               </div>
               <p className="text-[11px] opacity-90">{volumeEstimate.basis}</p>
             </div>
-            <button
-              type="button"
-              onClick={() => setEditingLoad(true)}
-              className="rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-amber-400"
-            >
-              Correct Load
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={savingLoad}
+                onClick={() => void handleDismissHrWarning()}
+                className="rounded-xl border border-amber-500/40 bg-white/70 px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-white dark:bg-slate-900/60 dark:text-amber-200"
+              >
+                HR was complete — dismiss
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingLoad(true)}
+                className="rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-amber-400"
+              >
+                Correct Load
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -97,6 +97,8 @@ export interface StrengthVolumeLoadEstimate {
   bodyweightSetCount: number;
   totalCleanSets: number;
   durationSecUsed: number;
+  /** True when durationSecUsed was implied from set count rather than measured/overridden */
+  durationIsImplied?: boolean;
   hrLooksTruncated: boolean;
   hrWarning: string | null;
   basis: string;
@@ -535,6 +537,8 @@ export interface WorkoutSummary {
   loadOverrideSource?: LoadOverrideSource | null;
   loadOverrideReason?: string | null;
   loadOverrideAt?: string | null;
+  /** Timestamp when user confirmed HR was complete and dismissed the incomplete-HR banner */
+  hrWarningDismissedAt?: string | null;
 
   createdAt: string;
 }

@@ -324,6 +324,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  dismissWorkoutHrWarning: (id: number, dismissed = true) =>
+    fetchJson<{ workout: WorkoutSummary }>(`/api/workouts/${id}/dismiss-hr-warning`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dismissed }),
+    }),
+
   createManualWorkout: (payload: CreateManualWorkoutPayload) =>
     fetchJson<{ workout: WorkoutSummary }>('/api/workouts/manual', {
       method: 'POST',

@@ -175,6 +175,7 @@ interface RawWorkoutRow {
   load_override_source: string | null;
   load_override_reason: string | null;
   load_override_at: string | null;
+  hr_warning_dismissed_at: string | null;
   created_at: string;
 }
 
@@ -301,6 +302,7 @@ function mapWorkoutRow(row: RawWorkoutRow): WorkoutSummary {
         : null,
     loadOverrideReason: row.load_override_reason ?? null,
     loadOverrideAt: row.load_override_at ?? null,
+    hrWarningDismissedAt: row.hr_warning_dismissed_at ?? null,
     createdAt: row.created_at,
   };
 }
@@ -572,6 +574,9 @@ export class VeloDatabase {
     }
     if (!workoutCols.has('load_override_at')) {
       this.db.exec('ALTER TABLE workouts ADD COLUMN load_override_at TEXT');
+    }
+    if (!workoutCols.has('hr_warning_dismissed_at')) {
+      this.db.exec('ALTER TABLE workouts ADD COLUMN hr_warning_dismissed_at TEXT');
     }
 
     this.db.exec(`
@@ -1297,6 +1302,15 @@ export class VeloDatabase {
          WHERE id = ?`
       )
       .run(id);
+    return this.getWorkoutById(id);
+  }
+
+  setHrWarningDismissed(id: number, dismissed: boolean): WorkoutSummary | null {
+    const existing = this.getWorkoutById(id);
+    if (!existing) return null;
+    this.db
+      .prepare('UPDATE workouts SET hr_warning_dismissed_at = ? WHERE id = ?')
+      .run(dismissed ? new Date().toISOString() : null, id);
     return this.getWorkoutById(id);
   }
 

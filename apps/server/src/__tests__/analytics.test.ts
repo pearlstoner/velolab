@@ -1734,18 +1734,54 @@ describe('Power & Physiological Analytics', () => {
     expect(totalLb).toBeGreaterThan(24500);
     expect(totalLb).toBeLessThan(26500);
 
-    // 2) Volume-based strength load estimate detects truncated HR & lands ~29-30 TSS
+    // 2) Volume-based strength load estimate detects incomplete HR, labels implied duration, & lands ~29-30 TSS
+    const volEstImplied = estimateStrengthVolumeLoad(workout42, [dec10Legs, workout42], {
+      bodyweightKg: bwKg,
+      units: 'imperial',
+    });
+    expect(volEstImplied).not.toBeNull();
+    expect(volEstImplied!.hrLooksTruncated).toBe(true);
+    expect(volEstImplied!.hrWarning).toContain('Heart rate looks incomplete for this session');
+    expect(volEstImplied!.durationIsImplied).toBe(true);
+    expect(volEstImplied!.basis).toContain('implied from 13 sets');
+
     const volEst = estimateStrengthVolumeLoad(workout42, [dec10Legs, workout42], {
       bodyweightKg: bwKg,
       units: 'imperial',
       overrideDurationSec: 62 * 60,
     });
     expect(volEst).not.toBeNull();
-    expect(volEst!.hrLooksTruncated).toBe(true);
-    expect(volEst!.hrWarning).toContain('Heart rate missing for part of this session');
+    expect(volEst!.durationIsImplied).toBe(false);
     expect(volEst!.estimatedTss).toBeGreaterThanOrEqual(27);
     expect(volEst!.estimatedTss).toBeLessThanOrEqual(32);
-    expect(volEst!.basis).toContain('TSS');
+
+    // Calm upper-body day at 8 HR-TSS (RPE 6) does NOT false-alarm on branch #3
+    const calmUpper = mkStrength(48, '2026-12-15T18:00:00Z', 'Upper Body', {
+      durationSec: 45 * 60,
+      avgHr: 88,
+      maxHr: 112,
+      tss: 8,
+      tssSource: 'hr',
+      rpe: 6,
+      strengthExercises: [
+        { name: 'Lat Pulldown', muscleGroup: 'upper', sets: 3, reps: 10, weightKg: 45 },
+        { name: 'Dumbbell Bicep Curls', muscleGroup: 'upper', sets: 3, reps: 12, weightKg: 12 },
+        { name: 'Face Pulls', muscleGroup: 'upper', sets: 3, reps: 15, weightKg: 20 },
+      ],
+    });
+    const upperEst = estimateStrengthVolumeLoad(calmUpper, [calmUpper], {
+      bodyweightKg: bwKg,
+      units: 'imperial',
+    });
+    expect(upperEst!.hrLooksTruncated).toBe(false);
+
+    // Dismissing the warning clears hrLooksTruncated cleanly
+    const dismissed42 = estimateStrengthVolumeLoad(
+      { ...workout42, hrWarningDismissedAt: '2026-12-20T14:25:00Z' },
+      [dec10Legs, workout42],
+      { bodyweightKg: bwKg, units: 'imperial' }
+    );
+    expect(dismissed42!.hrLooksTruncated).toBe(false);
 
     // 3) New leg session with NO HR at all still gets a sensible load estimate & soreness window
     const noHrLegDay = mkStrength(50, '2026-12-17T18:00:00Z', 'No-HR Leg Day', {

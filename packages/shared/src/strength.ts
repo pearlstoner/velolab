@@ -378,37 +378,48 @@ export function estimateStrengthVolumeLoad(
     mVol = coldRatio ** 0.65;
   }
 
-  // Detect missing or truncated HR recording
-  const noHrRecorded = workout.avgHr == null && workout.maxHr == null;
-  const durationShortVsSets =
-    stats.totalCleanSets >= 6 && workout.durationSec > 0 && workout.durationSec < impliedDurationSec * 0.78;
-  const prelimTss = baseTss * mVol;
-  const hrTssImplausiblyLow =
-    stats.totalCleanSets >= 6 &&
-    workout.tssSource === 'hr' &&
-    (workout.tss ?? 0) < Math.min(15, prelimTss * 0.55);
-
-  const hrLooksTruncated = noHrRecorded || durationShortVsSets || hrTssImplausiblyLow;
-  const hrWarning = noHrRecorded
-    ? 'No heart rate recorded — load estimated from documented exercises.'
-    : hrLooksTruncated
-      ? 'Heart rate missing for part of this session — load estimated from documented exercises.'
-      : null;
-
-  const durationSecUsed =
-    explicitDurationSec != null && explicitDurationSec > 0
-      ? explicitDurationSec
-      : hrLooksTruncated
-        ? Math.max(workout.durationSec, impliedDurationSec)
-        : Math.max(600, workout.durationSec || impliedDurationSec);
-
-  const durationMin = durationSecUsed / 60;
-  const mDur = clamp(durationMin / 55, 0.65, 1.35) ** 0.35;
-
   const rpeCheck =
     options?.overrideRpe != null
       ? { usable: options.overrideRpe >= 3 && options.overrideRpe <= 9, rpe: Math.round(options.overrideRpe), warning: null }
       : assessRpePlausibility(workout);
+
+  // Detect missing or incomplete HR recording
+  const noHrRecorded = workout.avgHr == null && workout.maxHr == null;
+  const durationShortVsSets =
+    stats.totalCleanSets >= 6 && workout.durationSec > 0 && workout.durationSec < impliedDurationSec * 0.78;
+  const prelimTss = baseTss * mVol;
+  // Branch #3: restricted to legs/full-body sessions or RPE >= 7 so calm upper-body/core days don't false-alarm
+  const highDemandSession =
+    sessionType === 'legs' ||
+    sessionType === 'full_body' ||
+    (rpeCheck.usable && (rpeCheck.rpe ?? 0) >= 7);
+  const hrTssImplausiblyLow =
+    highDemandSession &&
+    stats.totalCleanSets >= 6 &&
+    workout.tssSource === 'hr' &&
+    (workout.tss ?? 0) < Math.min(15, prelimTss * 0.55);
+
+  const dismissedByUser = Boolean(workout.hrWarningDismissedAt);
+  const hrLooksTruncated =
+    !dismissedByUser && (noHrRecorded || durationShortVsSets || hrTssImplausiblyLow);
+  const hrWarning = noHrRecorded
+    ? 'No heart rate recorded — load estimated from documented exercises.'
+    : hrLooksTruncated
+      ? 'Heart rate looks incomplete for this session — load estimated from documented exercises.'
+      : null;
+
+  const useImpliedDuration =
+    !(explicitDurationSec != null && explicitDurationSec > 0) &&
+    ((hrLooksTruncated && impliedDurationSec > workout.durationSec) || workout.durationSec <= 0);
+  const durationSecUsed =
+    explicitDurationSec != null && explicitDurationSec > 0
+      ? explicitDurationSec
+      : useImpliedDuration
+        ? impliedDurationSec
+        : Math.max(600, workout.durationSec);
+
+  const durationMin = durationSecUsed / 60;
+  const mDur = clamp(durationMin / 55, 0.65, 1.35) ** 0.35;
   const mRpe = rpeCheck.usable && rpeCheck.rpe != null ? 1 + (rpeCheck.rpe - 7.5) * 0.06 : 1.0;
 
   const estimatedTss = round(clamp(baseTss * mVol * mDur * mRpe, 8, 65), 1);
@@ -418,13 +429,16 @@ export function estimateStrengthVolumeLoad(
     typicalVolumeKg != null
       ? ` vs ${formatTonnage(typicalVolumeKg, units)} typical (${sampleCount} prior ${strengthSessionTypeLabel(sessionType)})`
       : ` (${stats.totalCleanSets} sets)`;
+  const durStr = useImpliedDuration
+    ? `~${Math.round(durationMin)} min implied from ${stats.totalCleanSets} sets`
+    : `${Math.round(durationMin)} min`;
   const rpeStr = rpeCheck.usable && rpeCheck.rpe != null ? `, RPE ${rpeCheck.rpe}` : '';
   const bwStr =
     stats.bodyweightSetCount > 0
       ? ` · includes ${stats.bodyweightSetCount} bodyweight set${stats.bodyweightSetCount === 1 ? '' : 's'} at ${formatTonnage(bwKg, units)}`
       : '';
 
-  const basis = `Estimated from ${volStr}${typStr}, ${Math.round(durationMin)} min${rpeStr}: ~${Math.round(estimatedTss)} TSS.${bwStr}`;
+  const basis = `Estimated from ${volStr}${typStr}, ${durStr}${rpeStr}: ~${Math.round(estimatedTss)} TSS.${bwStr}`;
 
   return {
     estimatedTss,
@@ -436,6 +450,7 @@ export function estimateStrengthVolumeLoad(
     bodyweightSetCount: stats.bodyweightSetCount,
     totalCleanSets: stats.totalCleanSets,
     durationSecUsed: Math.round(durationSecUsed),
+    durationIsImplied: useImpliedDuration,
     hrLooksTruncated,
     hrWarning,
     basis,
@@ -497,10 +512,13 @@ export function buildWorkoutLoadSuggestion(
     }
 
     const typeLabel = strengthSessionTypeLabel(volumeEstimate.sessionType);
+    const durLabel = volumeEstimate.durationIsImplied
+      ? `~${durMin} min implied from ${volumeEstimate.totalCleanSets} sets`
+      : `${durMin} min`;
     const basis =
       volumeEstimate.typicalVolumeKg != null
-        ? `Estimated from ${durMin} min at RPE ${rpeCheck.rpe} and your other ${typeLabel} (${formatTonnage(volumeEstimate.totalVolumeKg, units)} vs ${formatTonnage(volumeEstimate.typicalVolumeKg, units)} typical): ~${Math.round(volumeEstimate.estimatedTss)} TSS.`
-        : `Estimated from ${durMin} min at RPE ${rpeCheck.rpe} and ${formatTonnage(volumeEstimate.totalVolumeKg, units)} documented volume: ~${Math.round(volumeEstimate.estimatedTss)} TSS.`;
+        ? `Estimated from ${durLabel} at RPE ${rpeCheck.rpe} and your other ${typeLabel} (${formatTonnage(volumeEstimate.totalVolumeKg, units)} vs ${formatTonnage(volumeEstimate.typicalVolumeKg, units)} typical): ~${Math.round(volumeEstimate.estimatedTss)} TSS.`
+        : `Estimated from ${durLabel} at RPE ${rpeCheck.rpe} and ${formatTonnage(volumeEstimate.totalVolumeKg, units)} documented volume: ~${Math.round(volumeEstimate.estimatedTss)} TSS.`;
 
     return {
       suggestedTss: volumeEstimate.estimatedTss,
