@@ -1,14 +1,17 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ageFromBirthYear,
+  convertWeight,
   estimateVo2Max,
   evaluatePowerProfileEntry,
   evaluateVo2Max,
   getAgeBracket,
   getScaledThresholds,
+  weightUnit,
   type MmpPoint,
   type PowerProfileDurationKey,
   type ProfileSnapshot,
+  type UnitSystem,
 } from '@velolab/shared';
 
 interface BellCurveCardData {
@@ -20,8 +23,15 @@ interface BellCurveCardData {
   tierColor: string;
   percentileLabel: string;
   nextTierHint: string | null;
-  /** Normalized z-score in [-2.6, +2.6] positioning the rider on the bell curve */
+  weightLeverageHint?: string | null;
+  /** Normalized z-score in [-2.5, +2.5] positioning the rider on the bell curve */
   zScore: number;
+  /** Distribution parameters so every hovered bar displays its exact physical value */
+  meanVal: number;
+  sdVal: number;
+  userVal: number;
+  weightKg: number;
+  kind: 'wkg' | 'vo2';
   lowLabel: string;
   midLabel: string;
   highLabel: string;
@@ -50,7 +60,7 @@ function zToPercentile(z: number): number {
 
 function formatPercentile(pct: number): string {
   if (pct >= 55) return `Top ${100 - pct}%`;
-  return `${pct}th percentile`;
+  return `${pct}th pct`;
 }
 
 function buildPowerBellCard(params: {
@@ -66,7 +76,8 @@ function buildPowerBellCard(params: {
 
   const wPerKg = watts / weightKg;
   const evalRes = evaluatePowerProfileEntry(key, watts, weightKg, age, sex);
-  const thresholds = evalRes.thresholds.length >= 6 ? evalRes.thresholds : getScaledThresholds(key, age, sex);
+  const thresholds =
+    evalRes.thresholds.length >= 6 ? evalRes.thresholds : getScaledThresholds(key, age, sex);
   const mean = (thresholds[2] + thresholds[3]) / 2;
   const sd = Math.max(0.25, (thresholds[5] - thresholds[2]) / 1.55);
   const zScore = Math.max(Z_MIN, Math.min(Z_MAX, (wPerKg - mean) / sd));
@@ -90,16 +101,24 @@ function buildPowerBellCard(params: {
     percentileLabel: formatPercentile(pct),
     nextTierHint,
     zScore,
-    lowLabel: `${thresholds[1].toFixed(1)}`,
+    meanVal: mean,
+    sdVal: sd,
+    userVal: wPerKg,
+    weightKg,
+    kind: 'wkg',
+    lowLabel: `${Math.max(0.5, mean - 2 * sd).toFixed(1)}`,
     midLabel: `${mean.toFixed(1)}`,
-    highLabel: `${thresholds[5].toFixed(1)}`,
+    highLabel: `${(mean + 2 * sd).toFixed(1)}`,
   };
 }
 
 export const AgeGroupBellCurves: React.FC<{
   profile: ProfileSnapshot;
   allTimeMmp: MmpPoint[];
-}> = ({ profile, allTimeMmp }) => {
+  targetWeightKg?: number | null;
+  units?: UnitSystem;
+}> = ({ profile, allTimeMmp, targetWeightKg = null, units = 'imperial' }) => {
+  const [hoveredBinByCard, setHoveredBinByCard] = useState<Record<string, number | null>>({});
   const age = ageFromBirthYear(profile.birthYear);
   const bracket = getAgeBracket(age);
 
@@ -126,9 +145,10 @@ export const AgeGroupBellCurves: React.FC<{
       if (card) out.push(card);
     }
 
-    // Estimated VO2 Max bell curve
+    // Estimated VO2 Max bell curve + explicit weight-goal leverage calculation
+    const best5m = findMmp(300);
     const vo2 = estimateVo2Max({
-      best5mWatts: findMmp(300),
+      best5mWatts: best5m,
       ftpWatts: profile.ftpWatts,
       weightKg: profile.weightKg,
       maxHr: profile.maxHr,
@@ -136,7 +156,7 @@ export const AgeGroupBellCurves: React.FC<{
     });
     const vo2Rating = evaluateVo2Max(vo2?.value ?? null, age, profile.sex);
     if (vo2 && vo2Rating) {
-      // ACSM age-bracket median roughly at midpoint of Fair..Good; SD ~ 6.5 mL/kg/min
+      // ACSM age-bracket median & spread (mL/kg/min)
       const tierCenterZ: Record<string, number> = {
         'Very Poor': -1.6,
         Poor: -0.9,
@@ -147,6 +167,8 @@ export const AgeGroupBellCurves: React.FC<{
       };
       const baseZ = tierCenterZ[vo2Rating.tierLabel] ?? 0;
       const zScore = Math.max(Z_MIN, Math.min(Z_MAX, baseZ));
+      const sdVo2 = 6.0;
+      const meanVo2 = vo2.value - zScore * sdVo2;
       const pct = zToPercentile(zScore);
       const tierColor =
         vo2Rating.tierLabel === 'Superior'
@@ -159,6 +181,34 @@ export const AgeGroupBellCurves: React.FC<{
                 ? '#f59e0b'
                 : '#94a3b8';
 
+      // Compute VO2 max gain from reaching target weight (or 10% weight loss) at identical power
+      const effectiveGoalKg =
+        targetWeightKg != null && targetWeightKg > 40 && targetWeightKg < profile.weightKg - 1
+          ? targetWeightKg
+          : profile.weightKg > 68
+            ? Math.round(profile.weightKg * 0.9 * 10) / 10
+            : null;
+      let weightLeverageHint: string | null = null;
+      if (effectiveGoalKg != null) {
+        const vo2AtGoal = estimateVo2Max({
+          best5mWatts: best5m,
+          ftpWatts: profile.ftpWatts,
+          weightKg: effectiveGoalKg,
+          maxHr: profile.maxHr,
+          restingHr: profile.restingHr,
+        });
+        if (vo2AtGoal && vo2AtGoal.value - vo2.value >= 1.0) {
+          const delta = vo2AtGoal.value - vo2.value;
+          const goalDisp = Math.round(convertWeight(effectiveGoalKg, units));
+          const goalRating = evaluateVo2Max(vo2AtGoal.value, age, profile.sex);
+          weightLeverageHint = `Weight-goal leverage: reaching ${goalDisp} ${weightUnit(units)} at the exact same power lifts VO2 max to ~${vo2AtGoal.value.toFixed(1)} (+${delta.toFixed(1)} mL/kg/min${
+            goalRating && goalRating.tierLabel !== vo2Rating.tierLabel
+              ? ` → ${goalRating.tierLabel}`
+              : ''
+          }).`;
+        }
+      }
+
       out.push({
         key: 'vo2',
         title: 'Estimated VO2 Max',
@@ -170,15 +220,21 @@ export const AgeGroupBellCurves: React.FC<{
         nextTierHint: vo2.isSubmaximalFloor
           ? 'Floor from submaximal 5m best — rises when you push 5m hard'
           : `ACSM ${vo2Rating.ageGroupLabel} norms`,
+        weightLeverageHint,
         zScore,
-        lowLabel: 'Low',
-        midLabel: 'Avg',
-        highLabel: 'Superior',
+        meanVal: meanVo2,
+        sdVal: sdVo2,
+        userVal: vo2.value,
+        weightKg: profile.weightKg,
+        kind: 'vo2',
+        lowLabel: `${Math.max(18, Math.round(meanVo2 - 2 * sdVo2))}`,
+        midLabel: `${Math.round(meanVo2)}`,
+        highLabel: `${Math.round(meanVo2 + 2 * sdVo2)}`,
       });
     }
 
     return out;
-  }, [profile, allTimeMmp, age]);
+  }, [profile, allTimeMmp, age, targetWeightKg, units]);
 
   if (cards.length === 0) return null;
 
@@ -193,8 +249,8 @@ export const AgeGroupBellCurves: React.FC<{
             Age-Group Standing · {sexLabel} {bracket.label}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Where your power and aerobic ceiling sit on the age-graded bell curve for your bracket
-            (Coggan Masters &amp; ACSM norms).
+            Hover any bar to inspect the exact value &amp; percentile across the bell curve (Coggan
+            Masters &amp; ACSM norms).
           </p>
         </div>
         <span className="rounded-full bg-cyan-500/12 px-3 py-1 text-[11px] font-bold text-cyan-700 dark:text-cyan-300">
@@ -212,6 +268,37 @@ export const AgeGroupBellCurves: React.FC<{
               Math.round(((card.zScore - Z_MIN) / (Z_MAX - Z_MIN)) * (BIN_COUNT - 1))
             )
           );
+          const hoveredBin = hoveredBinByCard[card.key] ?? null;
+
+          // Compute live readout for the hovered bar
+          let hoverReadout: { main: string; delta: string; pct: string } | null = null;
+          if (hoveredBin != null) {
+            const z = Z_MIN + (hoveredBin / (BIN_COUNT - 1)) * (Z_MAX - Z_MIN);
+            const barVal = Math.max(0.2, card.meanVal + z * card.sdVal);
+            const barPct = zToPercentile(z);
+            const diff = barVal - card.userVal;
+            if (card.kind === 'wkg') {
+              const barWatts = Math.round(barVal * card.weightKg);
+              const diffW = Math.round(diff * card.weightKg);
+              hoverReadout = {
+                main: `${barVal.toFixed(2)} W/kg (${barWatts} W)`,
+                pct: formatPercentile(barPct),
+                delta:
+                  hoveredBin === userBin
+                    ? 'You are here'
+                    : `${diff >= 0 ? '+' : ''}${diff.toFixed(2)} W/kg (${diffW >= 0 ? '+' : ''}${diffW} W)`,
+              };
+            } else {
+              hoverReadout = {
+                main: `${barVal.toFixed(1)} mL/kg/min`,
+                pct: formatPercentile(barPct),
+                delta:
+                  hoveredBin === userBin
+                    ? 'You are here'
+                    : `${diff >= 0 ? '+' : ''}${diff.toFixed(1)} vs you`,
+              };
+            }
+          }
 
           return (
             <div
@@ -245,22 +332,51 @@ export const AgeGroupBellCurves: React.FC<{
                 </div>
               </div>
 
-              {/* 21-bin Gaussian Bell Curve Histogram */}
-              <div className="mt-4">
-                <div className="flex h-16 items-end gap-[3px]">
+              {/* Interactive Hover Bar Readout Strip */}
+              <div className="mt-2 min-h-[20px] text-[11px]">
+                {hoverReadout ? (
+                  <div className="flex flex-wrap items-center justify-between gap-1 rounded-md bg-slate-200/70 px-2 py-0.5 tabular-nums text-slate-800 dark:bg-slate-800/80 dark:text-slate-100">
+                    <span className="font-bold">{hoverReadout.main}</span>
+                    <span className="text-[10px] font-semibold opacity-80">
+                      {hoverReadout.pct} · {hoverReadout.delta}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-[10px] text-slate-400">
+                    Hover bars to inspect values
+                  </span>
+                )}
+              </div>
+
+              {/* 21-bin Gaussian Bell Curve Histogram with vertical hover hairline */}
+              <div
+                className="mt-4"
+                onMouseLeave={() =>
+                  setHoveredBinByCard((prev) => ({ ...prev, [card.key]: null }))
+                }
+              >
+                <div className="relative flex h-16 items-end gap-[3px]">
                   {Array.from({ length: BIN_COUNT }, (_, idx) => {
                     const z = Z_MIN + (idx / (BIN_COUNT - 1)) * (Z_MAX - Z_MIN);
                     const hPct = Math.max(8, Math.round(gaussian(z) * 100));
                     const isUser = idx === userBin;
+                    const isHovered = idx === hoveredBin;
                     const isBelowUser = idx < userBin;
                     return (
                       <div
                         key={idx}
-                        className="relative flex h-full flex-1 flex-col items-center justify-end"
+                        onMouseEnter={() =>
+                          setHoveredBinByCard((prev) => ({ ...prev, [card.key]: idx }))
+                        }
+                        className="relative flex h-full flex-1 cursor-crosshair flex-col items-center justify-end"
                       >
+                        {/* Vertical hover hairline */}
+                        {isHovered && (
+                          <div className="pointer-events-none absolute inset-y-0 left-1/2 z-10 w-[1.5px] -translate-x-1/2 bg-slate-900/70 dark:bg-white/80" />
+                        )}
                         {isUser && (
                           <span
-                            className="absolute -top-4 whitespace-nowrap rounded px-1 text-[9px] font-extrabold uppercase tracking-wider text-white shadow-xs"
+                            className="absolute -top-4 z-20 whitespace-nowrap rounded px-1 text-[9px] font-extrabold uppercase tracking-wider text-white shadow-xs"
                             style={{ backgroundColor: card.tierColor }}
                           >
                             You
@@ -272,9 +388,11 @@ export const AgeGroupBellCurves: React.FC<{
                             height: `${hPct}%`,
                             backgroundColor: isUser
                               ? card.tierColor
-                              : isBelowUser
-                                ? `${card.tierColor}55`
-                                : 'rgba(148, 163, 184, 0.25)',
+                              : isHovered
+                                ? '#f97316'
+                                : isBelowUser
+                                  ? `${card.tierColor}55`
+                                  : 'rgba(148, 163, 184, 0.25)',
                           }}
                         />
                       </div>
@@ -288,8 +406,14 @@ export const AgeGroupBellCurves: React.FC<{
                 </div>
               </div>
 
+              {card.weightLeverageHint && (
+                <div className="mt-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-emerald-900 dark:text-emerald-200">
+                  {card.weightLeverageHint}
+                </div>
+              )}
+
               {card.nextTierHint && (
-                <div className="mt-2.5 border-t border-slate-200/70 pt-2 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                <div className="mt-2 border-t border-slate-200/70 pt-2 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
                   {card.nextTierHint}
                 </div>
               )}

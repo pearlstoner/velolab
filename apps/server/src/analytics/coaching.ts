@@ -104,7 +104,7 @@ export function computeCoachingReport(params: {
 
   const insights: CoachingInsight[] = [];
 
-  // 1) VO2 Max & Age-Graded Aerobic Ceiling
+  // 1) VO2 Max & Age-Graded Aerobic Ceiling (with explicit weight-goal leverage coaching)
   const best5mPeriod = period.mmp.find((m) => m.durationSec === 300)?.watts ?? null;
   const vo2 = estimateVo2Max({
     best5mWatts: best5mPeriod,
@@ -116,6 +116,25 @@ export function computeCoachingReport(params: {
   const vo2Rating = evaluateVo2Max(vo2?.value ?? null, age, profile.sex);
   if (vo2 && vo2Rating) {
     const prefix = vo2.isSubmaximalFloor ? '≥ ' : '';
+    const goalWeightKg =
+      profile.weightKg > 68 ? Math.round(profile.weightKg * 0.9 * 10) / 10 : null;
+    const vo2AtGoalWt =
+      goalWeightKg != null && (vo2.source === '5m_power' || vo2.source === 'ftp')
+        ? estimateVo2Max({
+            best5mWatts: best5mPeriod,
+            ftpWatts: profile.ftpWatts,
+            weightKg: goalWeightKg,
+            maxHr: profile.maxHr,
+            restingHr: profile.restingHr,
+          })
+        : null;
+    const vo2WtGain =
+      vo2AtGoalWt != null ? Math.round((vo2AtGoalWt.value - vo2.value) * 10) / 10 : null;
+    const weightLeverageNote =
+      vo2AtGoalWt != null && vo2WtGain != null && vo2WtGain >= 1.5
+        ? ` Because VO2 max scales inversely with body weight (mL/kg/min), a 10% weight reduction alone — at your exact same power — would lift it from ${vo2.value.toFixed(1)} → ${vo2AtGoalWt.value.toFixed(1)} mL/kg/min (+${vo2WtGain.toFixed(1)}, often a bigger jump than power gains alone). Pair sustainable weight loss (~0.5 lb/wk) with strength training to protect lean muscle.`
+        : '';
+
     insights.push({
       id: 'vo2_standing',
       category: 'how_youre_doing',
@@ -124,9 +143,10 @@ export function computeCoachingReport(params: {
       metricBadge: `${prefix}${vo2.value.toFixed(1)} mL/kg/min`,
       summary: `Your estimated cycling VO2 max is ${prefix}${vo2.value.toFixed(1)} mL/kg/min (${vo2Rating.tierLabel}, ${vo2Rating.percentileHint} for ${vo2Rating.ageGroupLabel}) across ${rides.length} ride${rides.length === 1 ? '' : 's'}.${vo2.isSubmaximalFloor ? ' Based on a submaximal 5-min best — treat as a floor (±10% vs lab).' : ''}`,
       action:
-        vo2.source === '5m_power'
+        (vo2.source === '5m_power'
           ? 'Keep 1 focused 3–5 minute climb or interval effort every 7–10 days (gradually built) to maintain or lift your aerobic ceiling.'
-          : 'Include a controlled 5-minute climb on a future ride to sharpen this estimate from live 5-min power.',
+          : 'Include a controlled 5-minute climb on a future ride to sharpen this estimate from live 5-min power.') +
+        weightLeverageNote,
     });
   }
 

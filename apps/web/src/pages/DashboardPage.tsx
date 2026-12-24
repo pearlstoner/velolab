@@ -2134,7 +2134,12 @@ export const DashboardPage: React.FC<{
 
       {/* ── 4) AGE-GROUP BELL CURVES & PERIOD PHYSIOLOGY ── */}
       {showPowerSection && (
-        <AgeGroupBellCurves profile={profile} allTimeMmp={overview?.allTimeMmp ?? []} />
+        <AgeGroupBellCurves
+          profile={profile}
+          allTimeMmp={overview?.allTimeMmp ?? []}
+          targetWeightKg={overview?.goals?.targetWeightKg ?? null}
+          units={units}
+        />
       )}
 
       {showPowerSection && (
