@@ -39,6 +39,7 @@ import {
   type WorkoutType,
 } from '@velolab/shared';
 import { api, type HealthResponse, type OverviewResponse } from '../api';
+import { AgeGroupBellCurves } from '../components/AgeGroupBellCurves';
 import { ChartInfoButton } from '../components/ChartInfoButton';
 import {
   ChartSeriesToggleBar,
@@ -46,6 +47,7 @@ import {
 } from '../components/ChartSeriesToggleBar';
 import { CoachingInsightsPanel } from '../components/CoachingInsightsPanel';
 import { EChart } from '../components/EChart';
+import { FitnessChart } from '../components/FitnessChart';
 import { GoalsPanel } from '../components/GoalsPanel';
 import { MetricCard } from '../components/MetricCard';
 import { NextWorkoutPanel } from '../components/NextWorkoutPanel';
@@ -189,7 +191,13 @@ function isVisCustomized(curr: Record<string, boolean>, def: Record<string, bool
 const CHART_SELECT_STORAGE_KEY = 'velolab_chart_selected_metrics';
 const DEFAULT_CHART_SELECTION: ChartMetricId[] = ['load7d', 'hrv', 'sleep'];
 
-export const DashboardPage: React.FC<{ trendsOnly?: boolean }> = ({ trendsOnly = false }) => {
+export const DashboardPage: React.FC<{
+  trendsOnly?: boolean;
+  section?: 'all' | 'load' | 'power';
+}> = ({ trendsOnly = false, section = 'all' }) => {
+  const showLoadSection = section === 'all' || section === 'load';
+  const showPowerSection = section === 'all' || section === 'power';
+  const [syncingWellnessTrend, setSyncingWellnessTrend] = useState(false);
   const navigate = useNavigate();
   const { dateRange, units, theme, dataVersion, refreshData, setImportModalOpen } = useApp();
 
@@ -949,6 +957,54 @@ export const DashboardPage: React.FC<{ trendsOnly?: boolean }> = ({ trendsOnly =
     tooltipBorder,
     tooltipText,
   ]);
+
+  const observedWeeklyTss = useMemo(() => {
+    if (!overview?.pmc || overview.pmc.length < 7) return null;
+    const total = overview.pmc.reduce((s, p) => s + p.tss, 0);
+    return Math.round((total / overview.pmc.length) * 7);
+  }, [overview?.pmc]);
+
+  const handleSyncSeedToObserved = async (nextWeekly: number) => {
+    if (!overview?.currentProfile) return;
+    const p = overview.currentProfile;
+    await api.saveProfile({
+      effectiveDate: p.effectiveDate,
+      ftpWatts: p.ftpWatts,
+      weightKg: p.weightKg,
+      maxHr: p.maxHr,
+      restingHr: p.restingHr,
+      lthr: p.lthr,
+      birthYear: p.birthYear,
+      sex: p.sex,
+      lt1PowerWatts: p.lt1PowerWatts,
+      lt1HrBpm: p.lt1HrBpm,
+      ftpSource: p.ftpSource,
+      lthrSource: p.lthrSource,
+      gradualIntensityGuard: p.gradualIntensityGuard,
+      medicalContextNote: p.medicalContextNote,
+      typicalWeeklyTss: nextWeekly,
+      priorBlockState: p.priorBlockState,
+      sleepNeedHours: p.sleepNeedHours,
+      strideLengthM: p.strideLengthM,
+      timezone: p.timezone,
+      schedulePattern: p.schedulePattern,
+      powerZones: p.powerZones,
+      hrZones: p.hrZones,
+      notes: p.notes,
+      recalculate: false,
+    });
+    refreshData();
+  };
+
+  const handleSyncIntervalsFromTrend = async () => {
+    setSyncingWellnessTrend(true);
+    try {
+      await api.syncIntervalsWellness({ days: 45 });
+      refreshData();
+    } finally {
+      setSyncingWellnessTrend(false);
+    }
+  };
 
   // Aerobic Decoupling (Pa:Hr) & 42-Day Rolling Peak eFTP Trend Over Time
   // Uses a 42-day rolling peak for eFTP so disciplined easy Zone 2 rides never drag the fitness line downward.
@@ -2059,50 +2115,27 @@ export const DashboardPage: React.FC<{ trendsOnly?: boolean }> = ({ trendsOnly =
       </section>
       )}
 
-      {/* ── 2) LOAD & FATIGUE CHART WITH WELLNESS OVERLAY (DIRECTLY BENEATH PRESCRIPTION) ── */}
-      <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Training Load &amp; Recovery Context (PMC)
-              </h2>
-              {latestPmc?.isCalibrating && (
-                <span className="rounded-full bg-slate-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  Calibrating · {Math.round(latestPmc.pmcConfidence * 100)}% real weight
-                </span>
-              )}
-              <ChartInfoButton
-                title="Performance Management Chart (PMC)"
-                whatItShows="Tracks long-term Fitness (CTL, 42-day), short-term Fatigue (ATL, 7-day), Form (TSB = CTL − ATL), Daily TSS, plus optional Overnight HRV and Sleep overlays."
-                howToRead="Blue rising = fitness building. Red spiking = recent hard training. Shaded region marks early calibration (<60% real-data weight) where form zones stay muted."
-                target="Build CTL steadily (≤ 5 pts/week for Masters 60+, ≤ 8 pts/week otherwise) and pair load spikes with overnight HRV/sleep to tell peripheral from systemic fatigue."
-              />
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Fitness (CTL), Fatigue (ATL), Form (TSB), Daily TSS &amp; toggleable Overnight HRV / Sleep overlay
-            </p>
-          </div>
-        </div>
-        <ChartSeriesToggleBar
-          items={
-            hasWellness
-              ? PMC_TOGGLE_ITEMS
-              : PMC_TOGGLE_ITEMS.filter((it) => it.key !== 'hrv' && it.key !== 'sleep')
-          }
-          visible={pmcVis}
-          onToggle={(key) => toggleVis(setPmcVis, key)}
-          onReset={() => setPmcVis(DEFAULT_PMC_VIS)}
-          isCustomized={isVisCustomized(pmcVis, DEFAULT_PMC_VIS)}
-          className="mb-2"
+      {/* ── 2) INTERVALS-STYLE SPLIT FITNESS, FATIGUE & FORM (PMC) ── */}
+      {showLoadSection && (
+        <FitnessChart
+          pmc={overview?.pmc ?? []}
+          theme={theme}
+          typicalWeeklyTss={acuteLoad?.typicalWeeklyTss ?? profile.typicalWeeklyTss}
+          typicalWeeklyTssIsEstimate={acuteLoad?.typicalWeeklyTssIsEstimate}
+          observedWeeklyTss={observedWeeklyTss}
+          onSyncSeedToObserved={(val) => void handleSyncSeedToObserved(val)}
         />
-        <EChart option={pmcOption} className="h-[310px] w-full" />
-      </section>
+      )}
 
-      {/* ── 3) PERSONAL TREND COACH INSIGHTS ── */}
-      <CoachingInsightsPanel report={overview?.coaching} />
+      {/* ── 3) PERSONAL TREND COACH INSIGHTS (shown only in full view; Trends has dedicated Goals & Coaching tab) ── */}
+      {!trendsOnly && <CoachingInsightsPanel report={overview?.coaching} />}
 
-      {/* ── 4) DEEP ANALYTICS (ON DEMAND, BELOW DAILY DECISION FLOW) ── */}
+      {/* ── 4) AGE-GROUP BELL CURVES & PERIOD PHYSIOLOGY ── */}
+      {showPowerSection && (
+        <AgeGroupBellCurves profile={profile} allTimeMmp={overview?.allTimeMmp ?? []} />
+      )}
+
+      {showPowerSection && (
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -2305,11 +2338,13 @@ export const DashboardPage: React.FC<{ trendsOnly?: boolean }> = ({ trendsOnly =
           />
         </div>
       </section>
+      )}
 
-      {/* Goals: Stronger · Fitter · Lighter */}
-      <GoalsPanel goals={overview?.goals} units={units} />
+      {/* Goals: Stronger · Fitter · Lighter (shown only in full view; Trends has dedicated Goals & Coaching tab) */}
+      {!trendsOnly && <GoalsPanel goals={overview?.goals} units={units} />}
 
       {/* Dedicated Zone vs. Time Bar Charts (Power Z1–Z7 & HR Z1–Z5) */}
+      {showPowerSection && (
       <ZoneTimeBarChart
         powerZones={period.powerZones}
         hrZones={period.hrZones}
@@ -2320,8 +2355,10 @@ export const DashboardPage: React.FC<{ trendsOnly?: boolean }> = ({ trendsOnly =
         title="Time in Zone — Selected Timeline"
         subtitle={`Zone vs. Time breakdown across ${period.rideCount} ride${period.rideCount === 1 ? '' : 's'} (${period.startDate} → ${period.endDate})`}
       />
+      )}
 
       {/* MMP Power Curve */}
+      {showPowerSection && (
       <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
         <div>
           <div className="mb-2 flex items-center justify-between gap-2">
@@ -2388,8 +2425,10 @@ export const DashboardPage: React.FC<{ trendsOnly?: boolean }> = ({ trendsOnly =
           <EChart option={mmpOption} className="h-[320px] w-full" />
         </div>
       </section>
+      )}
 
       {/* Weekly Zones, EF Trend & Weekly Totals Dashboard */}
+      {showLoadSection && (
       <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -2504,9 +2543,10 @@ export const DashboardPage: React.FC<{ trendsOnly?: boolean }> = ({ trendsOnly =
           </div>
         )}
       </section>
+      )}
 
       {/* Aerobic Decoupling & eFTP Trend + Estimated VO2 Max Trend */}
-      {(decouplingEftpPoints.length > 0 || vo2TrendPoints.length > 0) && (
+      {showPowerSection && (decouplingEftpPoints.length > 0 || vo2TrendPoints.length > 0) && (
         <section
           className={`grid grid-cols-1 gap-6 ${
             decouplingEftpPoints.length > 0 && vo2TrendPoints.length > 0 ? 'lg:grid-cols-2' : ''
@@ -2591,7 +2631,7 @@ export const DashboardPage: React.FC<{ trendsOnly?: boolean }> = ({ trendsOnly =
       )}
 
       {/* Sleep & Overnight HRV Trend (when synced from Intervals.icu) */}
-      {wellnessEntries.length > 0 && (
+      {showLoadSection && wellnessEntries.length > 0 && (
         <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -2610,12 +2650,22 @@ export const DashboardPage: React.FC<{ trendsOnly?: boolean }> = ({ trendsOnly =
                 Suunto wellness synced via Intervals.icu · Toggle overlays to compare Sleep &amp; HRV against RHR, Daily TSS, or Form (TSB)
               </p>
             </div>
-            <Link
-              to="/profile"
-              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600 transition hover:border-indigo-500/50 hover:text-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
-            >
-              Sync Settings
-            </Link>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={syncingWellnessTrend}
+                onClick={() => void handleSyncIntervalsFromTrend()}
+                className="rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+              >
+                {syncingWellnessTrend ? 'Syncing…' : 'Sync Intervals.icu'}
+              </button>
+              <Link
+                to="/profile"
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600 transition hover:border-indigo-500/50 hover:text-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
+              >
+                Sync Settings
+              </Link>
+            </div>
           </div>
           <ChartSeriesToggleBar
             items={WELLNESS_TOGGLE_ITEMS}

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Activity, BookOpen, GitCompare, Info, LineChart, Target } from 'lucide-react';
+import { Activity, Award, BookOpen, GitCompare, Info, LineChart, Target } from 'lucide-react';
 import { api, type OverviewResponse } from '../api';
 import { CoachingInsightsPanel } from '../components/CoachingInsightsPanel';
 import { GoalsPanel } from '../components/GoalsPanel';
@@ -9,26 +9,32 @@ import { CompareLabPage } from './CompareLabPage';
 import { CustomChartPage } from './CustomChartPage';
 import { DashboardPage } from './DashboardPage';
 
-type AnalyticsTab = 'fitness' | 'goals' | 'chart' | 'compare';
+type AnalyticsTab = 'load' | 'power' | 'goals' | 'chart' | 'compare';
 
 const TAB_GUIDE: Record<AnalyticsTab, { whatItIs: string; implication: string }> = {
-  fitness: {
+  load: {
     whatItIs:
-      'Your multi-week climate: Fitness & Fatigue (PMC), Weekly Totals, Power Curve (MMP), Zone distribution, Cardiac Drift / 42-day Peak eFTP, VO2 Max, and Overnight Sleep & HRV.',
+      'Your multi-week training load and recovery climate: split Fitness/Fatigue + Form (PMC) with zone bands, Weekly Totals, and Overnight Sleep & HRV.',
     implication:
-      'Single days are weather; two-to-four-week trends are climate. Watch steady upward Fitness, stable or improving aerobic efficiency, and calm overnight recovery.',
+      'Single days are weather; 2–4 week trends are climate. Toggle between Seeded Prior and From 0 (Intervals view) anytime to see your raw build curve.',
+  },
+  power: {
+    whatItIs:
+      'Where your cycling power and VO2 max sit on the Masters age-group bell curves, plus your MMP/CP power curve, Time in Zone, and steady-state Cardiac Drift / 42-day Peak eFTP.',
+    implication:
+      'Disciplined easy Zone 2 rides never drag down your 42-day peak eFTP or VO2 max ceiling — watch your bell-curve bars shift right as you get stronger.',
   },
   goals: {
     whatItIs:
-      'Your long-term trajectory uniting all three goals — Lighter (weight & protein), Fitter (W/kg split into watts vs. weight), and Stronger (compound lifts) — alongside Trend Coach guidance.',
+      'Your long-term trajectory uniting Lighter (weight & protein), Fitter (W/kg split into watts vs. weight), and Stronger (compound lifts) alongside Trend Coach guidance.',
     implication:
       'Protects against losing muscle while losing weight — sustainable pace (~0.5 lb/wk) with steady or rising lifts and W/kg means the plan is working.',
   },
   chart: {
     whatItIs:
-      'A multi-metric timeline where you overlay training load (rides & gym) against how your body responded (sleep, HRV, RHR, Resources, efficiency).',
+      'A multi-metric overlay lab where you combine any training load, wellness, or efficiency series on one timeline.',
     implication:
-      'Look for divergence: when training load climbs above normal while HRV, Sleep, or Resources dip below your normal band, it is time to back off and absorb the work.',
+      'Look for divergence: when training load climbs above normal while HRV, Sleep, or Resources dip below your normal band, back off and absorb the work.',
   },
   compare: {
     whatItIs:
@@ -44,8 +50,8 @@ export const AnalyticsPage: React.FC = () => {
 
   const initialTab = ((): AnalyticsTab => {
     const t = searchParams.get('tab');
-    if (t === 'compare' || t === 'goals' || t === 'chart') return t;
-    return 'fitness';
+    if (t === 'power' || t === 'compare' || t === 'goals' || t === 'chart') return t;
+    return 'load';
   })();
 
   const [tab, setTab] = useState<AnalyticsTab>(initialTab);
@@ -67,7 +73,7 @@ export const AnalyticsPage: React.FC = () => {
 
   const selectTab = (next: AnalyticsTab) => {
     setTab(next);
-    if (next === 'fitness') setSearchParams({});
+    if (next === 'load') setSearchParams({});
     else setSearchParams({ tab: next });
   };
 
@@ -79,14 +85,15 @@ export const AnalyticsPage: React.FC = () => {
             Trends
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Multi-week fitness, physiology, goals, custom overlays, and block comparisons.
+            Multi-week fitness, age-group standing, goals, custom overlays, and block comparisons.
           </p>
         </div>
 
         <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-white p-1 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
           {(
             [
-              { id: 'fitness', label: 'Fitness & Load', icon: <Activity className="h-3.5 w-3.5" /> },
+              { id: 'load', label: 'Load & Recovery', icon: <Activity className="h-3.5 w-3.5" /> },
+              { id: 'power', label: 'Power & Age Group', icon: <Award className="h-3.5 w-3.5" /> },
               { id: 'goals', label: 'Goals & Coaching', icon: <Target className="h-3.5 w-3.5" /> },
               { id: 'chart', label: 'Custom Chart', icon: <LineChart className="h-3.5 w-3.5" /> },
               { id: 'compare', label: 'Compare Lab', icon: <GitCompare className="h-3.5 w-3.5" /> },
@@ -109,7 +116,7 @@ export const AnalyticsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Plain-English Orientation: What you're looking at & what it implies */}
+      {/* Plain-English Orientation */}
       <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-cyan-500/25 bg-cyan-500/[0.05] px-4 py-3 text-xs">
         <div className="flex min-w-0 flex-1 items-start gap-2.5">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-400" />
@@ -137,21 +144,22 @@ export const AnalyticsPage: React.FC = () => {
         </Link>
       </div>
 
-      {tab === 'fitness' && <DashboardPage trendsOnly />}
+      {tab === 'load' && <DashboardPage trendsOnly section="load" />}
+      {tab === 'power' && <DashboardPage trendsOnly section="power" />}
       {tab === 'goals' && (
         <div className="space-y-5">
           <GoalsPanel goals={overview?.goals} units={units} />
           <CoachingInsightsPanel report={overview?.coaching} />
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900/80">
             <span className="text-slate-600 dark:text-slate-300">
-              Want to inspect your age-graded Masters power profile, zones, or anchor change history?
+              Want to inspect your thresholds, zones, or anchor change history?
             </span>
             <div className="flex items-center gap-3">
               <Link
                 to="/profile"
                 className="font-bold text-cyan-600 hover:underline dark:text-cyan-400"
               >
-                Open Physiology &amp; Zones →
+                Open Profile &amp; Zones →
               </Link>
               <Link
                 to="/help"

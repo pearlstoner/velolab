@@ -7,6 +7,7 @@ import {
   FileUp,
   Footprints,
   Loader2,
+  Map as MapIcon,
   Search,
   X,
 } from 'lucide-react';
@@ -19,8 +20,9 @@ import {
 import { api } from '../api';
 import { useApp } from '../context/AppContext';
 import { CrossTrainingPage } from './CrossTrainingPage';
+import { WorldMapPage } from './WorldMapPage';
 
-type ActivityFilter = 'all' | 'rides' | 'strength' | 'hikes';
+type ActivityFilter = 'all' | 'rides' | 'strength' | 'hikes' | 'routes';
 
 export const ActivitiesPage: React.FC = () => {
   const { units, dataVersion, setImportModalOpen } = useApp();
@@ -28,7 +30,7 @@ export const ActivitiesPage: React.FC = () => {
 
   const initialFilter = ((): ActivityFilter => {
     const t = searchParams.get('tab');
-    if (t === 'rides' || t === 'strength' || t === 'hikes') return t;
+    if (t === 'rides' || t === 'strength' || t === 'hikes' || t === 'routes') return t;
     return 'all';
   })();
 
@@ -103,10 +105,10 @@ export const ActivitiesPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-            Activities
+            Activity Log
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            All rides, strength sessions, and hikes — searchable by title, route, notes, or lift.
+            All rides, strength sessions, hikes, and GPS routes — searchable by title, route, notes, or lift.
           </p>
         </div>
 
@@ -129,6 +131,7 @@ export const ActivitiesPage: React.FC = () => {
               { id: 'rides', label: `Rides (${counts.rides})`, icon: <Bike className="h-3.5 w-3.5" /> },
               { id: 'strength', label: `Strength (${counts.strength})`, icon: <Dumbbell className="h-3.5 w-3.5" /> },
               { id: 'hikes', label: `Hikes (${counts.hikes})`, icon: <Footprints className="h-3.5 w-3.5" /> },
+              { id: 'routes', label: 'Routes Map', icon: <MapIcon className="h-3.5 w-3.5" /> },
             ] as const
           ).map((t) => (
             <button
@@ -171,8 +174,10 @@ export const ActivitiesPage: React.FC = () => {
         )}
       </div>
 
-      {/* Strength / Hikes tabs embed the rich Cross-Training logger & lift progression */}
-      {filter === 'strength' || filter === 'hikes' ? (
+      {/* Strength / Hikes / Routes tabs */}
+      {filter === 'routes' ? (
+        <WorldMapPage />
+      ) : filter === 'strength' || filter === 'hikes' ? (
         <CrossTrainingPage />
       ) : loading ? (
         <div className="flex items-center justify-center gap-2 py-16 text-xs text-slate-500">
