@@ -589,4 +589,14 @@ export const api = {
         body: JSON.stringify({ csvText }),
       }
     ),
+
+  getHealthConnectWebhookConfig: () =>
+    fetchJson<{
+      token: string;
+      headerName: string;
+      path: string;
+      lastReceivedAt: string | null;
+      lastSummary: string | null;
+      totalRecords: number;
+    }>('/api/webhooks/health-connect/config'),
 };

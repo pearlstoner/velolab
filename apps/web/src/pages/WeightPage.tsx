@@ -2,12 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { EChartsOption } from 'echarts';
 import {
   Activity,
+  Check,
   CheckCircle2,
+  Copy,
   Flame,
   Loader2,
   RefreshCw,
   Scale,
   Settings2,
+  Smartphone,
   Sparkles,
   Upload,
   AlertCircle,
@@ -74,6 +77,23 @@ export const WeightPage: React.FC = () => {
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Health Connect Webhook config state
+  const [hcConfig, setHcConfig] = useState<{
+    token: string;
+    headerName: string;
+    path: string;
+    lastReceivedAt: string | null;
+    lastSummary: string | null;
+    totalRecords: number;
+  } | null>(null);
+  const [copiedField, setCopiedField] = useState<'url' | 'token' | null>(null);
+
+  const copyText = (text: string, field: 'url' | 'token') => {
+    void navigator.clipboard?.writeText(text);
+    setCopiedField(field);
+    window.setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 2000);
+  };
+
   const hydrateForm = (summary: WeightFuelSummary) => {
     const t = summary.todayEntry;
     setStance(t.calorieStance);
@@ -127,6 +147,14 @@ export const WeightPage: React.FC = () => {
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
+      });
+    api
+      .getHealthConnectWebhookConfig()
+      .then((cfg) => {
+        if (!cancelled) setHcConfig(cfg);
+      })
+      .catch(() => {
+        // non-fatal
       });
     return () => {
       cancelled = true;
@@ -902,72 +930,152 @@ export const WeightPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Right: Cronometer / MacroFactor CSV Importer */}
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-5">
-          <div className="flex items-center gap-2">
-            <Upload className="h-4 w-4 text-orange-500" />
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              Import Food Log CSV
-            </h2>
-          </div>
-          <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            Drop a <strong>Cronometer</strong> (<code>dailysummary.csv</code>) or{' '}
-            <strong>MacroFactor</strong> nutrition export to feed the adaptive metabolism engine — imports calories, protein, macros, and electrolytes.
-          </p>
+        {/* Right: Pixel HC Webhook Auto-Sync + CSV Fallback */}
+        <div className="space-y-4 lg:col-span-5">
+          {/* Pixel Auto-Sync (HC Webhook) */}
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Smartphone className="h-4 w-4 text-orange-500" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Pixel Auto-Sync (HC Webhook)
+                </h2>
+              </div>
+              {hcConfig?.lastReceivedAt ? (
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                  Connected
+                </span>
+              ) : (
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                  Ready
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              Cronometer → Health Connect → <strong>HC Webhook</strong> pushes daily calories, protein, carbs, fat, fiber, and electrolytes automatically.
+            </p>
 
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragActive(true);
-            }}
-            onDragLeave={() => setDragActive(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragActive(false);
-              const file = e.dataTransfer.files?.[0];
-              if (file) void processCsvFile(file);
-            }}
-            onClick={() => fileInputRef.current?.click()}
-            className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-8 text-center transition ${
-              dragActive
-                ? 'border-orange-500 bg-orange-500/5'
-                : 'border-slate-300 hover:border-orange-400 dark:border-slate-700 dark:hover:border-orange-500'
-            }`}
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".csv,text/csv"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void processCsvFile(file);
-                e.target.value = '';
-              }}
-            />
-            {importingCsv ? (
-              <Loader2 className="h-6 w-6 animate-spin text-orange-500" />
-            ) : (
-              <Upload className="h-6 w-6 text-slate-400" />
+            {hcConfig && (
+              <div className="mt-3 space-y-2 text-xs">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Webhook URL
+                  </div>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <code className="flex-1 truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
+                      {`${window.location.origin}${hcConfig.path}`}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => copyText(`${window.location.origin}${hcConfig.path}`, 'url')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-orange-400 hover:text-orange-600 dark:border-slate-700 dark:text-slate-300"
+                    >
+                      {copiedField === 'url' ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      {copiedField === 'url' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Custom Header: <code>{hcConfig.headerName}</code>
+                  </div>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <code className="flex-1 truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
+                      {hcConfig.token}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => copyText(hcConfig.token, 'token')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-orange-400 hover:text-orange-600 dark:border-slate-700 dark:text-slate-300"
+                    >
+                      {copiedField === 'token' ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      {copiedField === 'token' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+
+                {hcConfig.lastReceivedAt && (
+                  <div className="pt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Last sync: <strong>{hcConfig.lastSummary}</strong> ({hcConfig.lastReceivedAt.slice(0, 16).replace('T', ' ')} UTC)
+                  </div>
+                )}
+              </div>
             )}
-            <div className="mt-2 text-xs font-bold text-slate-700 dark:text-slate-200">
-              {importingCsv ? 'Importing nutrition history…' : 'Drop CSV here or click to choose'}
-            </div>
-            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              Cronometer Daily Summary · MacroFactor Export
-            </div>
           </div>
 
-          {csvMsg && (
-            <div className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
-              {csvMsg}
+          {/* Cronometer / MacroFactor CSV Fallback */}
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center gap-2">
+              <Upload className="h-4 w-4 text-orange-500" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Import Food Log CSV (Optional)
+              </h2>
             </div>
-          )}
-          {csvErr && (
-            <div className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
-              {csvErr}
+            <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              Backfill history anytime by dropping a <strong>Cronometer</strong> (<code>dailysummary.csv</code>) or{' '}
+              <strong>MacroFactor</strong> CSV export.
+            </p>
+
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragActive(false);
+                const file = e.dataTransfer.files?.[0];
+                if (file) void processCsvFile(file);
+              }}
+              onClick={() => fileInputRef.current?.click()}
+              className={`mt-3 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-5 text-center transition ${
+                dragActive
+                  ? 'border-orange-500 bg-orange-500/5'
+                  : 'border-slate-300 hover:border-orange-400 dark:border-slate-700 dark:hover:border-orange-500'
+              }`}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void processCsvFile(file);
+                  e.target.value = '';
+                }}
+              />
+              {importingCsv ? (
+                <Loader2 className="h-5 w-5 animate-spin text-orange-500" />
+              ) : (
+                <Upload className="h-5 w-5 text-slate-400" />
+              )}
+              <div className="mt-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
+                {importingCsv ? 'Importing nutrition history…' : 'Drop CSV here or click to choose'}
+              </div>
             </div>
-          )}
+
+            {csvMsg && (
+              <div className="mt-2.5 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                {csvMsg}
+              </div>
+            )}
+            {csvErr && (
+              <div className="mt-2.5 rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                {csvErr}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

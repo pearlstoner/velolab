@@ -493,6 +493,24 @@ export class VeloDatabase {
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
       CREATE INDEX IF NOT EXISTS idx_anchor_changes_date ON anchor_changes(effective_date DESC, id DESC);
+
+      CREATE TABLE IF NOT EXISTS health_connect_nutrition_records (
+        record_id TEXT PRIMARY KEY,
+        local_date TEXT NOT NULL,
+        data_origin TEXT NOT NULL,
+        meal_name TEXT,
+        kcal REAL NOT NULL DEFAULT 0,
+        protein_g REAL NOT NULL DEFAULT 0,
+        carbs_g REAL NOT NULL DEFAULT 0,
+        fat_g REAL NOT NULL DEFAULT 0,
+        fiber_g REAL NOT NULL DEFAULT 0,
+        sodium_mg REAL NOT NULL DEFAULT 0,
+        potassium_mg REAL NOT NULL DEFAULT 0,
+        magnesium_mg REAL NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_hc_nutrition_local_date ON health_connect_nutrition_records(local_date);
     `);
 
     // Additive Phase 4 schema migrations (safe for existing user DBs)
@@ -1518,6 +1536,138 @@ export class VeloDatabase {
         pick(input.nutritionSource, existing?.nutritionSource)
       );
     return this.getDailyWellnessByDate(input.date);
+  }
+
+  /**
+   * Idempotently stores individual Android Health Connect nutrition records by record_id,
+   * then recomputes exact daily totals into daily_wellness for every affected local date.
+   * Re-syncing the same records never double-counts; editing a meal updates the daily total.
+   */
+  upsertHealthConnectNutritionRecords(
+    records: Array<{
+      recordId: string;
+      localDate: string;
+      dataOrigin: string;
+      mealName: string | null;
+      kcal: number;
+      proteinG: number;
+      carbsG: number;
+      fatG: number;
+      fiberG: number;
+      sodiumMg: number;
+      potassiumMg: number;
+      magnesiumMg: number;
+    }>
+  ): { processed: number; datesUpdated: string[] } {
+    if (records.length === 0) return { processed: 0, datesUpdated: [] };
+
+    const upsertStmt = this.db.prepare(`
+      INSERT INTO health_connect_nutrition_records (
+        record_id, local_date, data_origin, meal_name,
+        kcal, protein_g, carbs_g, fat_g, fiber_g,
+        sodium_mg, potassium_mg, magnesium_mg, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      ON CONFLICT(record_id) DO UPDATE SET
+        local_date = excluded.local_date,
+        data_origin = excluded.data_origin,
+        meal_name = excluded.meal_name,
+        kcal = excluded.kcal,
+        protein_g = excluded.protein_g,
+        carbs_g = excluded.carbs_g,
+        fat_g = excluded.fat_g,
+        fiber_g = excluded.fiber_g,
+        sodium_mg = excluded.sodium_mg,
+        potassium_mg = excluded.potassium_mg,
+        magnesium_mg = excluded.magnesium_mg,
+        updated_at = datetime('now')
+    `);
+
+    const sumStmt = this.db.prepare(`
+      SELECT
+        SUM(kcal) as kcal,
+        SUM(protein_g) as protein_g,
+        SUM(carbs_g) as carbs_g,
+        SUM(fat_g) as fat_g,
+        SUM(fiber_g) as fiber_g,
+        SUM(sodium_mg) as sodium_mg,
+        SUM(potassium_mg) as potassium_mg,
+        SUM(magnesium_mg) as magnesium_mg
+      FROM health_connect_nutrition_records
+      WHERE local_date = ?
+    `);
+
+    const affectedDates = new Set<string>();
+    this.db.exec('BEGIN');
+    try {
+      for (const r of records) {
+        upsertStmt.run(
+          r.recordId,
+          r.localDate,
+          r.dataOrigin,
+          r.mealName,
+          r.kcal,
+          r.proteinG,
+          r.carbsG,
+          r.fatG,
+          r.fiberG,
+          r.sodiumMg,
+          r.potassiumMg,
+          r.magnesiumMg
+        );
+        affectedDates.add(r.localDate);
+      }
+
+      for (const date of affectedDates) {
+        const totals = sumStmt.get(date) as
+          | {
+              kcal: number | null;
+              protein_g: number | null;
+              carbs_g: number | null;
+              fat_g: number | null;
+              fiber_g: number | null;
+              sodium_mg: number | null;
+              potassium_mg: number | null;
+              magnesium_mg: number | null;
+            }
+          | undefined;
+        if (totals) {
+          this.upsertDailyNutrition({
+            date,
+            kcalConsumed: totals.kcal != null ? Math.round(totals.kcal) : null,
+            proteinG: totals.protein_g != null ? Math.round(totals.protein_g * 10) / 10 : null,
+            carbsG: totals.carbs_g != null ? Math.round(totals.carbs_g * 10) / 10 : null,
+            fatG: totals.fat_g != null ? Math.round(totals.fat_g * 10) / 10 : null,
+            fiberG: totals.fiber_g != null ? Math.round(totals.fiber_g * 10) / 10 : null,
+            sodiumMg: totals.sodium_mg != null && totals.sodium_mg > 0 ? Math.round(totals.sodium_mg) : null,
+            potassiumMg:
+              totals.potassium_mg != null && totals.potassium_mg > 0
+                ? Math.round(totals.potassium_mg)
+                : null,
+            magnesiumMg:
+              totals.magnesium_mg != null && totals.magnesium_mg > 0
+                ? Math.round(totals.magnesium_mg)
+                : null,
+            nutritionSource: 'health_connect',
+          });
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return {
+      processed: records.length,
+      datesUpdated: Array.from(affectedDates).sort(),
+    };
+  }
+
+  countHealthConnectNutritionRecords(): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) as c FROM health_connect_nutrition_records')
+      .get() as { c: number };
+    return row?.c ?? 0;
   }
 
   recordAnchorChanges(

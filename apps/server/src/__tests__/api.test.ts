@@ -787,4 +787,93 @@ describe('VeloLab HTTP API', () => {
     expect(csvBody.importedCount).toBe(2);
     expect(csvBody.summary.metabolism.loggedIntakeDays21d).toBeGreaterThanOrEqual(2);
   });
+
+  it('ingests Android Health Connect Webhook payloads idempotently without double-counting meals', async () => {
+    const cfgRes = await app.inject({
+      method: 'GET',
+      url: '/api/webhooks/health-connect/config',
+    });
+    expect(cfgRes.statusCode).toBe(200);
+    const { token } = cfgRes.json();
+    expect(typeof token).toBe('string');
+    expect(token.length).toBeGreaterThanOrEqual(16);
+
+    // Rejects missing/bad token
+    const unauth = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/health-connect',
+      payload: { nutrition: [] },
+    });
+    expect(unauth.statusCode).toBe(401);
+
+    // First sync: Breakfast + Lunch on 2026-12-24 (sodium/potassium/magnesium in grams)
+    const payload = {
+      timestamp: '2026-12-24T19:00:00Z',
+      nutrition: [
+        {
+          start_time: '2026-12-24T13:30:00Z',
+          energy_kcal: 520,
+          protein_g: 38.5,
+          total_carbohydrate_g: 48,
+          total_fat_g: 16,
+          dietary_fiber_g: 8,
+          sodium_g: 0.65,
+          potassium_g: 0.9,
+          magnesium_g: 0.12,
+          name: 'Breakfast',
+          metadata: { id: 'hc-meal-1', data_origin: 'com.cronometer.android.gold' },
+        },
+        {
+          start_time: '2026-12-24T18:00:00Z',
+          energy_kcal: 680,
+          protein_g: 46.5,
+          total_carbohydrate_g: 62,
+          total_fat_g: 22,
+          dietary_fiber_g: 10,
+          sodium_g: 0.85,
+          potassium_g: 1.1,
+          magnesium_g: 0.15,
+          name: 'Lunch',
+          metadata: { id: 'hc-meal-2', data_origin: 'com.cronometer.android.gold' },
+        },
+      ],
+    };
+
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/health-connect',
+      headers: { 'x-webhook-token': token },
+      payload,
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.json().nutritionRecordsProcessed).toBe(2);
+    expect(first.json().datesUpdated).toEqual(['2026-12-24']);
+
+    // Re-send exact same payload -> MUST NOT double count
+    const second = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/health-connect',
+      headers: { 'x-webhook-token': token },
+      payload,
+    });
+    expect(second.statusCode).toBe(200);
+
+    const wfRes = await app.inject({ method: 'GET', url: '/api/weight-fuel' });
+    const dec24 = wfRes
+      .json()
+      .series.find((p: { date: string }) => p.date === '2026-12-24');
+    expect(dec24.kcalConsumed).toBe(1200);
+    expect(dec24.proteinG).toBe(85);
+    expect(dec24.nutritionSource).toBe('health_connect');
+
+    // Verify mineral conversion (0.65g + 0.85g = 1500 mg sodium)
+    const wellRes = await app.inject({
+      method: 'GET',
+      url: '/api/wellness?startDate=2026-12-24&endDate=2026-12-24',
+    });
+    const entry = wellRes.json().entries[0];
+    expect(entry.sodiumMg).toBe(1500);
+    expect(entry.potassiumMg).toBe(2000);
+    expect(entry.magnesiumMg).toBe(270);
+  });
 });

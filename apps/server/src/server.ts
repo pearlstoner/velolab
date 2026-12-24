@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -58,6 +58,7 @@ import {
   computeWeightFuelSummary,
   parseNutritionCsv,
 } from './analytics/weightFuel.js';
+import { parseHealthConnectWebhookPayload } from './analytics/healthConnect.js';
 import { computeImpliedProfileMetrics } from './analytics/implied.js';
 import { mergeMmpCurves } from './analytics/mmp.js';
 import {
@@ -1531,6 +1532,110 @@ export async function buildServer(
       source: parsed.source,
       importedCount: parsed.rows.length,
       summary: buildWeightFuelPayload(),
+    };
+  });
+
+  // ── Android Health Connect Webhook Receiver (HC Webhook / Cronometer) ────
+  const ensureHcWebhookToken = (): string => {
+    const existing = db.getSetting('hc_webhook_token');
+    if (existing && existing.trim().length >= 16) return existing.trim();
+    const fresh = randomBytes(16).toString('hex');
+    db.setSetting('hc_webhook_token', fresh);
+    return fresh;
+  };
+
+  app.get('/api/webhooks/health-connect/config', async () => {
+    const token = ensureHcWebhookToken();
+    return {
+      token,
+      headerName: 'X-Webhook-Token',
+      path: '/api/webhooks/health-connect',
+      lastReceivedAt: db.getSetting('hc_webhook_last_received_at'),
+      lastSummary: db.getSetting('hc_webhook_last_summary'),
+      totalRecords: db.countHealthConnectNutritionRecords(),
+    };
+  });
+
+  app.post('/api/webhooks/health-connect/rotate-token', async () => {
+    const fresh = randomBytes(16).toString('hex');
+    db.setSetting('hc_webhook_token', fresh);
+    return {
+      token: fresh,
+      headerName: 'X-Webhook-Token',
+      path: '/api/webhooks/health-connect',
+    };
+  });
+
+  app.post<{
+    Querystring: { token?: string };
+    Body: unknown;
+  }>('/api/webhooks/health-connect', async (request, reply) => {
+    const expectedToken = ensureHcWebhookToken();
+    const headerToken =
+      (typeof request.headers['x-webhook-token'] === 'string'
+        ? request.headers['x-webhook-token'].trim()
+        : null) ||
+      (typeof request.headers.authorization === 'string' &&
+      request.headers.authorization.toLowerCase().startsWith('bearer ')
+        ? request.headers.authorization.slice(7).trim()
+        : null) ||
+      (typeof request.query?.token === 'string' ? request.query.token.trim() : null);
+
+    if (!headerToken || headerToken !== expectedToken) {
+      return reply.code(401).send({
+        error:
+          'Invalid or missing webhook token. Add header X-Webhook-Token from VeloLab Weight page.',
+      });
+    }
+
+    const utcToday = new Date().toISOString().slice(0, 10);
+    const currentProfile = db.getProfileForDate(utcToday);
+    const tz = currentProfile.timezone || 'America/New_York';
+    const parsed = parseHealthConnectWebhookPayload(request.body, tz);
+
+    const nutritionRes = db.upsertHealthConnectNutritionRecords(parsed.nutrition);
+
+    // Optional weight records (latest per localDate wins)
+    const latestWeightByDate = new Map<string, { weightKg: number; timestamp: string }>();
+    for (const w of parsed.weights) {
+      const prev = latestWeightByDate.get(w.localDate);
+      if (!prev || w.timestamp >= prev.timestamp) {
+        latestWeightByDate.set(w.localDate, { weightKg: w.weightKg, timestamp: w.timestamp });
+      }
+    }
+    const weightDatesUpdated: string[] = [];
+    for (const [date, entry] of latestWeightByDate.entries()) {
+      db.setDailyWeight(date, entry.weightKg);
+      weightDatesUpdated.push(date);
+    }
+    if (weightDatesUpdated.length > 0) {
+      const latestDate = weightDatesUpdated.sort().slice(-1)[0];
+      const latestW = latestWeightByDate.get(latestDate);
+      if (latestW && Math.abs(currentProfile.weightKg - latestW.weightKg) >= 0.05) {
+        db.createProfileSnapshot({
+          ...currentProfile,
+          weightKg: latestW.weightKg,
+        });
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const summaryText =
+      nutritionRes.processed > 0 || weightDatesUpdated.length > 0
+        ? `${nutritionRes.processed} meal item${nutritionRes.processed === 1 ? '' : 's'} across ${nutritionRes.datesUpdated.length} day${nutritionRes.datesUpdated.length === 1 ? '' : 's'}${
+            weightDatesUpdated.length > 0 ? ` + ${weightDatesUpdated.length} weigh-in` : ''
+          }`
+        : 'Ping received (no new nutrition records in payload)';
+    db.setSetting('hc_webhook_last_received_at', nowIso);
+    db.setSetting('hc_webhook_last_summary', summaryText);
+
+    return {
+      ok: true,
+      nutritionRecordsProcessed: nutritionRes.processed,
+      datesUpdated: nutritionRes.datesUpdated,
+      weightRecordsProcessed: weightDatesUpdated.length,
+      summary: summaryText,
+      receivedAt: nowIso,
     };
   });
 
