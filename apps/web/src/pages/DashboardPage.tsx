@@ -2119,6 +2119,8 @@ export const DashboardPage: React.FC<{
       {showLoadSection && (
         <FitnessChart
           pmc={overview?.pmc ?? []}
+          workouts={workouts}
+          prsByWorkoutId={overview?.prsByWorkoutId ?? {}}
           theme={theme}
           typicalWeeklyTss={acuteLoad?.typicalWeeklyTss ?? profile.typicalWeeklyTss}
           typicalWeeklyTssIsEstimate={acuteLoad?.typicalWeeklyTssIsEstimate}

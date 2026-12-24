@@ -1,15 +1,27 @@
 import React, { useMemo, useState } from 'react';
 import type { EChartsOption } from 'echarts';
-import type { PmcPoint } from '@velolab/shared';
+import {
+  formatDuration,
+  type PersonalRecord,
+  type PmcPoint,
+  type WorkoutSummary,
+} from '@velolab/shared';
 import { EChart } from './EChart';
 
 interface FitnessChartProps {
   pmc: PmcPoint[];
+  workouts?: WorkoutSummary[];
+  prsByWorkoutId?: Record<number, PersonalRecord[]>;
   theme: 'dark' | 'light';
   typicalWeeklyTss?: number | null;
   typicalWeeklyTssIsEstimate?: boolean;
   observedWeeklyTss?: number | null;
   onSyncSeedToObserved?: (observedWeekly: number) => void;
+}
+
+interface DayMilestone {
+  label: string;
+  workoutTitle: string;
 }
 
 interface ComputedPoint {
@@ -47,21 +59,22 @@ function round1(v: number): number {
 
 /**
  * Intervals.icu-inspired split Fitness/Fatigue + Form (TSB) chart:
- * - Top grid: clean Fitness (CTL, blue) & Fatigue (ATL, purple) lines
- * - Bottom grid: Form (TSB) with shaded horizontal zone bands, piecewise color-coded line,
- *   and right-hand zone labels lined up directly with each band
- * - Right-hand live readout panel + plain-English 3-line caption underneath
- * - Toggle between Seeded Prior and From-0 (Intervals.icu style) so CTL seed math is always transparent
+ * - Defaults to From 0 (Intervals view) so the build curve is honest and intuitive; Seeded Prior remains 1 click away
+ * - Top grid: clean Fitness (CTL, blue) & Fatigue (ATL, purple) lines + coral milestone dots along the baseline
+ * - Bottom grid: Form (TSB) with shaded horizontal zone bands, piecewise color-coded line, and right-edge labels
+ * - Rich hover tooltip listing that day's workouts + ★ milestones reached (eFTP breakthroughs & all-time PRs)
  */
 export const FitnessChart: React.FC<FitnessChartProps> = ({
   pmc,
+  workouts = [],
+  prsByWorkoutId = {},
   theme,
   typicalWeeklyTss,
   typicalWeeklyTssIsEstimate,
   observedWeeklyTss,
   onSyncSeedToObserved,
 }) => {
-  const [mode, setMode] = useState<'seeded' | 'from_zero'>('seeded');
+  const [mode, setMode] = useState<'from_zero' | 'seeded'>('from_zero');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const points = useMemo<ComputedPoint[]>(() => {
@@ -80,7 +93,7 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
         };
       });
     }
-    // Pure unseeded EMA starting from 0 (matches Intervals.icu's cold-start build curve)
+    // Pure unseeded EMA starting from 0 (matches Intervals.icu's build curve)
     let ctl = 0;
     let atl = 0;
     return pmc.map((p) => {
@@ -99,6 +112,75 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
       };
     });
   }, [pmc, mode]);
+
+  // Index workouts and chronological milestones (eFTP breakthroughs + all-time PRs) by date
+  const { workoutsByDate, milestonesByDate } = useMemo(() => {
+    const byDate = new Map<string, WorkoutSummary[]>();
+    const msByDate = new Map<string, DayMilestone[]>();
+
+    const chronological = [...workouts]
+      .filter((w) => !w.isCroppedSubset)
+      .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+
+    let runningBestEftp = 0;
+
+    for (const w of chronological) {
+      const day = w.startedAt.slice(0, 10);
+      const list = byDate.get(day) ?? [];
+      list.push(w);
+      byDate.set(day, list);
+
+      const dayMs = msByDate.get(day) ?? [];
+
+      // 1) Chronological eFTP breakthrough milestone (e.g. "★ eFTP +14 to 180 W")
+      if (w.eftpWatts != null && w.eftpWatts > 0) {
+        const val = Math.round(w.eftpWatts);
+        if (runningBestEftp === 0) {
+          runningBestEftp = val;
+        } else if (val >= runningBestEftp + 2) {
+          const delta = val - runningBestEftp;
+          dayMs.push({
+            label: `eFTP +${delta} to ${val} W`,
+            workoutTitle: w.title,
+          });
+          runningBestEftp = val;
+        }
+      }
+
+      // 2) All-Time PR milestones from prsByWorkoutId
+      const prs = prsByWorkoutId[w.id] ?? [];
+      for (const pr of prs) {
+        if (pr.category === 'power') {
+          dayMs.push({
+            label: `PR ${pr.label}: ${Math.round(pr.value)} ${pr.unit}`,
+            workoutTitle: w.title,
+          });
+        }
+      }
+
+      if (dayMs.length > 0) {
+        msByDate.set(day, dayMs);
+      }
+    }
+
+    return { workoutsByDate: byDate, milestonesByDate: msByDate };
+  }, [workouts, prsByWorkoutId]);
+
+  // Scatter points for coral milestone dots stacked cleanly along the bottom of the top panel
+  const milestoneScatterData = useMemo(() => {
+    const dots: Array<[string, number]> = [];
+    const maxCtl = points.reduce((m, p) => Math.max(m, p.ctl, p.atl), 30);
+    const step = Math.max(2, Math.round(maxCtl * 0.045));
+    for (const pt of points) {
+      const ms = milestonesByDate.get(pt.date);
+      if (!ms || ms.length === 0) continue;
+      const count = Math.min(3, ms.length);
+      for (let i = 0; i < count; i++) {
+        dots.push([pt.date, Math.max(1.5, step * (i + 0.6))]);
+      }
+    }
+    return dots;
+  }, [points, milestonesByDate]);
 
   const activePoint =
     hoverIdx != null && points[hoverIdx]
@@ -131,7 +213,7 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
       axisPointer: {
         link: [{ xAxisIndex: 'all' }],
         lineStyle: {
-          color: isDark ? 'rgba(226,232,240,0.45)' : 'rgba(71,85,105,0.45)',
+          color: isDark ? 'rgba(226,232,240,0.55)' : 'rgba(71,85,105,0.55)',
           width: 1,
         },
       },
@@ -145,12 +227,45 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
           const idx = (list[0] as { dataIndex?: number } | undefined)?.dataIndex;
           if (idx == null || !points[idx]) return '';
           const pt = points[idx];
+          const dayWorkouts = workoutsByDate.get(pt.date) ?? [];
+          const dayMilestones = milestonesByDate.get(pt.date) ?? [];
+
+          const workoutLines = dayWorkouts
+            .map((w) => {
+              const effTss = w.loadOverrideTss ?? w.tss;
+              const effDur = w.loadOverrideDurationSec ?? w.durationSec;
+              const parts = [
+                formatDuration(effDur),
+                effTss != null ? `Load ${Math.round(effTss)}` : null,
+                w.avgHr != null ? `${Math.round(w.avgHr)} bpm` : null,
+                w.normalizedPower != null ? `${Math.round(w.normalizedPower)} W` : null,
+              ].filter(Boolean);
+              return `<div style="margin-top:4px;padding-top:4px;border-top:1px solid rgba(148,163,184,0.2);">
+                <div style="font-weight:600;">${w.title}</div>
+                <div style="font-size:11px;opacity:0.85;">${parts.join(' · ')}</div>
+              </div>`;
+            })
+            .join('');
+
+          const milestoneLines = dayMilestones
+            .map(
+              (m) =>
+                `<div style="margin-top:3px;color:#fb7185;font-weight:700;font-size:11px;">★ ${m.label}</div>`
+            )
+            .join('');
+
           return `
-            <div style="font-weight:700;margin-bottom:4px;">${formatShortDate(pt.date)}</div>
-            <div style="color:#38bdf8;">Fitness (CTL): <strong>${pt.ctl.toFixed(1)}</strong></div>
-            <div style="color:#c084fc;">Fatigue (ATL): <strong>${pt.atl.toFixed(1)}</strong></div>
-            <div style="color:${pt.zoneColor};">Form (TSB): <strong>${pt.tsb > 0 ? '+' : ''}${pt.tsb.toFixed(1)}</strong> · ${pt.zoneLabel}</div>
-            ${pt.tss > 0 ? `<div style="margin-top:3px;opacity:0.8;">Daily Load: <strong>${Math.round(pt.tss)} TSS</strong></div>` : ''}
+            <div style="min-width:210px;">
+              <div style="font-weight:700;margin-bottom:4px;">${formatShortDate(pt.date)}</div>
+              <div style="display:flex;gap:12px;font-size:12px;">
+                <span style="color:#38bdf8;">Fitness <strong>${Math.round(pt.ctl)}</strong></span>
+                <span style="color:#c084fc;">Fatigue <strong>${Math.round(pt.atl)}</strong></span>
+                <span style="color:${pt.zoneColor};">Form <strong>${pt.tsb > 0 ? '+' : ''}${Math.round(pt.tsb)}</strong></span>
+              </div>
+              <div style="font-size:11px;color:${pt.zoneColor};margin-top:2px;">${pt.zoneLabel}</div>
+              ${milestoneLines}
+              ${workoutLines}
+            </div>
           `;
         },
       },
@@ -289,9 +404,35 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
             ],
           },
         },
+        {
+          name: 'Milestones',
+          type: 'scatter',
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          symbolSize: 8,
+          itemStyle: {
+            color: '#fb7185',
+            borderColor: isDark ? '#0f172a' : '#ffffff',
+            borderWidth: 1.5,
+          },
+          z: 5,
+          data: milestoneScatterData,
+        },
       ],
     };
-  }, [points, isDark, axisLabelColor, splitLineColor, tooltipBg, tooltipBorder, tooltipText, formBounds]);
+  }, [
+    points,
+    workoutsByDate,
+    milestonesByDate,
+    milestoneScatterData,
+    isDark,
+    axisLabelColor,
+    splitLineColor,
+    tooltipBg,
+    tooltipBorder,
+    tooltipText,
+    formBounds,
+  ]);
 
   const seedGapDetected =
     mode === 'seeded' &&
@@ -309,13 +450,24 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             Includes cycling + strength load ·{' '}
-            {mode === 'seeded'
-              ? `Seeded prior: ${typicalWeeklyTss ?? 300} TSS/wk${typicalWeeklyTssIsEstimate ? ' (auto)' : ' (profile)'}`
-              : 'Unseeded from 0 (matches Intervals.icu build curve)'}
+            {mode === 'from_zero'
+              ? 'Starting from 0 (matches Intervals.icu) · Hover red dots for milestones'
+              : `Seeded prior: ${typicalWeeklyTss ?? 300} TSS/wk${typicalWeeklyTssIsEstimate ? ' (auto)' : ' (profile)'}`}
           </p>
         </div>
 
         <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 text-xs dark:border-slate-800 dark:bg-slate-950">
+          <button
+            type="button"
+            onClick={() => setMode('from_zero')}
+            className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+              mode === 'from_zero'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white'
+            }`}
+          >
+            From 0 (Default)
+          </button>
           <button
             type="button"
             onClick={() => setMode('seeded')}
@@ -327,28 +479,16 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
           >
             Seeded Prior
           </button>
-          <button
-            type="button"
-            onClick={() => setMode('from_zero')}
-            className={`rounded-lg px-2.5 py-1 font-semibold transition ${
-              mode === 'from_zero'
-                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
-                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white'
-            }`}
-          >
-            From 0 (Intervals view)
-          </button>
         </div>
       </div>
 
-      {/* Honest provenance note when saved prior is higher than observed weekly TSS (e.g., after an FTP bump) */}
+      {/* Honest provenance note when saved prior is higher than observed weekly TSS */}
       {seedGapDetected && observedWeeklyTss != null && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-950 dark:text-amber-200">
           <span>
-            <strong>Why Fitness looks flat/dipping:</strong> your Profile prior is set to{' '}
+            <strong>Why Seeded Fitness looks flat/dipping:</strong> your Profile prior is{' '}
             <strong>{Math.round(typicalWeeklyTss!)} TSS/wk</strong>, while your observed average is{' '}
-            <strong>~{Math.round(observedWeeklyTss)} TSS/wk</strong> (which drops when FTP rises).
-            Switch to <em>From 0</em> to see your raw build curve, or match your prior to observed.
+            <strong>~{Math.round(observedWeeklyTss)} TSS/wk</strong>.
           </span>
           {onSyncSeedToObserved && (
             <button
@@ -363,14 +503,11 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
       )}
 
       {/* Split Chart + Intervals-style Right-Hand Live Readout & Zone Legend */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_132px]">
-        <div
-          onMouseLeave={() => setHoverIdx(null)}
-          className="min-w-0"
-        >
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_136px]">
+        <div onMouseLeave={() => setHoverIdx(null)} className="min-w-0">
           <EChart
             option={option}
-            className="h-[380px] w-full"
+            className="h-[390px] w-full"
             onEvents={{
               updateAxisPointer: (evt: unknown) => {
                 const info = evt as { axesInfo?: Array<{ value?: number }> };
@@ -448,7 +585,9 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
         average. Your <strong>Form (TSB)</strong> is Fitness minus Fatigue: in the{' '}
         <strong className="text-emerald-500">Optimal zone</strong> you are building fitness; when{' '}
         <strong className="text-sky-400">Fresh</strong> you are rested for hard efforts; avoid
-        camping in <strong className="text-rose-500">High Risk</strong> without recovery days.
+        camping in <strong className="text-rose-500">High Risk</strong> without recovery days.{' '}
+        <strong className="text-rose-400">Coral dots</strong> mark eFTP breakthroughs and all-time
+        power PRs — hover any day to see workouts &amp; milestones.
       </p>
     </section>
   );
