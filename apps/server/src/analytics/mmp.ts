@@ -126,14 +126,31 @@ export function computeMmpCurve(
   return points;
 }
 
+const EFTP_DURATION_FACTORS: ReadonlyArray<{ durationSec: number; factor: number }> = [
+  { durationSec: 480, factor: 0.9 },   // 8m
+  { durationSec: 720, factor: 0.92 },  // 12m
+  { durationSec: 1200, factor: 0.95 }, // 20m
+  { durationSec: 1800, factor: 0.97 }, // 30m
+  { durationSec: 3600, factor: 1.0 },  // 60m
+];
+
 /**
- * Estimates eFTP using standard 95% of 20-minute maximal mean power.
- * Returns null if the ride is shorter than 20 minutes or lacks power data.
+ * Estimates per-ride eFTP across standard sustained durations (8m/12m/20m/30m/60m),
+ * taking the highest implied FTP — matching multi-duration models (Intervals.icu / Biketerra)
+ * so hard 8–15 min climbs are observed accurately alongside 20-min efforts.
+ * Returns null if the ride is shorter than 8 minutes or lacks power data.
  */
 export function computeEftpFromMmp(mmp: MmpPoint[]): number | null {
-  const p20 = mmp.find((p) => p.durationSec === 1200);
-  if (!p20 || p20.watts <= 0) return null;
-  return Math.round(p20.watts * 0.95);
+  let best: number | null = null;
+  for (const spec of EFTP_DURATION_FACTORS) {
+    const pt = mmp.find((p) => p.durationSec === spec.durationSec);
+    if (!pt || pt.watts <= 0) continue;
+    const est = Math.round(pt.watts * spec.factor);
+    if (best === null || est > best) {
+      best = est;
+    }
+  }
+  return best;
 }
 
 /**

@@ -118,7 +118,36 @@ export function isHardSessionForLoad(w: WorkoutSummary): boolean {
   );
 }
 
-export function resolvePmcSeeds(seed?: PmcSeedOptions | null): {
+/**
+ * Estimates an athlete's observed average weekly TSS from logged workouts when no
+ * explicit `typicalWeeklyTss` is saved on the profile, preventing an overstated default
+ * (300 TSS/wk -> CTL 42.9) from causing CTL to drift artificially downhill during warm-up.
+ */
+export function estimateObservedWeeklyTss(
+  dailyTss: Map<string, number>,
+  firstRealDate: string,
+  endDate: string
+): number | null {
+  const spanDays = Math.max(1, daysBetween(firstRealDate, endDate) + 1);
+  if (spanDays < 14) return null;
+  let total = 0;
+  let activeDays = 0;
+  for (const [d, v] of dailyTss.entries()) {
+    if (d >= firstRealDate && d <= endDate && v > 0) {
+      total += v;
+      activeDays += 1;
+    }
+  }
+  if (total <= 0 || activeDays < 4) return null;
+  const weeks = spanDays / 7;
+  const avgWeekly = total / weeks;
+  return Math.round(Math.max(80, Math.min(600, avgWeekly)));
+}
+
+export function resolvePmcSeeds(
+  seed?: PmcSeedOptions | null,
+  observedWeeklyTss?: number | null
+): {
   typicalWeeklyTss: number;
   isEstimate: boolean;
   ctlSeed: number;
@@ -129,7 +158,16 @@ export function resolvePmcSeeds(seed?: PmcSeedOptions | null): {
     seed?.typicalWeeklyTss != null &&
     Number.isFinite(seed.typicalWeeklyTss) &&
     seed.typicalWeeklyTss > 0;
-  const typicalWeeklyTss = hasCustom ? seed!.typicalWeeklyTss! : DEFAULT_TYPICAL_WEEKLY_TSS;
+  const hasObserved =
+    !hasCustom &&
+    observedWeeklyTss != null &&
+    Number.isFinite(observedWeeklyTss) &&
+    observedWeeklyTss > 0;
+  const typicalWeeklyTss = hasCustom
+    ? seed!.typicalWeeklyTss!
+    : hasObserved
+      ? observedWeeklyTss!
+      : DEFAULT_TYPICAL_WEEKLY_TSS;
   const priorBlockState: PriorBlockState =
     seed?.priorBlockState === 'hard_block' || seed?.priorBlockState === 'break'
       ? seed.priorBlockState
@@ -189,10 +227,11 @@ export function computePmcSeries(
     dailyTss.set(day, (dailyTss.get(day) ?? 0) + effectiveWorkoutTss(w, active));
   }
 
-  const { ctlSeed, atlSeed } = resolvePmcSeeds(seed);
-
   const todayIso = tz ? todayInTimezone(tz) : new Date().toISOString().slice(0, 10);
   const seriesEnd = endDate ?? (maxRideDate > todayIso ? maxRideDate : todayIso);
+
+  const observedWeekly = estimateObservedWeeklyTss(dailyTss, firstRealDate, seriesEnd);
+  const { ctlSeed, atlSeed } = resolvePmcSeeds(seed, observedWeekly);
 
   // Build 42 synthetic prior days before firstRealDate (internal only — stripped from output)
   const syntheticCtlHistory: number[] = [];
@@ -290,20 +329,30 @@ export function computeAcuteLoadSummary(params: {
     active[active.length - 1]?.startedAt.slice(0, 10) ??
     new Date().toISOString().slice(0, 10);
 
-  const seeds = resolvePmcSeeds({
-    typicalWeeklyTss: profile.typicalWeeklyTss,
-    priorBlockState: profile.priorBlockState,
-  });
-
   const tz = profile.timezone ?? null;
   const localDay = (ts: string) => (tz ? toLocalIsoDate(ts, tz) : ts.slice(0, 10));
 
   // Build daily load map (all workouts: cycling, strength, hikes)
   const dailyLoad = new Map<string, number>();
+  let firstRealDayForSeed: string | null = null;
   for (const w of active) {
     const d = localDay(w.startedAt);
+    if (firstRealDayForSeed === null || d < firstRealDayForSeed) firstRealDayForSeed = d;
     dailyLoad.set(d, (dailyLoad.get(d) ?? 0) + effectiveWorkoutTss(w, active));
   }
+
+  const observedWeekly =
+    firstRealDayForSeed != null
+      ? estimateObservedWeeklyTss(dailyLoad, firstRealDayForSeed, asOfDate)
+      : null;
+
+  const seeds = resolvePmcSeeds(
+    {
+      typicalWeeklyTss: profile.typicalWeeklyTss,
+      priorBlockState: profile.priorBlockState,
+    },
+    observedWeekly
+  );
 
   // Rolling 7-day daily loads ending on asOfDate (asOfDate - 6 .. asOfDate)
   const loads7d: number[] = [];

@@ -192,21 +192,21 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 { to: '/', label: 'Today', match: (p: string) => p === '/' },
                 {
                   to: '/activities',
-                  label: 'Activities',
+                  label: 'Log',
                   match: (p: string) =>
                     p.startsWith('/activities') ||
                     p.startsWith('/cross-training') ||
-                    p.startsWith('/workouts/'),
+                    p.startsWith('/workouts/') ||
+                    p.startsWith('/map'),
                 },
                 {
                   to: '/analytics',
-                  label: 'Analytics',
+                  label: 'Trends',
                   match: (p: string) =>
                     p.startsWith('/analytics') ||
                     p.startsWith('/chart') ||
                     p.startsWith('/compare'),
                 },
-                { to: '/map', label: 'Map', match: (p: string) => p.startsWith('/map') },
                 { to: '/profile', label: 'Profile', match: (p: string) => p.startsWith('/profile') },
               ].map((item) => {
                 const active = item.match(location.pathname);
@@ -257,8 +257,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               <span className="hidden md:inline">Help</span>
             </Link>
 
-            {/* Date Range Bar (shown on Dashboard) */}
-            {location.pathname === '/' && (
+            {/* Date Range Bar (shown on Trends where multi-week windows belong — never cluttering Today) */}
+            {(location.pathname.startsWith('/analytics') ||
+              location.pathname.startsWith('/compare')) && (
               <div className="relative flex flex-wrap items-center rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-900/90">
                 {PRESETS.map((p) => {
                   const active = dateRange.preset === p.key;

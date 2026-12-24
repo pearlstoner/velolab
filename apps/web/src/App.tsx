@@ -7,9 +7,9 @@ import { AnalyticsPage } from './pages/AnalyticsPage';
 import { CompareLabPage } from './pages/CompareLabPage';
 import { CrossTrainingPage } from './pages/CrossTrainingPage';
 import { CustomChartPage } from './pages/CustomChartPage';
-import { DashboardPage } from './pages/DashboardPage';
 import { HelpPage } from './pages/HelpPage';
 import { ProfilePage } from './pages/ProfilePage';
+import { TodayPage } from './pages/TodayPage';
 import { WorkoutPreviewPage } from './pages/WorkoutPreviewPage';
 import { WorldMapPage } from './pages/WorldMapPage';
 
@@ -19,7 +19,7 @@ export const App: React.FC = () => {
       <BrowserRouter>
         <Layout>
           <Routes>
-            <Route path="/" element={<DashboardPage />} />
+            <Route path="/" element={<TodayPage />} />
             <Route path="/activities" element={<ActivitiesPage />} />
             <Route path="/analytics" element={<AnalyticsPage />} />
             <Route path="/workouts/:id" element={<WorkoutPreviewPage />} />

@@ -189,7 +189,7 @@ function isVisCustomized(curr: Record<string, boolean>, def: Record<string, bool
 const CHART_SELECT_STORAGE_KEY = 'velolab_chart_selected_metrics';
 const DEFAULT_CHART_SELECTION: ChartMetricId[] = ['load7d', 'hrv', 'sleep'];
 
-export const DashboardPage: React.FC = () => {
+export const DashboardPage: React.FC<{ trendsOnly?: boolean }> = ({ trendsOnly = false }) => {
   const navigate = useNavigate();
   const { dateRange, units, theme, dataVersion, refreshData, setImportModalOpen } = useApp();
 
@@ -950,22 +950,40 @@ export const DashboardPage: React.FC = () => {
     tooltipText,
   ]);
 
-  // Aerobic Decoupling (Pa:Hr) & eFTP Trend Over Time
+  // Aerobic Decoupling (Pa:Hr) & 42-Day Rolling Peak eFTP Trend Over Time
+  // Uses a 42-day rolling peak for eFTP so disciplined easy Zone 2 rides never drag the fitness line downward.
   const decouplingEftpPoints = useMemo(() => {
-    return [...workouts]
+    const sorted = [...workouts]
       .filter(
         (w) =>
           !w.isCroppedSubset &&
           (w.aerobicDecouplingPct != null || w.eftpWatts != null)
       )
-      .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1))
-      .map((w) => ({
-        date: w.startedAt.slice(0, 10),
+      .sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+
+    return sorted.map((w) => {
+      const date = w.startedAt.slice(0, 10);
+      const tMs = new Date(`${date}T00:00:00Z`).getTime();
+      const windowStartMs = tMs - 42 * 86400000;
+      let rollingPeakEftp: number | null = null;
+      for (const other of sorted) {
+        if (other.eftpWatts == null) continue;
+        const oMs = new Date(`${other.startedAt.slice(0, 10)}T00:00:00Z`).getTime();
+        if (oMs >= windowStartMs && oMs <= tMs) {
+          const val = Math.round(other.eftpWatts);
+          if (rollingPeakEftp === null || val > rollingPeakEftp) {
+            rollingPeakEftp = val;
+          }
+        }
+      }
+      return {
+        date,
         title: w.title,
         decoupling: w.aerobicDecouplingPct != null ? Number(w.aerobicDecouplingPct.toFixed(1)) : null,
-        eftp: w.eftpWatts != null ? Math.round(w.eftpWatts) : null,
+        eftp: rollingPeakEftp,
         ef: w.efficiencyFactor != null ? Number(w.efficiencyFactor.toFixed(2)) : null,
-      }));
+      };
+    });
   }, [workouts]);
 
   const decouplingEftpOption = useMemo<EChartsOption>(() => {
@@ -1510,6 +1528,7 @@ export const DashboardPage: React.FC = () => {
       )}
 
       {/* ── 1) TODAY'S DECISION: PRESCRIPTION, READINESS & DAILY HEADLINE METRICS ── */}
+      {!trendsOnly && (
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -2038,6 +2057,7 @@ export const DashboardPage: React.FC = () => {
           </div>
         )}
       </section>
+      )}
 
       {/* ── 2) LOAD & FATIGUE CHART WITH WELLNESS OVERLAY (DIRECTLY BENEATH PRESCRIPTION) ── */}
       <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
@@ -2722,6 +2742,7 @@ export const DashboardPage: React.FC = () => {
       )}
 
       {/* Searchable / Filterable Workout Feed */}
+      {!trendsOnly && (
       <section
         id="workout-feed"
         className="scroll-mt-20 rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80"
@@ -2914,6 +2935,7 @@ export const DashboardPage: React.FC = () => {
           </div>
         )}
       </section>
+      )}
     </div>
   );
 };

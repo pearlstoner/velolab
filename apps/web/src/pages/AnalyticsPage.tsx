@@ -1,18 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { BookOpen, GitCompare, Info, LineChart, Target } from 'lucide-react';
+import { Activity, BookOpen, GitCompare, Info, LineChart, Target } from 'lucide-react';
 import { api, type OverviewResponse } from '../api';
+import { CoachingInsightsPanel } from '../components/CoachingInsightsPanel';
 import { GoalsPanel } from '../components/GoalsPanel';
 import { useApp } from '../context/AppContext';
 import { CompareLabPage } from './CompareLabPage';
 import { CustomChartPage } from './CustomChartPage';
+import { DashboardPage } from './DashboardPage';
 
-type AnalyticsTab = 'chart' | 'compare' | 'goals';
+type AnalyticsTab = 'fitness' | 'goals' | 'chart' | 'compare';
 
-const TAB_GUIDE: Record<
-  AnalyticsTab,
-  { whatItIs: string; implication: string }
-> = {
+const TAB_GUIDE: Record<AnalyticsTab, { whatItIs: string; implication: string }> = {
+  fitness: {
+    whatItIs:
+      'Your multi-week climate: Fitness & Fatigue (PMC), Weekly Totals, Power Curve (MMP), Zone distribution, Cardiac Drift / 42-day Peak eFTP, VO2 Max, and Overnight Sleep & HRV.',
+    implication:
+      'Single days are weather; two-to-four-week trends are climate. Watch steady upward Fitness, stable or improving aerobic efficiency, and calm overnight recovery.',
+  },
+  goals: {
+    whatItIs:
+      'Your long-term trajectory uniting all three goals — Lighter (weight & protein), Fitter (W/kg split into watts vs. weight), and Stronger (compound lifts) — alongside Trend Coach guidance.',
+    implication:
+      'Protects against losing muscle while losing weight — sustainable pace (~0.5 lb/wk) with steady or rising lifts and W/kg means the plan is working.',
+  },
   chart: {
     whatItIs:
       'A multi-metric timeline where you overlay training load (rides & gym) against how your body responded (sleep, HRV, RHR, Resources, efficiency).',
@@ -25,12 +36,6 @@ const TAB_GUIDE: Record<
     implication:
       'Shows whether a change in volume, Zone 2 share, or strength spacing actually improved your aerobic efficiency (EF), decoupling, and power.',
   },
-  goals: {
-    whatItIs:
-      'Your long-term trajectory uniting all three goals: Lighter (weight & protein), Fitter (W/kg split into watts vs. weight), and Stronger (compound top lifts).',
-    implication:
-      'Protects against losing muscle while losing weight — sustainable pace (~0.5 lb/wk) with steady or rising lifts and W/kg means the plan is working.',
-  },
 };
 
 export const AnalyticsPage: React.FC = () => {
@@ -39,8 +44,8 @@ export const AnalyticsPage: React.FC = () => {
 
   const initialTab = ((): AnalyticsTab => {
     const t = searchParams.get('tab');
-    if (t === 'compare' || t === 'goals') return t;
-    return 'chart';
+    if (t === 'compare' || t === 'goals' || t === 'chart') return t;
+    return 'fitness';
   })();
 
   const [tab, setTab] = useState<AnalyticsTab>(initialTab);
@@ -62,7 +67,7 @@ export const AnalyticsPage: React.FC = () => {
 
   const selectTab = (next: AnalyticsTab) => {
     setTab(next);
-    if (next === 'chart') setSearchParams({});
+    if (next === 'fitness') setSearchParams({});
     else setSearchParams({ tab: next });
   };
 
@@ -71,19 +76,20 @@ export const AnalyticsPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-            Analytics
+            Trends
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Explore multi-metric time series, compare training blocks, and track long-term goals.
+            Multi-week fitness, physiology, goals, custom overlays, and block comparisons.
           </p>
         </div>
 
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-white p-1 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
           {(
             [
+              { id: 'fitness', label: 'Fitness & Load', icon: <Activity className="h-3.5 w-3.5" /> },
+              { id: 'goals', label: 'Goals & Coaching', icon: <Target className="h-3.5 w-3.5" /> },
               { id: 'chart', label: 'Custom Chart', icon: <LineChart className="h-3.5 w-3.5" /> },
               { id: 'compare', label: 'Compare Lab', icon: <GitCompare className="h-3.5 w-3.5" /> },
-              { id: 'goals', label: 'Goals & Physiology', icon: <Target className="h-3.5 w-3.5" /> },
             ] as const
           ).map((t) => (
             <button
@@ -131,11 +137,11 @@ export const AnalyticsPage: React.FC = () => {
         </Link>
       </div>
 
-      {tab === 'chart' && <CustomChartPage />}
-      {tab === 'compare' && <CompareLabPage />}
+      {tab === 'fitness' && <DashboardPage trendsOnly />}
       {tab === 'goals' && (
-        <div className="space-y-4">
+        <div className="space-y-5">
           <GoalsPanel goals={overview?.goals} units={units} />
+          <CoachingInsightsPanel report={overview?.coaching} />
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900/80">
             <span className="text-slate-600 dark:text-slate-300">
               Want to inspect your age-graded Masters power profile, zones, or anchor change history?
@@ -157,6 +163,8 @@ export const AnalyticsPage: React.FC = () => {
           </div>
         </div>
       )}
+      {tab === 'chart' && <CustomChartPage />}
+      {tab === 'compare' && <CompareLabPage />}
     </div>
   );
 };
