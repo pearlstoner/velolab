@@ -180,6 +180,7 @@ export const WorkoutPreviewPage: React.FC = () => {
   const [manualTssMode, setManualTssMode] = useState(false);
   const [savingLoad, setSavingLoad] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'summary' | 'charts' | 'journal'>('summary');
 
   useEffect(() => {
     const workoutId = Number(id);
@@ -242,6 +243,7 @@ export const WorkoutPreviewPage: React.FC = () => {
         setManualTssMode(detail.workout.loadOverrideSource === 'manual' && detail.workout.loadOverrideTss != null);
         setEditingLoad(false);
         setLoadError(null);
+        setActiveTab('summary');
       })
       .catch((err) => {
         if (cancelled) return;
@@ -950,7 +952,10 @@ export const WorkoutPreviewPage: React.FC = () => {
           )}
           <button
             type="button"
-            onClick={() => setEditingLoad((v) => !v)}
+            onClick={() => {
+              setActiveTab('journal');
+              setEditingLoad(true);
+            }}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
               editingLoad || workout.loadOverrideTss != null
                 ? 'border-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300'
@@ -962,7 +967,10 @@ export const WorkoutPreviewPage: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => setEditingJournal((v) => !v)}
+            onClick={() => {
+              setActiveTab('journal');
+              setEditingJournal(true);
+            }}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
               editingJournal
                 ? 'border-orange-500 bg-orange-500/10 text-orange-600 dark:text-orange-400'
@@ -970,7 +978,7 @@ export const WorkoutPreviewPage: React.FC = () => {
             }`}
           >
             <Edit3 className="h-3.5 w-3.5" />
-            {editingJournal ? 'Close Journal' : 'Edit Journal'}
+            Edit Journal
           </button>
           <button
             onClick={handleDelete}
@@ -1004,7 +1012,10 @@ export const WorkoutPreviewPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setEditingLoad(true)}
+                onClick={() => {
+                  setActiveTab('journal');
+                  setEditingLoad(true);
+                }}
                 className="rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-amber-400"
               >
                 Correct Load
@@ -1081,8 +1092,50 @@ export const WorkoutPreviewPage: React.FC = () => {
         </div>
       )}
 
+      {/* 3-Tab Bar: Summary · Charts & Telemetry · Journal & Load */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2 dark:border-slate-800">
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+          {(
+            [
+              { id: 'summary', label: 'Summary' },
+              {
+                id: 'charts',
+                label: workout.workoutType === 'strength' ? 'HR & Telemetry' : 'Charts & Telemetry',
+              },
+              { id: 'journal', label: 'Journal & Load' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => {
+                setActiveTab(t.id);
+                if (t.id === 'journal') {
+                  setEditingJournal(true);
+                  setEditingLoad(true);
+                }
+              }}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
+                activeTab === t.id
+                  ? 'bg-orange-500/12 text-orange-600 dark:text-orange-400'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <span className="text-[11px] text-slate-400">
+          {activeTab === 'summary'
+            ? 'Key numbers & coaching summary'
+            : activeTab === 'charts'
+              ? '1Hz stream, route map, zones & laps'
+              : 'Notes, RPE & non-destructive load correction'}
+        </span>
+      </div>
+
       {/* Editable Corrected Load Panel (Feature 1 — works for any workout, never overwrites source) */}
-      {editingLoad && (
+      {(editingLoad || activeTab === 'journal') && (
         <form
           onSubmit={handleSaveLoadCorrection}
           className="rounded-2xl border border-amber-500/35 bg-white p-5 shadow-xs dark:bg-slate-900/90"
@@ -1298,7 +1351,7 @@ export const WorkoutPreviewPage: React.FC = () => {
       )}
 
       {/* Editable Workout Journal Panel */}
-      {editingJournal && (
+      {(editingJournal || activeTab === 'journal') && (
         <form
           onSubmit={handleSaveJournal}
           className="rounded-2xl border border-orange-500/35 bg-white p-5 shadow-xs dark:bg-slate-900/90"
@@ -1440,6 +1493,8 @@ export const WorkoutPreviewPage: React.FC = () => {
       )}
 
       {/* Explainable KPI Grid — Sport-Aware (Strength / Hike / Cycling) */}
+      {activeTab === 'summary' && (
+      <>
       {workout.workoutType === 'strength' ? (
         <section className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
           <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
@@ -2070,7 +2125,12 @@ export const WorkoutPreviewPage: React.FC = () => {
           )}
         </section>
       )}
+      </>
+      )}
 
+      {/* Charts & Telemetry Tab: Route Map, 1Hz Chart, Zones, MMP & Laps */}
+      {activeTab === 'charts' && (
+      <>
       {/* Interactive Route Map (GPS Rides) */}
       {workout.hasGps && streams && (
         <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
@@ -2409,6 +2469,8 @@ export const WorkoutPreviewPage: React.FC = () => {
             </table>
           </div>
         </section>
+      )}
+      </>
       )}
     </div>
   );

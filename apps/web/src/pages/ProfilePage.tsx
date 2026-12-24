@@ -116,6 +116,7 @@ export const ProfilePage: React.FC = () => {
   const [powerZones, setPowerZones] = useState<ZoneDefinition[]>(DEFAULT_POWER_ZONES);
   const [hrZones, setHrZones] = useState<ZoneDefinition[]>(DEFAULT_HR_ZONES);
   const [recalcOnSave, setRecalcOnSave] = useState(true);
+  const [profileTab, setProfileTab] = useState<'thresholds' | 'sync' | 'history'>('thresholds');
 
   const loadSnapshotIntoForm = (snap: ProfileSnapshot, currentUnits = units) => {
     setEffectiveDate(snap.effectiveDate);
@@ -424,22 +425,37 @@ export const ProfilePage: React.FC = () => {
         </div>
       </div>
 
-      {/* Quick Section Jump Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white p-1.5 text-xs shadow-2xs dark:border-slate-800 dark:bg-slate-900/80">
-        {[
-          { href: '#physiology', label: 'Physiology & eFTP' },
-          { href: '#anchors', label: 'Anchors & Zones' },
-          { href: '#intervals', label: 'Intervals.icu Sync' },
-          { href: '#quickfind-log', label: 'Quick-Find Log' },
-        ].map((item) => (
-          <a
-            key={item.href}
-            href={item.href}
-            className="rounded-lg px-3 py-1 font-bold text-slate-600 transition hover:bg-cyan-500/12 hover:text-cyan-700 dark:text-slate-300 dark:hover:text-cyan-300"
-          >
-            {item.label}
-          </a>
-        ))}
+      {/* 3-Tab Switcher: Thresholds & Zones · Sync & Backups · History */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2 dark:border-slate-800">
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+          {(
+            [
+              { id: 'thresholds', label: 'Thresholds & Zones' },
+              { id: 'sync', label: 'Sync & Backups' },
+              { id: 'history', label: `History (${data?.snapshots.length ?? 0})` },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setProfileTab(item.id)}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
+                profileTab === item.id
+                  ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <span className="text-[11px] text-slate-400">
+          {profileTab === 'thresholds'
+            ? 'FTP, HR thresholds, LT1 talk-test anchors & training zones'
+            : profileTab === 'sync'
+              ? 'Intervals.icu sleep/HRV sync & local SQLite/CSV backups'
+              : 'Dated profile snapshots & quick-find search log'}
+        </span>
       </div>
 
       {/* Alerts */}
@@ -456,6 +472,9 @@ export const ProfilePage: React.FC = () => {
         </div>
       )}
 
+      {/* TAB 1: Thresholds & Zones */}
+      {profileTab === 'thresholds' && (
+      <>
       {/* Top Row: Auto-Implied eFTP Card + Masters Age-Graded Power Profile */}
       <section id="physiology" className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Implied eFTP & Observed HR */}
@@ -1447,8 +1466,11 @@ export const ProfilePage: React.FC = () => {
           </div>
         </section>
       </form>
+      </>
+      )}
 
-      {/* Historical Profile Snapshots */}
+      {/* TAB 3: Historical Profile Snapshots */}
+      {profileTab === 'history' && (
       <section className="rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
         <div className="flex items-center gap-2 border-b border-slate-200/80 px-5 py-4 dark:border-slate-800">
           <History className="h-4 w-4 text-orange-500" />
@@ -1530,7 +1552,11 @@ export const ProfilePage: React.FC = () => {
           </table>
         </div>
       </section>
+      )}
 
+      {/* TAB 2: Sync & Backups */}
+      {profileTab === 'sync' && (
+      <>
       {/* Data Safeguard & Backups */}
       <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -1829,8 +1855,11 @@ export const ProfilePage: React.FC = () => {
           </div>
         )}
       </section>
+      </>
+      )}
 
-      {/* Quick-Find Local Search Log */}
+      {/* Quick-Find Local Search Log (shown in History tab) */}
+      {profileTab === 'history' && (
       <section id="quickfind-log" className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/80">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -1880,6 +1909,7 @@ export const ProfilePage: React.FC = () => {
           </div>
         )}
       </section>
+      )}
     </div>
   );
 };
