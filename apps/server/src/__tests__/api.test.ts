@@ -875,5 +875,37 @@ describe('VeloLab HTTP API', () => {
     expect(entry.sodiumMg).toBe(1500);
     expect(entry.potassiumMg).toBe(2000);
     expect(entry.magnesiumMg).toBe(270);
+
+    // Also supports nested snake_case Health Connect objects ({ in_kilocalories, in_grams })
+    const nestedRes = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/health-connect',
+      headers: { 'x-webhook-token': token },
+      payload: {
+        timestamp: '2026-12-23T19:00:00Z',
+        nutrition: [
+          {
+            id: 'hc-nested-1',
+            start_time: '2026-12-23T17:00:00Z',
+            energy: { in_kilocalories: 610 },
+            protein: { in_grams: 44.5 },
+            total_carbohydrate: { in_grams: 55 },
+            total_fat: { in_grams: 18 },
+            dietary_fiber: { in_grams: 9 },
+            sodium: { in_grams: 0.72 },
+            name: 'Dinner',
+          },
+        ],
+      },
+    });
+    expect(nestedRes.statusCode).toBe(200);
+    expect(nestedRes.json().nutritionRecordsProcessed).toBe(1);
+    const dec23Res = await app.inject({
+      method: 'GET',
+      url: '/api/wellness?startDate=2026-12-23&endDate=2026-12-23',
+    });
+    expect(dec23Res.json().entries[0].kcalConsumed).toBe(610);
+    expect(dec23Res.json().entries[0].proteinG).toBe(44.5);
+    expect(dec23Res.json().entries[0].sodiumMg).toBe(720);
   });
 });

@@ -47,11 +47,20 @@ function readNum(raw: unknown): number | null {
   if (!obj) return null;
   for (const k of [
     'inKilocalories',
+    'in_kilocalories',
     'inCalories',
+    'in_calories',
     'inGrams',
+    'in_grams',
     'inMilligrams',
+    'in_milligrams',
     'inKilograms',
+    'in_kilograms',
     'inPounds',
+    'in_pounds',
+    'kcal',
+    'grams',
+    'milligrams',
     'value',
     'amount',
   ]) {
@@ -88,8 +97,14 @@ function readMineralMg(
     if (k in obj && obj[k] != null) {
       const raw = obj[k];
       const nested = asObj(raw);
-      if (nested && typeof nested.inMilligrams === 'number' && Number.isFinite(nested.inMilligrams)) {
-        return Math.max(0, nested.inMilligrams);
+      if (nested) {
+        const mgNested =
+          typeof nested.inMilligrams === 'number' && Number.isFinite(nested.inMilligrams)
+            ? nested.inMilligrams
+            : typeof nested.in_milligrams === 'number' && Number.isFinite(nested.in_milligrams)
+              ? nested.in_milligrams
+              : null;
+        if (mgNested !== null) return Math.max(0, mgNested);
       }
       const g = readNum(raw);
       if (g !== null) return Math.max(0, g * 1000);
@@ -155,6 +170,7 @@ export function parseHealthConnectWebhookPayload(
       0,
       readFirstNum(rec, [
         'total_carbohydrate_g',
+        'total_carbohydrate',
         'totalCarbohydrateGrams',
         'totalCarbohydrate',
         'carbs_g',
@@ -164,11 +180,18 @@ export function parseHealthConnectWebhookPayload(
     );
     const fatG = Math.max(
       0,
-      readFirstNum(rec, ['total_fat_g', 'totalFatGrams', 'totalFat', 'fat_g', 'fat']) ?? 0
+      readFirstNum(rec, ['total_fat_g', 'total_fat', 'totalFatGrams', 'totalFat', 'fat_g', 'fat']) ?? 0
     );
     const fiberG = Math.max(
       0,
-      readFirstNum(rec, ['dietary_fiber_g', 'dietaryFiberGrams', 'dietaryFiber', 'fiber_g', 'fiber']) ?? 0
+      readFirstNum(rec, [
+        'dietary_fiber_g',
+        'dietary_fiber',
+        'dietaryFiberGrams',
+        'dietaryFiber',
+        'fiber_g',
+        'fiber',
+      ]) ?? 0
     );
 
     const sodiumMg = readMineralMg(
