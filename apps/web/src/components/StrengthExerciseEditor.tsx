@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BookmarkPlus, Check, Plus, Trash2, X } from 'lucide-react';
 import {
   computeCleanStrengthStats,
@@ -160,6 +160,19 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
   const [customExercises, setCustomExercises] = useState<CustomExercise[]>([]);
   const [fetchedWeightKg, setFetchedWeightKg] = useState<number | null>(null);
   const [savedToastName, setSavedToastName] = useState<string | null>(null);
+  const nameInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const pendingFocusIdx = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (pendingFocusIdx.current != null) {
+      const target = nameInputRefs.current[pendingFocusIdx.current];
+      if (target) {
+        target.focus();
+        target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+      pendingFocusIdx.current = null;
+    }
+  }, [exercises.length]);
 
   useEffect(() => {
     let cancelled = false;
@@ -228,22 +241,34 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
       // ignore
     }
   };
-  const addExercise = () => {
-    onChange([
-      ...exercises,
-      {
-        name: '',
-        muscleGroup: 'upper',
-        sets: 3,
-        reps: 10,
-        weightKg: null,
-        setDetails: [
-          { reps: 12, weightKg: null },
-          { reps: 10, weightKg: null },
-          { reps: 8, weightKg: null },
-        ],
-      },
-    ]);
+  const addExercise = (afterIdx?: number) => {
+    const insertAt =
+      afterIdx != null && afterIdx >= 0 && afterIdx < exercises.length
+        ? afterIdx + 1
+        : exercises.length;
+    const prevEx =
+      afterIdx != null && exercises[afterIdx]
+        ? exercises[afterIdx]
+        : exercises[exercises.length - 1];
+    const nextItem: StrengthExercise = {
+      name: '',
+      muscleGroup: prevEx?.muscleGroup ?? 'upper',
+      sets: 3,
+      reps: 10,
+      weightKg: null,
+      setDetails: [
+        { reps: 12, weightKg: null },
+        { reps: 10, weightKg: null },
+        { reps: 8, weightKg: null },
+      ],
+    };
+    const nextList = [
+      ...exercises.slice(0, insertAt),
+      nextItem,
+      ...exercises.slice(insertAt),
+    ];
+    pendingFocusIdx.current = insertAt;
+    onChange(nextList);
   };
 
   const updateExercise = (idx: number, patch: Partial<StrengthExercise>) => {
@@ -301,7 +326,7 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
         </span>
         <button
           type="button"
-          onClick={addExercise}
+          onClick={() => addExercise()}
           className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:border-orange-500/50 hover:text-orange-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
         >
           <Plus className="h-3.5 w-3.5" />
@@ -335,7 +360,13 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
               >
                 {/* Exercise Header */}
                 <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-200/80 text-[10px] font-extrabold tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                    {exIdx + 1}
+                  </span>
                   <input
+                    ref={(el) => {
+                      nameInputRefs.current[exIdx] = el;
+                    }}
                     type="text"
                     list="velolab-exercise-presets"
                     placeholder="Exercise (e.g. Lat Pulldown, Goblet Squat, or custom)"
@@ -407,6 +438,15 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
                       {weightUnit(units)}
                     </span>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => addExercise(exIdx)}
+                    className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-500 transition hover:border-orange-500/50 hover:text-orange-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:text-orange-400"
+                    title="Insert another exercise right below this one"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Below
+                  </button>
                   <button
                     type="button"
                     onClick={() => removeExercise(exIdx)}
@@ -542,6 +582,16 @@ export const StrengthExerciseEditor: React.FC<StrengthExerciseEditorProps> = ({
               </div>
             );
           })}
+
+          {/* Always-reachable bottom Add Next Exercise button — zero scrolling back up */}
+          <button
+            type="button"
+            onClick={() => addExercise()}
+            className="flex w-full items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-slate-300 bg-white/60 py-2.5 text-xs font-bold text-slate-600 transition hover:border-orange-500/60 hover:bg-orange-500/[0.05] hover:text-orange-600 dark:border-slate-700 dark:bg-slate-900/50 dark:text-slate-300 dark:hover:border-orange-500/60 dark:hover:text-orange-400"
+          >
+            <Plus className="h-4 w-4" />
+            Add Exercise #{exercises.length + 1}
+          </button>
         </div>
       )}
     </div>
