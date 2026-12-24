@@ -21,6 +21,10 @@ import {
   computeWellnessBaseline,
 } from '../analytics/wellness.js';
 import {
+  computeWeightFuelSummary,
+  parseNutritionCsv,
+} from '../analytics/weightFuel.js';
+import {
   computeDraftStats,
   computeHrTss,
   computeNormalizedPower,
@@ -2030,5 +2034,116 @@ describe('Power & Physiological Analytics', () => {
     expect(report.improvements.some((i) => /cardiac drift/i.test(i.title))).toBe(false);
     expect(report.strengths.some((s) => /Low-HR Settling \(\+7 bpm, 5\.6%\)/i.test(s.title))).toBe(true);
     expect(report.executionGrade?.overallLabel).toBe('On Target');
+  });
+
+  it('computes adaptive metabolism (MacroFactor-style) and target-weight protein floor', () => {
+    const profile68: ProfileSnapshot = {
+      ...TEST_PROFILE,
+      weightKg: 84.8, // 187 lb
+      birthYear: 1958,
+      sex: 'male',
+    };
+
+    // 1) Calibrating mode (< 10 intake days): uses formula prior, anchors protein to target weight (~120g at 170 lb)
+    const sparseWellness: DailyWellness[] = [
+      {
+        date: '2026-12-20',
+        sleepSecs: 27000,
+        sleepScore: 82,
+        sleepQuality: null,
+        hrv: 44,
+        hrvSdnn: null,
+        restingHr: 49,
+        weightKg: 84.8,
+        steps: 8000,
+        readiness: null,
+        waistCm: 87.0, // 34.25" (< 35" healthy target at 5'10")
+        kcalConsumed: 1950,
+        proteinG: 122,
+        source: 'manual',
+        updatedAt: '2026-12-20T08:00:00Z',
+      },
+    ];
+    const calSummary = computeWeightFuelSummary({
+      profile: profile68,
+      allWorkouts: [],
+      wellnessEntries: sparseWellness,
+      targetWeightKg: 77.1, // 170 lb
+      heightCm: 177.8,
+      phase: 'lose',
+      referenceDate: '2026-12-20',
+    });
+    expect(calSummary.metabolism.mode).toBe('calibrating');
+    expect(calSummary.metabolism.dailyProteinTargetG).toBeGreaterThanOrEqual(115);
+    expect(calSummary.metabolism.dailyProteinTargetG).toBeLessThanOrEqual(125);
+    expect(calSummary.waistToHeightRatio).toBeLessThan(0.5);
+    expect(calSummary.fourSignals.waistOk).toBe(true);
+
+    // 2) Adaptive mode (15 intake days + weigh-ins showing faster loss than formula predicted)
+    const denseWellness: DailyWellness[] = [];
+    for (let i = 0; i < 21; i++) {
+      const day = String(1 + i).padStart(2, '0');
+      const date = `2026-12-${day}`;
+      // Losing 2.0 kg over 21 days while eating 2,100 kcal/day -> observed burn ~2,835 kcal/day
+      const weightKg = Math.round((86.0 - (i * 2.0) / 20) * 10) / 10;
+      denseWellness.push({
+        date,
+        sleepSecs: 27000,
+        sleepScore: 84,
+        sleepQuality: null,
+        hrv: 45,
+        hrvSdnn: null,
+        restingHr: 48,
+        weightKg,
+        steps: 8500,
+        readiness: null,
+        kcalConsumed: 2100,
+        proteinG: 125,
+        source: 'cronometer',
+        updatedAt: `${date}T20:00:00Z`,
+      });
+    }
+    const adaptiveSummary = computeWeightFuelSummary({
+      profile: profile68,
+      allWorkouts: [],
+      wellnessEntries: denseWellness,
+      targetWeightKg: 77.1,
+      heightCm: 177.8,
+      phase: 'lose',
+      referenceDate: '2026-12-21',
+    });
+    expect(adaptiveSummary.metabolism.mode).toBe('adaptive');
+    expect(adaptiveSummary.metabolism.loggedIntakeDays21d).toBeGreaterThanOrEqual(10);
+    // Observed burn (~2835) is higher than sedentary prior (~2150), so adaptiveTdee must shift upward
+    expect(adaptiveSummary.metabolism.adaptiveTdee).toBeGreaterThan(
+      adaptiveSummary.metabolism.formulaPriorTdee + 150
+    );
+  });
+
+  it('parses both Cronometer dailysummary.csv and MacroFactor CSV exports', () => {
+    const cronometerCsv = [
+      'Date,Energy (kcal),Protein (g),Carbs (g),Fat (g),Fiber (g),Sodium (mg),Potassium (mg),Magnesium (mg),Completed',
+      '2026-12-18,2050.4,128.2,210.5,68.1,34.0,2450,3800,420,true',
+      '2026-12-19,1890.0,119.8,195.0,62.0,29.5,2100,3600,390,true',
+    ].join('\n');
+
+    const cron = parseNutritionCsv(cronometerCsv);
+    expect(cron.source).toBe('cronometer');
+    expect(cron.rows).toHaveLength(2);
+    expect(cron.rows[0].date).toBe('2026-12-18');
+    expect(cron.rows[0].kcalConsumed).toBe(2050);
+    expect(cron.rows[0].proteinG).toBe(128.2);
+    expect(cron.rows[0].sodiumMg).toBe(2450);
+
+    const macroFactorCsv = [
+      'Date,Calories (kcal),Protein (g),Carbs (g),Fat (g),Weight (lb)',
+      '2026-12-20,2120,132,205,70,185.4',
+    ].join('\n');
+    const mf = parseNutritionCsv(macroFactorCsv);
+    expect(mf.source).toBe('macrofactor');
+    expect(mf.rows).toHaveLength(1);
+    expect(mf.rows[0].kcalConsumed).toBe(2120);
+    expect(mf.rows[0].proteinG).toBe(132);
+    expect(mf.rows[0].weightKg).toBeCloseTo(84.1, 1);
   });
 });

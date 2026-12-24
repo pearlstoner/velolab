@@ -2,6 +2,7 @@ import type {
   AcuteLoadSummary,
   AnchorChangeEntry,
   AnchorSource,
+  CalorieStance,
   ChartMetricId,
   ChartPreset,
   ChartRangeOption,
@@ -28,6 +29,7 @@ import type {
   PmcPoint,
   PriorBlockState,
   ProfileSnapshot,
+  ProteinHitStatus,
   QuickFindItem,
   QuickFindLogEntry,
   RecoveryEstimate,
@@ -40,6 +42,8 @@ import type {
   SleepOverrideSource,
   StrengthExercise,
   StrengthVolumeLoadEstimate,
+  WeightFuelSummary,
+  WeightPhase,
   WellnessBaseline,
   WorkoutLap,
   WorkoutLoadSuggestion,
@@ -522,6 +526,67 @@ export const api = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+      }
+    ),
+
+  syncIntervalsActivities: (payload?: { days?: number; includeWellness?: boolean }) =>
+    fetchJson<{
+      checkedCount: number;
+      importedCount: number;
+      skippedCount: number;
+      errorCount: number;
+      importedTitles: string[];
+      errors: string[];
+      wellnessSyncedCount: number;
+      lastSyncedAt: string;
+    }>('/api/integrations/intervals/sync-activities', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload ?? {}),
+    }),
+
+  getWeightFuel: () => fetchJson<WeightFuelSummary>('/api/weight-fuel'),
+
+  saveWeightFuelCheckin: (payload: {
+    date?: string;
+    weightKg?: number | null;
+    waistCm?: number | null;
+    kcalConsumed?: number | null;
+    proteinG?: number | null;
+    carbsG?: number | null;
+    fatG?: number | null;
+    calorieStance?: CalorieStance | null;
+    proteinHit?: ProteinHitStatus | null;
+    nutritionNotes?: string | null;
+  }) =>
+    fetchJson<{ date: string; wellness: DailyWellness | null; summary: WeightFuelSummary }>(
+      '/api/weight-fuel/checkin',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  saveWeightFuelSettings: (payload: {
+    phase?: WeightPhase;
+    checkpointWeightKg?: number | null;
+    targetWeightKg?: number | null;
+    heightCm?: number | null;
+  }) =>
+    fetchJson<{ summary: WeightFuelSummary }>('/api/weight-fuel/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  importNutritionCsv: (csvText: string) =>
+    fetchJson<{ source: string; importedCount: number; summary: WeightFuelSummary }>(
+      '/api/weight-fuel/import-csv',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ csvText }),
       }
     ),
 };

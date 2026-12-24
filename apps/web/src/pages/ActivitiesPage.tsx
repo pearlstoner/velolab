@@ -8,6 +8,7 @@ import {
   Footprints,
   Loader2,
   Map as MapIcon,
+  RefreshCw,
   Search,
   X,
 } from 'lucide-react';
@@ -25,7 +26,7 @@ import { WorldMapPage } from './WorldMapPage';
 type ActivityFilter = 'all' | 'rides' | 'strength' | 'hikes' | 'routes';
 
 export const ActivitiesPage: React.FC = () => {
-  const { units, dataVersion, setImportModalOpen } = useApp();
+  const { units, dataVersion, setImportModalOpen, refreshData } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialFilter = ((): ActivityFilter => {
@@ -38,6 +39,29 @@ export const ActivitiesPage: React.FC = () => {
   const [query, setQuery] = useState('');
   const [workouts, setWorkouts] = useState<WorkoutSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [syncBanner, setSyncBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  const handleSyncIntervals = async () => {
+    setSyncing(true);
+    setSyncBanner(null);
+    try {
+      const res = await api.syncIntervalsActivities({ days: 30, includeWellness: true });
+      const text =
+        res.importedCount > 0
+          ? `Imported ${res.importedCount} new activit${res.importedCount === 1 ? 'y' : 'ies'} from Intervals.icu${res.skippedCount > 0 ? ` (${res.skippedCount} already in log)` : ''}.`
+          : `All caught up — checked ${res.checkedCount} Intervals.icu activit${res.checkedCount === 1 ? 'y' : 'ies'}, no new files.`;
+      setSyncBanner({ tone: 'ok', text });
+      refreshData();
+    } catch (err) {
+      setSyncBanner({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Intervals.icu sync failed.',
+      });
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -112,15 +136,51 @@ export const ActivitiesPage: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setImportModalOpen(true)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-orange-600"
-        >
-          <FileUp className="h-4 w-4" />
-          Import .FIT
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleSyncIntervals}
+            disabled={syncing}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-2xs transition hover:border-orange-400 hover:text-orange-600 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-orange-500 dark:hover:text-orange-400"
+          >
+            {syncing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
+            Sync Intervals.icu
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setImportModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-orange-600"
+          >
+            <FileUp className="h-4 w-4" />
+            Import .FIT
+          </button>
+        </div>
       </div>
+
+      {syncBanner && (
+        <div
+          className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium ${
+            syncBanner.tone === 'ok'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300'
+              : 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300'
+          }`}
+        >
+          <span>{syncBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setSyncBanner(null)}
+            className="opacity-70 hover:opacity-100"
+            aria-label="Dismiss"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Filter Tabs + Instant Search */}
       <div className="flex flex-wrap items-center justify-between gap-3">

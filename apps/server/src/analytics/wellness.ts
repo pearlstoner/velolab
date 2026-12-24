@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib';
 import type {
   DailyWellness,
   RecoveryPerformanceBucket,
@@ -376,8 +377,12 @@ export async function fetchIntervalsWellness(params: {
     const weightKg = asNum(rec.weight);
     const steps = asNum(rec.steps);
     const readiness = asNum(rec.readiness);
+    const kcalConsumed = asNum(rec.kcalConsumed);
+    const carbsG = asNum(rec.carbs);
+    const proteinG = asNum(rec.protein);
+    const fatG = asNum(rec.fat);
 
-    // Only keep days that actually contain at least one wellness metric
+    // Only keep days that actually contain at least one wellness or nutrition metric
     if (
       sleepSecs == null &&
       sleepScore == null &&
@@ -386,7 +391,9 @@ export async function fetchIntervalsWellness(params: {
       restingHr == null &&
       weightKg == null &&
       steps == null &&
-      readiness == null
+      readiness == null &&
+      kcalConsumed == null &&
+      proteinG == null
     ) {
       continue;
     }
@@ -402,9 +409,110 @@ export async function fetchIntervalsWellness(params: {
       weightKg,
       steps: steps != null ? Math.round(steps) : null,
       readiness,
+      kcalConsumed: kcalConsumed != null ? Math.round(kcalConsumed) : null,
+      proteinG: proteinG != null ? round(proteinG, 1) : null,
+      carbsG: carbsG != null ? round(carbsG, 1) : null,
+      fatG: fatG != null ? round(fatG, 1) : null,
+      nutritionSource: kcalConsumed != null || proteinG != null ? 'intervals' : null,
       source: 'intervals',
     });
   }
 
   return entries;
+}
+
+export interface IntervalsActivityMeta {
+  id: string;
+  name: string;
+  type: string;
+  startDateLocal: string;
+  startDateUtc: string;
+  movingTimeSec: number;
+  elapsedTimeSec: number;
+  source: string | null;
+}
+
+/**
+ * Fetches activity metadata from Intervals.icu for a date window.
+ */
+export async function fetchIntervalsActivities(params: {
+  athleteId: string;
+  apiKey: string;
+  oldest: string;
+  newest: string;
+}): Promise<IntervalsActivityMeta[]> {
+  const { athleteId, apiKey, oldest, newest } = params;
+  const cleanId = athleteId.trim();
+  const url = `https://intervals.icu/api/v1/athlete/${encodeURIComponent(
+    cleanId
+  )}/activities?oldest=${encodeURIComponent(oldest)}&newest=${encodeURIComponent(newest)}`;
+
+  const authHeader = `Basic ${Buffer.from(`API_KEY:${apiKey.trim()}`, 'utf8').toString('base64')}`;
+  const res = await fetch(url, {
+    headers: { Authorization: authHeader, Accept: 'application/json' },
+  });
+
+  if (res.status === 401 || res.status === 403) {
+    throw new Error('Intervals.icu authentication failed — double-check your Athlete ID and API Key.');
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`Intervals.icu activities error (${res.status}): ${text.slice(0, 180) || res.statusText}`);
+  }
+
+  const raw = (await res.json()) as unknown;
+  if (!Array.isArray(raw)) return [];
+
+  const list: IntervalsActivityMeta[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id : null;
+    const startUtc =
+      typeof rec.start_date === 'string'
+        ? rec.start_date
+        : typeof rec.start_date_local === 'string'
+          ? rec.start_date_local
+          : null;
+    if (!id || !startUtc) continue;
+    list.push({
+      id,
+      name: typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : `Activity ${id}`,
+      type: typeof rec.type === 'string' ? rec.type : 'Ride',
+      startDateLocal: typeof rec.start_date_local === 'string' ? rec.start_date_local : startUtc,
+      startDateUtc: startUtc,
+      movingTimeSec: asNum(rec.moving_time) ?? 0,
+      elapsedTimeSec: asNum(rec.elapsed_time) ?? asNum(rec.moving_time) ?? 0,
+      source: typeof rec.source === 'string' ? rec.source : null,
+    });
+  }
+  return list;
+}
+
+/**
+ * Downloads the original .FIT file binary for an Intervals.icu activity (auto-gunzipping if compressed).
+ * Returns null if the activity has no FIT file available on Intervals.icu.
+ */
+export async function downloadIntervalsFitFile(params: {
+  activityId: string;
+  apiKey: string;
+}): Promise<Buffer | null> {
+  const { activityId, apiKey } = params;
+  const url = `https://intervals.icu/api/v1/activity/${encodeURIComponent(activityId)}/fit-file`;
+  const authHeader = `Basic ${Buffer.from(`API_KEY:${apiKey.trim()}`, 'utf8').toString('base64')}`;
+  const res = await fetch(url, {
+    headers: { Authorization: authHeader },
+  });
+  if (res.status === 404 || res.status === 204) return null;
+  if (!res.ok) {
+    throw new Error(`Failed to download FIT for ${activityId} (${res.status})`);
+  }
+  const arr = await res.arrayBuffer();
+  if (arr.byteLength < 14) return null;
+  const buf = Buffer.from(arr);
+  // Intervals.icu frequently returns gzipped .fit.gz files (magic bytes 0x1f 0x8b)
+  if (buf[0] === 0x1f && buf[1] === 0x8b) {
+    return gunzipSync(buf);
+  }
+  return buf;
 }

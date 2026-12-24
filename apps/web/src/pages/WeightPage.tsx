@@ -1,0 +1,975 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { EChartsOption } from 'echarts';
+import {
+  Activity,
+  CheckCircle2,
+  Flame,
+  Loader2,
+  RefreshCw,
+  Scale,
+  Settings2,
+  Sparkles,
+  Upload,
+  AlertCircle,
+} from 'lucide-react';
+import {
+  kgToLb,
+  lbToKg,
+  type CalorieStance,
+  type ProteinHitStatus,
+  type WeightFuelSummary,
+  type WeightPhase,
+} from '@velolab/shared';
+import { api } from '../api';
+import { EChart } from '../components/EChart';
+import { useApp } from '../context/AppContext';
+
+const CM_PER_INCH = 2.54;
+
+function fmtWeight(kg: number, units: 'metric' | 'imperial', digits = 1): string {
+  return units === 'imperial'
+    ? `${kgToLb(kg).toFixed(digits)} lb`
+    : `${kg.toFixed(digits)} kg`;
+}
+
+function fmtWaist(cm: number, units: 'metric' | 'imperial'): string {
+  return units === 'imperial'
+    ? `${(cm / CM_PER_INCH).toFixed(1)}"`
+    : `${cm.toFixed(1)} cm`;
+}
+
+export const WeightPage: React.FC = () => {
+  const { units, theme, dataVersion, refreshData } = useApp();
+  const isDark = theme === 'dark';
+
+  const [data, setData] = useState<WeightFuelSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Sync state
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+
+  // 5-second Check-In state
+  const [stance, setStance] = useState<CalorieStance | null>(null);
+  const [proteinHit, setProteinHit] = useState<ProteinHitStatus | null>(null);
+  const [kcalInput, setKcalInput] = useState('');
+  const [proteinInput, setProteinInput] = useState('');
+  const [weightInput, setWeightInput] = useState('');
+  const [waistInput, setWaistInput] = useState('');
+  const [savingCheckin, setSavingCheckin] = useState(false);
+  const [checkinSavedMsg, setCheckinSavedMsg] = useState<string | null>(null);
+
+  // Target / Checkpoint inline editor
+  const [editingTargets, setEditingTargets] = useState(false);
+  const [checkpointInput, setCheckpointInput] = useState('');
+  const [targetInput, setTargetInput] = useState('');
+  const [heightInput, setHeightInput] = useState('');
+  const [savingTargets, setSavingTargets] = useState(false);
+
+  // CSV Import state
+  const [importingCsv, setImportingCsv] = useState(false);
+  const [csvMsg, setCsvMsg] = useState<string | null>(null);
+  const [csvErr, setCsvErr] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const hydrateForm = (summary: WeightFuelSummary) => {
+    const t = summary.todayEntry;
+    setStance(t.calorieStance);
+    setProteinHit(t.proteinHit);
+    setKcalInput(t.kcalConsumed != null ? String(Math.round(t.kcalConsumed)) : '');
+    setProteinInput(t.proteinG != null ? String(Math.round(t.proteinG)) : '');
+    setWeightInput(
+      t.weightKg != null
+        ? units === 'imperial'
+          ? kgToLb(t.weightKg).toFixed(1)
+          : t.weightKg.toFixed(1)
+        : ''
+    );
+    setWaistInput(
+      t.waistCm != null
+        ? units === 'imperial'
+          ? (t.waistCm / CM_PER_INCH).toFixed(1)
+          : t.waistCm.toFixed(1)
+        : ''
+    );
+    setCheckpointInput(
+      units === 'imperial'
+        ? kgToLb(summary.checkpointWeightKg).toFixed(1)
+        : summary.checkpointWeightKg.toFixed(1)
+    );
+    setTargetInput(
+      units === 'imperial'
+        ? kgToLb(summary.targetWeightKg).toFixed(1)
+        : summary.targetWeightKg.toFixed(1)
+    );
+    setHeightInput(
+      units === 'imperial'
+        ? (summary.heightCm / CM_PER_INCH).toFixed(1)
+        : summary.heightCm.toFixed(1)
+    );
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    api
+      .getWeightFuel()
+      .then((res) => {
+        if (cancelled) return;
+        setData(res);
+        hydrateForm(res);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load Weight & Fuel');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [dataVersion, units]);
+
+  const handlePhaseChange = async (phase: WeightPhase) => {
+    if (!data || data.phase === phase) return;
+    try {
+      const res = await api.saveWeightFuelSettings({ phase });
+      setData(res.summary);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update phase');
+    }
+  };
+
+  const handleSyncIntervals = async () => {
+    setSyncing(true);
+    setSyncMsg(null);
+    setError(null);
+    try {
+      const res = await api.syncIntervalsActivities({ days: 30, includeWellness: true });
+      const parts: string[] = [];
+      if (res.wellnessSyncedCount > 0) parts.push(`${res.wellnessSyncedCount} wellness days`);
+      if (res.importedCount > 0) parts.push(`${res.importedCount} new workout${res.importedCount === 1 ? '' : 's'}`);
+      setSyncMsg(
+        parts.length > 0
+          ? `Synced ${parts.join(' and ')} from Intervals.icu.`
+          : 'Up to date with Intervals.icu.'
+      );
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Intervals.icu sync failed');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleSaveCheckin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingCheckin(true);
+    setCheckinSavedMsg(null);
+    setError(null);
+    try {
+      const parsedWeight = weightInput.trim() ? Number(weightInput) : null;
+      const parsedWaist = waistInput.trim() ? Number(waistInput) : null;
+      const parsedKcal = kcalInput.trim() ? Number(kcalInput) : null;
+      const parsedProtein = proteinInput.trim() ? Number(proteinInput) : null;
+
+      const weightKg =
+        parsedWeight != null && Number.isFinite(parsedWeight)
+          ? units === 'imperial'
+            ? lbToKg(parsedWeight)
+            : parsedWeight
+          : undefined;
+      const waistCm =
+        parsedWaist != null && Number.isFinite(parsedWaist)
+          ? units === 'imperial'
+            ? parsedWaist * CM_PER_INCH
+            : parsedWaist
+          : undefined;
+
+      const res = await api.saveWeightFuelCheckin({
+        calorieStance: stance,
+        proteinHit,
+        kcalConsumed: parsedKcal != null && Number.isFinite(parsedKcal) ? parsedKcal : undefined,
+        proteinG: parsedProtein != null && Number.isFinite(parsedProtein) ? parsedProtein : undefined,
+        weightKg,
+        waistCm,
+      });
+      setData(res.summary);
+      hydrateForm(res.summary);
+      setCheckinSavedMsg('Saved for today.');
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save check-in');
+    } finally {
+      setSavingCheckin(false);
+    }
+  };
+
+  const addBallparkMeal = (kcal: number) => {
+    const current = Number(kcalInput) || 0;
+    setKcalInput(String(Math.round(current + kcal)));
+  };
+
+  const handleSaveTargets = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingTargets(true);
+    setError(null);
+    try {
+      const cp = Number(checkpointInput);
+      const tg = Number(targetInput);
+      const ht = Number(heightInput);
+      const res = await api.saveWeightFuelSettings({
+        checkpointWeightKg: Number.isFinite(cp) && cp > 0 ? (units === 'imperial' ? lbToKg(cp) : cp) : undefined,
+        targetWeightKg: Number.isFinite(tg) && tg > 0 ? (units === 'imperial' ? lbToKg(tg) : tg) : undefined,
+        heightCm: Number.isFinite(ht) && ht > 0 ? (units === 'imperial' ? ht * CM_PER_INCH : ht) : undefined,
+      });
+      setData(res.summary);
+      hydrateForm(res.summary);
+      setEditingTargets(false);
+      refreshData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save targets');
+    } finally {
+      setSavingTargets(false);
+    }
+  };
+
+  const processCsvFile = async (file: File) => {
+    setImportingCsv(true);
+    setCsvMsg(null);
+    setCsvErr(null);
+    try {
+      const text = await file.text();
+      const res = await api.importNutritionCsv(text);
+      setData(res.summary);
+      hydrateForm(res.summary);
+      const label =
+        res.source === 'cronometer'
+          ? 'Cronometer'
+          : res.source === 'macrofactor'
+            ? 'MacroFactor'
+            : 'CSV';
+      setCsvMsg(`Imported ${res.importedCount} day${res.importedCount === 1 ? '' : 's'} from ${label}.`);
+      refreshData();
+    } catch (err) {
+      setCsvErr(err instanceof Error ? err.message : 'Failed to import CSV');
+    } finally {
+      setImportingCsv(false);
+    }
+  };
+
+  const chartOption = useMemo<EChartsOption>(() => {
+    if (!data) return {};
+    const toDisp = (kg: number | null) =>
+      kg == null ? null : Number((units === 'imperial' ? kgToLb(kg) : kg).toFixed(1));
+
+    const dates = data.series.map((p) => p.date);
+    const scaleDots = data.series.map((p) => toDisp(p.weightKg));
+    const trendLine = data.series.map((p) => toDisp(p.trendWeightKg));
+    const bandLow = toDisp(data.maintenanceBandKg[0]) ?? 0;
+    const bandHigh = toDisp(data.maintenanceBandKg[1]) ?? 0;
+    const unitLabel = units === 'imperial' ? 'lb' : 'kg';
+
+    const allVals = [
+      ...scaleDots.filter((v): v is number => v !== null),
+      ...trendLine.filter((v): v is number => v !== null),
+      bandLow,
+      bandHigh,
+    ];
+    const minVal = allVals.length > 0 ? Math.floor(Math.min(...allVals) - 2) : 150;
+    const maxVal = allVals.length > 0 ? Math.ceil(Math.max(...allVals) + 2) : 200;
+
+    return {
+      backgroundColor: 'transparent',
+      grid: { left: 48, right: 20, top: 24, bottom: 32 },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: isDark ? '#0f172a' : '#ffffff',
+        borderColor: isDark ? '#334155' : '#e2e8f0',
+        textStyle: { color: isDark ? '#f1f5f9' : '#0f172a', fontSize: 12 },
+        axisPointer: {
+          type: 'line',
+          lineStyle: { color: isDark ? '#64748b' : '#94a3b8', type: 'dashed' },
+        },
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? params : [];
+          if (list.length === 0) return '';
+          const idx = (list[0] as { dataIndex?: number }).dataIndex ?? 0;
+          const pt = data.series[idx];
+          if (!pt) return '';
+          const lines = [`<div style="font-weight:700;margin-bottom:4px">${pt.date}</div>`];
+          if (pt.trendWeightKg != null) {
+            lines.push(`<div>7-Day Trend: <b>${fmtWeight(pt.trendWeightKg, units)}</b></div>`);
+          }
+          if (pt.weightKg != null) {
+            lines.push(`<div>Scale Weigh-In: <b>${fmtWeight(pt.weightKg, units)}</b></div>`);
+          }
+          if (pt.kcalConsumed != null) {
+            lines.push(
+              `<div>Food Logged: <b>${Math.round(pt.kcalConsumed).toLocaleString()} kcal</b>${
+                pt.proteinG != null ? ` · ${Math.round(pt.proteinG)}g protein` : ''
+              }</div>`
+            );
+          }
+          if (pt.workoutKcal > 0) {
+            lines.push(`<div>Workout Burn: <b>+${pt.workoutKcal} kcal</b></div>`);
+          }
+          return lines.join('');
+        },
+      },
+      xAxis: {
+        type: 'category',
+        data: dates,
+        axisLine: { lineStyle: { color: isDark ? '#334155' : '#cbd5e1' } },
+        axisLabel: {
+          color: isDark ? '#94a3b8' : '#64748b',
+          fontSize: 11,
+          formatter: (val: string) => val.slice(5),
+        },
+      },
+      yAxis: {
+        type: 'value',
+        min: minVal,
+        max: maxVal,
+        splitLine: { lineStyle: { color: isDark ? '#1e293b' : '#f1f5f9' } },
+        axisLabel: {
+          color: isDark ? '#94a3b8' : '#64748b',
+          fontSize: 11,
+          formatter: `{value} ${unitLabel}`,
+        },
+      },
+      series: [
+        {
+          name: '7-Day Trend',
+          type: 'line',
+          smooth: 0.3,
+          showSymbol: false,
+          connectNulls: true,
+          data: trendLine,
+          lineStyle: { color: '#f97316', width: 3 },
+          itemStyle: { color: '#f97316' },
+          markArea: {
+            silent: true,
+            itemStyle: {
+              color: isDark ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 185, 129, 0.12)',
+            },
+            label: {
+              show: true,
+              position: 'insideTopRight',
+              color: isDark ? '#34d399' : '#059669',
+              fontSize: 11,
+              fontWeight: 600,
+              formatter: `Target Band (${bandLow}–${bandHigh} ${unitLabel})`,
+            },
+            data: [[{ yAxis: bandLow }, { yAxis: bandHigh }]],
+          },
+        },
+        {
+          name: 'Daily Scale',
+          type: 'scatter',
+          symbolSize: 6,
+          data: scaleDots,
+          itemStyle: {
+            color: isDark ? 'rgba(148, 163, 184, 0.55)' : 'rgba(100, 116, 139, 0.45)',
+          },
+        },
+      ],
+    };
+  }, [data, units, isDark]);
+
+  if (loading && !data) {
+    return (
+      <div className="flex items-center justify-center py-24 text-slate-500">
+        <Loader2 className="mr-2 h-5 w-5 animate-spin text-orange-500" />
+        Loading weight &amp; fueling telemetry…
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+        {error || 'Could not load Weight & Fuel summary.'}
+      </div>
+    );
+  }
+
+  const m = data.metabolism;
+  const weeklyRateDisp =
+    data.weeklyRateKg != null
+      ? units === 'imperial'
+        ? `${data.weeklyRateKg > 0 ? '+' : ''}${kgToLb(data.weeklyRateKg).toFixed(2)} lb/wk`
+        : `${data.weeklyRateKg > 0 ? '+' : ''}${data.weeklyRateKg.toFixed(2)} kg/wk`
+      : 'Gathering trend';
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+            Weight &amp; Fuel
+          </h1>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            Smooth 7-day trend, adaptive metabolism, and target-weight protein floor — single days are weather, 2–4 week trends are climate.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Phase Switcher */}
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+            {(
+              [
+                { id: 'lose', label: 'Lose' },
+                { id: 'maintain', label: 'Maintain' },
+                { id: 'build', label: 'Build' },
+              ] as const
+            ).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => handlePhaseChange(p.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  data.phase === p.id
+                    ? 'bg-orange-500 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleSyncIntervals}
+            disabled={syncing}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-2xs transition hover:border-orange-400 hover:text-orange-600 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-orange-500 dark:hover:text-orange-400"
+          >
+            {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+            Sync Intervals.icu
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          {error}
+        </div>
+      )}
+      {syncMsg && (
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          {syncMsg}
+        </div>
+      )}
+
+      {/* Block 1: Today's Energy Budget & 5-Second Check-In */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        {/* Left: Today's Fuel Budget + Adaptive Metabolism */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Flame className="h-4 w-4 text-orange-500" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Today&apos;s Fuel Target
+              </h2>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                m.mode === 'adaptive'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+              }`}
+            >
+              <Sparkles className="h-3 w-3" />
+              {m.mode === 'adaptive'
+                ? 'Adaptive Metabolism Active'
+                : `Calibrating (${m.loggedIntakeDays21d}/10 intake days)`}
+            </span>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="rounded-xl bg-slate-50 p-4 dark:bg-slate-950/60">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Daily Calorie Target ({data.phase})
+              </div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                  {m.todayCalorieTargetKcal.toLocaleString()}
+                </span>
+                <span className="text-xs font-semibold text-slate-500">kcal</span>
+              </div>
+              <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Maintenance today: <span className="font-semibold text-slate-700 dark:text-slate-300">{m.maintenanceCalorieTargetKcal.toLocaleString()} kcal</span>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 p-4 dark:bg-slate-950/60">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Daily Protein Floor
+              </div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="text-3xl font-extrabold tracking-tight text-emerald-600 dark:text-emerald-400">
+                  {m.dailyProteinTargetG}
+                </span>
+                <span className="text-xs font-semibold text-slate-500">g / day</span>
+              </div>
+              <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Anchored to target weight ({fmtWeight(data.targetWeightKg, units, 0)}) · protects muscle while cutting
+              </div>
+            </div>
+          </div>
+
+          {/* Transparent Burn Breakdown */}
+          <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <span className="rounded-lg border border-slate-200 px-2.5 py-1 dark:border-slate-800">
+              Baseline burn: <strong>{m.nonExerciseBaselineKcal.toLocaleString()}</strong> kcal
+            </span>
+            <span className="text-slate-400">+</span>
+            <span className="rounded-lg border border-slate-200 px-2.5 py-1 dark:border-slate-800">
+              Today&apos;s workouts: <strong>+{m.todayWorkoutKcal.toLocaleString()}</strong> kcal
+            </span>
+            <span className="text-slate-400">=</span>
+            <span className="rounded-lg bg-orange-500/10 px-2.5 py-1 font-semibold text-orange-700 dark:text-orange-300">
+              Est. burn: {m.todayEstimatedBurnKcal.toLocaleString()} kcal
+            </span>
+          </div>
+
+          {/* Provenance / Adaptive Basis */}
+          <div className="mt-4 rounded-xl border border-slate-200/70 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800/80 dark:bg-slate-950/40 dark:text-slate-300">
+            <div className="font-semibold text-slate-800 dark:text-slate-200">
+              How this number is calculated
+            </div>
+            <p className="mt-0.5 leading-relaxed">{m.basis}</p>
+            {m.predictedWeightDeltaKg != null && m.actualWeightDeltaKg != null && (
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                21-day check: Formula predicted{' '}
+                <strong>
+                  {m.predictedWeightDeltaKg > 0 ? '+' : ''}
+                  {fmtWeight(m.predictedWeightDeltaKg, units)}
+                </strong>
+                ; your 7-day trend moved{' '}
+                <strong>
+                  {m.actualWeightDeltaKg > 0 ? '+' : ''}
+                  {fmtWeight(m.actualWeightDeltaKg, units)}
+                </strong>
+                .
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Right: 5-Second Daily Check-In */}
+        <form
+          onSubmit={handleSaveCheckin}
+          className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-5"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Today&apos;s 5-Second Check-In
+            </h2>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">{data.asOfDate}</span>
+          </div>
+
+          {/* Stance & Protein Hit */}
+          <div className="mt-3.5 space-y-3">
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Calorie Stance
+              </label>
+              <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'deficit', label: 'Deficit' },
+                    { id: 'maintenance', label: 'Maintain' },
+                    { id: 'surplus', label: 'Surplus' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStance(stance === opt.id ? null : opt.id)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
+                      stance === opt.id
+                        ? 'border-orange-500 bg-orange-500/12 text-orange-600 dark:text-orange-400'
+                        : 'border-slate-200 text-slate-600 hover:border-slate-300 dark:border-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Protein Floor ({m.dailyProteinTargetG}g)
+              </label>
+              <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'hit', label: 'Hit' },
+                    { id: 'close', label: 'Close' },
+                    { id: 'low', label: 'Low' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setProteinHit(proteinHit === opt.id ? null : opt.id)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
+                      proteinHit === opt.id
+                        ? 'border-emerald-500 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                        : 'border-slate-200 text-slate-600 hover:border-slate-300 dark:border-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Optional Exact Numbers + Ballpark Dinner Helper */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Calories (kcal)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  step={10}
+                  value={kcalInput}
+                  onChange={(e) => setKcalInput(e.target.value)}
+                  placeholder={`e.g. ${m.todayCalorieTargetKcal}`}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-orange-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Protein (g)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={400}
+                  step={1}
+                  value={proteinInput}
+                  onChange={(e) => setProteinInput(e.target.value)}
+                  placeholder={`e.g. ${m.dailyProteinTargetG}`}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-orange-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">Add home dinner:</span>
+              {[
+                { label: '+500 Light', kcal: 500 },
+                { label: '+750 Normal', kcal: 750 },
+                { label: '+1,000 Hearty', kcal: 1000 },
+              ].map((b) => (
+                <button
+                  key={b.kcal}
+                  type="button"
+                  onClick={() => addBallparkMeal(b.kcal)}
+                  className="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:border-orange-400 hover:text-orange-600 dark:border-slate-700 dark:text-slate-300"
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Morning Weigh-In ({units === 'imperial' ? 'lb' : 'kg'})
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={weightInput}
+                  onChange={(e) => setWeightInput(e.target.value)}
+                  placeholder={fmtWeight(data.currentWeightKg, units)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-orange-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Waist ({units === 'imperial' ? 'in' : 'cm'}, optional)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={waistInput}
+                  onChange={(e) => setWaistInput(e.target.value)}
+                  placeholder={
+                    data.latestWaistCm != null ? fmtWaist(data.latestWaistCm, units) : 'e.g. 34.5'
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-orange-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                {checkinSavedMsg ?? ''}
+              </span>
+              <button
+                type="submit"
+                disabled={savingCheckin}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-orange-600 disabled:opacity-60"
+              >
+                {savingCheckin && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Save Check-In
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      {/* Block 2: Anti-Yo-Yo Weight Trend Chart */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Scale className="h-4 w-4 text-orange-500" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Weight Trend &amp; Maintenance Band
+              </h2>
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+              <span>
+                7-day trend:{' '}
+                <strong className="text-slate-900 dark:text-white">
+                  {fmtWeight(data.trendWeightKg, units)}
+                </strong>
+              </span>
+              <span>
+                Rate: <strong className="text-slate-900 dark:text-white">{weeklyRateDisp}</strong>
+              </span>
+              <span>
+                Checkpoint:{' '}
+                <strong className="text-emerald-600 dark:text-emerald-400">
+                  {fmtWeight(data.checkpointWeightKg, units, 0)}
+                </strong>
+              </span>
+              <span>
+                Goal:{' '}
+                <strong className="text-slate-900 dark:text-white">
+                  {fmtWeight(data.targetWeightKg, units, 0)}
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setEditingTargets((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:border-slate-300 dark:border-slate-700 dark:text-slate-300"
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            {editingTargets ? 'Close Targets' : 'Edit Targets'}
+          </button>
+        </div>
+
+        {editingTargets && (
+          <form
+            onSubmit={handleSaveTargets}
+            className="mt-4 flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950/60"
+          >
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Next Checkpoint ({units === 'imperial' ? 'lb' : 'kg'})
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                value={checkpointInput}
+                onChange={(e) => setCheckpointInput(e.target.value)}
+                className="mt-1 w-28 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Goal Weight ({units === 'imperial' ? 'lb' : 'kg'})
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                value={targetInput}
+                onChange={(e) => setTargetInput(e.target.value)}
+                className="mt-1 w-28 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Height ({units === 'imperial' ? 'in' : 'cm'})
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                value={heightInput}
+                onChange={(e) => setHeightInput(e.target.value)}
+                className="mt-1 w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-900"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={savingTargets}
+              className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-white dark:text-slate-900"
+            >
+              {savingTargets ? 'Saving…' : 'Apply'}
+            </button>
+          </form>
+        )}
+
+        <div className="mt-3">
+          <EChart option={chartOption} className="h-[320px] w-full" />
+        </div>
+      </div>
+
+      {/* Block 3: 4-Signal Ideal Weight Check + Cronometer / MacroFactor CSV Drop */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        {/* Left: 4-Signal Ideal Weight Check */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-7">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4 text-orange-500" />
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Ideal Weight Check (4 Signals)
+            </h2>
+          </div>
+
+          <div className="mt-3 rounded-xl bg-slate-50 px-4 py-3 dark:bg-slate-950/60">
+            <div className="text-sm font-bold text-slate-900 dark:text-white">
+              {data.coachingHeadline}
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              {data.coachingDetail}
+            </p>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {[
+              {
+                title: `Waist (< ${fmtWaist(data.waistTargetCm, units)})`,
+                ok: data.fourSignals.waistOk,
+                label: data.fourSignals.waistLabel,
+              },
+              {
+                title: 'Compound Lifts',
+                ok: data.fourSignals.liftsOk,
+                label: data.fourSignals.liftsLabel,
+              },
+              {
+                title: 'W/kg & VO2',
+                ok: data.fourSignals.powerOk,
+                label: data.fourSignals.powerLabel,
+              },
+              {
+                title: 'Energy & Feel',
+                ok: data.fourSignals.feelOk,
+                label: data.fourSignals.feelLabel,
+              },
+            ].map((sig) => (
+              <div
+                key={sig.title}
+                className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                    {sig.title}
+                  </span>
+                  <span
+                    className={`h-2.5 w-2.5 rounded-full ${
+                      sig.ok === true
+                        ? 'bg-emerald-500'
+                        : sig.ok === false
+                          ? 'bg-amber-500'
+                          : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
+                  />
+                </div>
+                <div className="mt-1 text-xs text-slate-600 dark:text-slate-400">{sig.label}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Right: Cronometer / MacroFactor CSV Importer */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-5">
+          <div className="flex items-center gap-2">
+            <Upload className="h-4 w-4 text-orange-500" />
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Import Food Log CSV
+            </h2>
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+            Drop a <strong>Cronometer</strong> (<code>dailysummary.csv</code>) or{' '}
+            <strong>MacroFactor</strong> nutrition export to feed the adaptive metabolism engine — imports calories, protein, macros, and electrolytes.
+          </p>
+
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file) void processCsvFile(file);
+            }}
+            onClick={() => fileInputRef.current?.click()}
+            className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-8 text-center transition ${
+              dragActive
+                ? 'border-orange-500 bg-orange-500/5'
+                : 'border-slate-300 hover:border-orange-400 dark:border-slate-700 dark:hover:border-orange-500'
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void processCsvFile(file);
+                e.target.value = '';
+              }}
+            />
+            {importingCsv ? (
+              <Loader2 className="h-6 w-6 animate-spin text-orange-500" />
+            ) : (
+              <Upload className="h-6 w-6 text-slate-400" />
+            )}
+            <div className="mt-2 text-xs font-bold text-slate-700 dark:text-slate-200">
+              {importingCsv ? 'Importing nutrition history…' : 'Drop CSV here or click to choose'}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              Cronometer Daily Summary · MacroFactor Export
+            </div>
+          </div>
+
+          {csvMsg && (
+            <div className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+              {csvMsg}
+            </div>
+          )}
+          {csvErr && (
+            <div className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+              {csvErr}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -86,6 +86,89 @@ export type MorningOverallFeel = 'good' | 'flat' | 'rough';
 export type LoadOverrideSource = 'manual' | 'session_rpe' | 'volume_estimate';
 export type SleepOverrideSource = 'cpap' | 'manual';
 export type StrengthSessionType = 'legs' | 'upper' | 'full_body' | 'core' | 'general';
+export type WeightPhase = 'lose' | 'maintain' | 'build';
+export type CalorieStance = 'deficit' | 'maintenance' | 'surplus';
+export type ProteinHitStatus = 'hit' | 'close' | 'low';
+
+export interface WeightFuelPoint {
+  date: string;
+  weightKg: number | null;
+  trendWeightKg: number | null;
+  waistCm: number | null;
+  kcalConsumed: number | null;
+  proteinG: number | null;
+  workoutKcal: number;
+  estimatedBurnKcal: number;
+  calorieStance: CalorieStance | null;
+  proteinHit: ProteinHitStatus | null;
+  nutritionSource: string | null;
+}
+
+export interface WeightFuelSummary {
+  asOfDate: string;
+  phase: WeightPhase;
+  heightCm: number;
+  currentWeightKg: number;
+  trendWeightKg: number;
+  checkpointWeightKg: number;
+  targetWeightKg: number;
+  maintenanceBandKg: [number, number];
+  /** Weekly weight rate from 7d trend over last 14–28 days (kg/week; negative = losing) */
+  weeklyRateKg: number | null;
+  rateStatus: 'on_target' | 'too_fast' | 'stable' | 'gaining' | 'insufficient_data';
+  latestWaistCm: number | null;
+  latestWaistDate: string | null;
+  waistToHeightRatio: number | null;
+  waistTargetCm: number;
+  /** Adaptive Metabolism (MacroFactor-style) */
+  metabolism: {
+    mode: 'calibrating' | 'adaptive';
+    formulaPriorTdee: number;
+    adaptiveTdee: number;
+    /** Non-exercise resting + daily movement baseline (adaptiveTdee - avgDailyWorkoutKcal) */
+    nonExerciseBaselineKcal: number;
+    avgDailyWorkoutKcal: number;
+    todayWorkoutKcal: number;
+    todayEstimatedBurnKcal: number;
+    todayCalorieTargetKcal: number;
+    maintenanceCalorieTargetKcal: number;
+    /** Protein target anchored to target/checkpoint weight (~1.55 g/kg), not inflated by current weight */
+    dailyProteinTargetG: number;
+    loggedIntakeDays21d: number;
+    weighInDays21d: number;
+    avgDailyIntake21d: number | null;
+    predictedWeightDeltaKg: number | null;
+    actualWeightDeltaKg: number | null;
+    basis: string;
+  };
+  /** 4-Signal Ideal Weight Check (Waist, Lifts, Power/VO2, Feel) */
+  fourSignals: {
+    waistOk: boolean | null;
+    waistLabel: string;
+    liftsOk: boolean | null;
+    liftsLabel: string;
+    powerOk: boolean | null;
+    powerLabel: string;
+    feelOk: boolean | null;
+    feelLabel: string;
+  };
+  coachingHeadline: string;
+  coachingDetail: string;
+  todayEntry: {
+    date: string;
+    weightKg: number | null;
+    waistCm: number | null;
+    kcalConsumed: number | null;
+    proteinG: number | null;
+    carbsG: number | null;
+    fatG: number | null;
+    calorieStance: CalorieStance | null;
+    proteinHit: ProteinHitStatus | null;
+    nutritionNotes: string | null;
+    nutritionSource: string | null;
+  };
+  series: WeightFuelPoint[];
+}
 
 export interface StrengthVolumeLoadEstimate {
   estimatedTss: number;
@@ -879,6 +962,20 @@ export interface DailyWellness {
   sleepOverrideSource?: SleepOverrideSource | null;
   sleepOverrideReason?: string | null;
   sleepOverrideAt?: string | null;
+  /** Optional daily nutrition & waist tracking (Intervals.icu, Cronometer/MacroFactor CSV, or manual check-in) */
+  kcalConsumed?: number | null;
+  proteinG?: number | null;
+  carbsG?: number | null;
+  fatG?: number | null;
+  fiberG?: number | null;
+  sodiumMg?: number | null;
+  potassiumMg?: number | null;
+  magnesiumMg?: number | null;
+  calorieStance?: CalorieStance | null;
+  proteinHit?: ProteinHitStatus | null;
+  nutritionNotes?: string | null;
+  nutritionSource?: string | null;
+  waistCm?: number | null;
   source: string;
   updatedAt: string;
 }

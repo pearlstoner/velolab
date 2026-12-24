@@ -207,6 +207,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                     p.startsWith('/chart') ||
                     p.startsWith('/compare'),
                 },
+                { to: '/weight', label: 'Weight', match: (p: string) => p.startsWith('/weight') },
                 { to: '/profile', label: 'Profile', match: (p: string) => p.startsWith('/profile') },
               ].map((item) => {
                 const active = item.match(location.pathname);

@@ -6,6 +6,7 @@ import {
   DEFAULT_POWER_ZONES,
   type AnchorChangeEntry,
   type AnchorSource,
+  type CalorieStance,
   type CustomExercise,
   type DailyWellness,
   type DraftStats,
@@ -18,6 +19,7 @@ import {
   type MuscleGroup,
   type PriorBlockState,
   type ProfileSnapshot,
+  type ProteinHitStatus,
   type QuickFindLogEntry,
   type RiderSex,
   type SleepOverrideSource,
@@ -625,6 +627,45 @@ export class VeloDatabase {
     if (!wellnessCols.has('sleep_override_at')) {
       this.db.exec('ALTER TABLE daily_wellness ADD COLUMN sleep_override_at TEXT');
     }
+    if (!wellnessCols.has('kcal_consumed')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN kcal_consumed REAL');
+    }
+    if (!wellnessCols.has('protein_g')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN protein_g REAL');
+    }
+    if (!wellnessCols.has('carbs_g')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN carbs_g REAL');
+    }
+    if (!wellnessCols.has('fat_g')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN fat_g REAL');
+    }
+    if (!wellnessCols.has('fiber_g')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN fiber_g REAL');
+    }
+    if (!wellnessCols.has('sodium_mg')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN sodium_mg REAL');
+    }
+    if (!wellnessCols.has('potassium_mg')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN potassium_mg REAL');
+    }
+    if (!wellnessCols.has('magnesium_mg')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN magnesium_mg REAL');
+    }
+    if (!wellnessCols.has('calorie_stance')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN calorie_stance TEXT');
+    }
+    if (!wellnessCols.has('protein_hit')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN protein_hit TEXT');
+    }
+    if (!wellnessCols.has('nutrition_notes')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN nutrition_notes TEXT');
+    }
+    if (!wellnessCols.has('nutrition_source')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN nutrition_source TEXT');
+    }
+    if (!wellnessCols.has('waist_cm')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN waist_cm REAL');
+    }
   }
 
   private ensureDefaultProfile(): void {
@@ -1128,8 +1169,10 @@ export class VeloDatabase {
     const stmt = this.db.prepare(`
       INSERT INTO daily_wellness (
         date, sleep_secs, sleep_score, sleep_quality,
-        hrv, hrv_sdnn, resting_hr, weight_kg, steps, readiness, source, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        hrv, hrv_sdnn, resting_hr, weight_kg, steps, readiness,
+        kcal_consumed, protein_g, carbs_g, fat_g, nutrition_source,
+        source, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
       ON CONFLICT(date) DO UPDATE SET
         sleep_secs = COALESCE(excluded.sleep_secs, daily_wellness.sleep_secs),
         sleep_score = COALESCE(excluded.sleep_score, daily_wellness.sleep_score),
@@ -1140,6 +1183,11 @@ export class VeloDatabase {
         weight_kg = COALESCE(excluded.weight_kg, daily_wellness.weight_kg),
         steps = COALESCE(excluded.steps, daily_wellness.steps),
         readiness = COALESCE(excluded.readiness, daily_wellness.readiness),
+        kcal_consumed = COALESCE(daily_wellness.kcal_consumed, excluded.kcal_consumed),
+        protein_g = COALESCE(daily_wellness.protein_g, excluded.protein_g),
+        carbs_g = COALESCE(daily_wellness.carbs_g, excluded.carbs_g),
+        fat_g = COALESCE(daily_wellness.fat_g, excluded.fat_g),
+        nutrition_source = COALESCE(daily_wellness.nutrition_source, excluded.nutrition_source),
         source = excluded.source,
         updated_at = datetime('now')
     `);
@@ -1158,6 +1206,11 @@ export class VeloDatabase {
           e.weightKg,
           e.steps,
           e.readiness,
+          e.kcalConsumed ?? null,
+          e.proteinG ?? null,
+          e.carbsG ?? null,
+          e.fatG ?? null,
+          e.nutritionSource ?? null,
           e.source
         );
       }
@@ -1200,6 +1253,19 @@ export class VeloDatabase {
       sleep_override_source: string | null;
       sleep_override_reason: string | null;
       sleep_override_at: string | null;
+      kcal_consumed: number | null;
+      protein_g: number | null;
+      carbs_g: number | null;
+      fat_g: number | null;
+      fiber_g: number | null;
+      sodium_mg: number | null;
+      potassium_mg: number | null;
+      magnesium_mg: number | null;
+      calorie_stance: string | null;
+      protein_hit: string | null;
+      nutrition_notes: string | null;
+      nutrition_source: string | null;
+      waist_cm: number | null;
       source: string;
       updated_at: string;
     }>;
@@ -1235,6 +1301,27 @@ export class VeloDatabase {
           : null,
       sleepOverrideReason: r.sleep_override_reason ?? null,
       sleepOverrideAt: r.sleep_override_at ?? null,
+      kcalConsumed: r.kcal_consumed ?? null,
+      proteinG: r.protein_g ?? null,
+      carbsG: r.carbs_g ?? null,
+      fatG: r.fat_g ?? null,
+      fiberG: r.fiber_g ?? null,
+      sodiumMg: r.sodium_mg ?? null,
+      potassiumMg: r.potassium_mg ?? null,
+      magnesiumMg: r.magnesium_mg ?? null,
+      calorieStance:
+        r.calorie_stance === 'deficit' ||
+        r.calorie_stance === 'maintenance' ||
+        r.calorie_stance === 'surplus'
+          ? (r.calorie_stance as CalorieStance)
+          : null,
+      proteinHit:
+        r.protein_hit === 'hit' || r.protein_hit === 'close' || r.protein_hit === 'low'
+          ? (r.protein_hit as ProteinHitStatus)
+          : null,
+      nutritionNotes: r.nutrition_notes ?? null,
+      nutritionSource: r.nutrition_source ?? null,
+      waistCm: r.waist_cm ?? null,
       source: r.source,
       updatedAt: r.updated_at,
     }));
@@ -1367,6 +1454,70 @@ export class VeloDatabase {
       )
       .run(date, rounded);
     return this.getDailyWellnessByDate(date);
+  }
+
+  upsertDailyNutrition(input: {
+    date: string;
+    weightKg?: number | null;
+    waistCm?: number | null;
+    kcalConsumed?: number | null;
+    proteinG?: number | null;
+    carbsG?: number | null;
+    fatG?: number | null;
+    fiberG?: number | null;
+    sodiumMg?: number | null;
+    potassiumMg?: number | null;
+    magnesiumMg?: number | null;
+    calorieStance?: CalorieStance | null;
+    proteinHit?: ProteinHitStatus | null;
+    nutritionNotes?: string | null;
+    nutritionSource?: string | null;
+  }): DailyWellness | null {
+    const existing = this.getDailyWellnessByDate(input.date);
+    const pick = <T>(val: T | undefined, fallback: T | null | undefined): T | null =>
+      val !== undefined ? val : (fallback ?? null);
+    this.db
+      .prepare(
+        `INSERT INTO daily_wellness (
+           date, weight_kg, waist_cm, kcal_consumed, protein_g, carbs_g, fat_g, fiber_g,
+           sodium_mg, potassium_mg, magnesium_mg, calorie_stance, protein_hit,
+           nutrition_notes, nutrition_source, source, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', datetime('now'))
+         ON CONFLICT(date) DO UPDATE SET
+           weight_kg = excluded.weight_kg,
+           waist_cm = excluded.waist_cm,
+           kcal_consumed = excluded.kcal_consumed,
+           protein_g = excluded.protein_g,
+           carbs_g = excluded.carbs_g,
+           fat_g = excluded.fat_g,
+           fiber_g = excluded.fiber_g,
+           sodium_mg = excluded.sodium_mg,
+           potassium_mg = excluded.potassium_mg,
+           magnesium_mg = excluded.magnesium_mg,
+           calorie_stance = excluded.calorie_stance,
+           protein_hit = excluded.protein_hit,
+           nutrition_notes = excluded.nutrition_notes,
+           nutrition_source = excluded.nutrition_source,
+           updated_at = datetime('now')`
+      )
+      .run(
+        input.date,
+        pick(input.weightKg, existing?.weightKg),
+        pick(input.waistCm, existing?.waistCm),
+        pick(input.kcalConsumed, existing?.kcalConsumed),
+        pick(input.proteinG, existing?.proteinG),
+        pick(input.carbsG, existing?.carbsG),
+        pick(input.fatG, existing?.fatG),
+        pick(input.fiberG, existing?.fiberG),
+        pick(input.sodiumMg, existing?.sodiumMg),
+        pick(input.potassiumMg, existing?.potassiumMg),
+        pick(input.magnesiumMg, existing?.magnesiumMg),
+        pick(input.calorieStance, existing?.calorieStance),
+        pick(input.proteinHit, existing?.proteinHit),
+        pick(input.nutritionNotes, existing?.nutritionNotes),
+        pick(input.nutritionSource, existing?.nutritionSource)
+      );
+    return this.getDailyWellnessByDate(input.date);
   }
 
   recordAnchorChanges(

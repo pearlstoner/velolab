@@ -18,6 +18,7 @@ import {
   estimateStrengthVolumeLoad,
   GLOSSARY_ENTRIES,
   estimateWorkoutCalories,
+  type CalorieStance,
   type ChartMetricId,
   type ChartPreset,
   type ChartRangeOption,
@@ -27,9 +28,11 @@ import {
   type MorningOverallFeel,
   type MuscleGroup,
   type ProfileSnapshot,
+  type ProteinHitStatus,
   type QuickFindItem,
   type SleepOverrideSource,
   type StrengthExercise,
+  type WeightPhase,
   type WorkoutStreams,
   type WorkoutSummary,
   type WorkoutType,
@@ -47,8 +50,14 @@ import { computeRideReport } from './analytics/rideReport.js';
 import {
   computeRecoveryPerformanceComparison,
   computeWellnessBaseline,
+  downloadIntervalsFitFile,
+  fetchIntervalsActivities,
   fetchIntervalsWellness,
 } from './analytics/wellness.js';
+import {
+  computeWeightFuelSummary,
+  parseNutritionCsv,
+} from './analytics/weightFuel.js';
 import { computeImpliedProfileMetrics } from './analytics/implied.js';
 import { mergeMmpCurves } from './analytics/mmp.js';
 import {
@@ -1149,6 +1158,382 @@ export async function buildServer(
     }
   });
 
+  app.post<{
+    Body: {
+      days?: number;
+      athleteId?: string;
+      apiKey?: string;
+      includeWellness?: boolean;
+    };
+  }>('/api/integrations/intervals/sync-activities', async (request, reply) => {
+    const body = request.body ?? {};
+    if (body.athleteId?.trim()) {
+      db.setSetting('intervals_athlete_id', body.athleteId.trim());
+    }
+    if (body.apiKey?.trim()) {
+      db.setSetting('intervals_api_key', body.apiKey.trim());
+    }
+
+    const athleteId = db.getSetting('intervals_athlete_id');
+    const apiKey = db.getSetting('intervals_api_key');
+    if (!athleteId || !apiKey) {
+      return reply.code(400).send({
+        error: 'Please configure your Intervals.icu Athlete ID and API Key in Profile first.',
+      });
+    }
+
+    const days = Math.min(180, Math.max(1, Number(body.days) || 30));
+    const newestDate = new Date();
+    const oldestDate = new Date(newestDate.getTime() - days * 86400 * 1000);
+    const oldest = oldestDate.toISOString().slice(0, 10);
+    const newest = newestDate.toISOString().slice(0, 10);
+
+    try {
+      let wellnessSyncedCount = 0;
+      if (body.includeWellness) {
+        const wEntries = await fetchIntervalsWellness({
+          athleteId,
+          apiKey,
+          oldest,
+          newest,
+        });
+        wellnessSyncedCount = db.upsertDailyWellness(wEntries);
+        db.setSetting('intervals_last_synced_at', new Date().toISOString());
+      }
+
+      const activities = await fetchIntervalsActivities({
+        athleteId,
+        apiKey,
+        oldest,
+        newest,
+      });
+
+      const existingWorkouts = db.listWorkouts({ includeCropped: true });
+      const existingByTime = existingWorkouts.map((w) => ({
+        id: w.id,
+        startMs: new Date(w.startedAt).getTime(),
+        durationSec: w.durationSec,
+      }));
+
+      let importedCount = 0;
+      let skippedCount = 0;
+      let errorCount = 0;
+      const importedTitles: string[] = [];
+      const errors: string[] = [];
+
+      for (const act of activities) {
+        const actStartMs = new Date(act.startDateUtc || act.startDateLocal).getTime();
+        const actDurSec = act.movingTimeSec ?? act.elapsedTimeSec ?? 0;
+
+        // Deduplicate against already-imported manual FIT uploads by start time (±2 min) + duration
+        const likelyDuplicate =
+          Number.isFinite(actStartMs) &&
+          existingByTime.some((ex) => {
+            const diffSec = Math.abs(ex.startMs - actStartMs) / 1000;
+            if (diffSec > 120) return false;
+            if (actDurSec <= 0 || ex.durationSec <= 0) return true;
+            const ratio = Math.min(actDurSec, ex.durationSec) / Math.max(actDurSec, ex.durationSec);
+            return ratio >= 0.85;
+          });
+
+        if (likelyDuplicate) {
+          skippedCount++;
+          continue;
+        }
+
+        try {
+          const fitBuffer = await downloadIntervalsFitFile({
+            activityId: act.id,
+            apiKey,
+          });
+          if (!fitBuffer) {
+            skippedCount++;
+            continue;
+          }
+
+          const filename = `intervals-${act.id}.fit`;
+          const parsed = parseFitBuffer(fitBuffer, filename);
+
+          const existingByHash = db.findWorkoutByHash(parsed.fileHash);
+          if (existingByHash) {
+            skippedCount++;
+            continue;
+          }
+
+          const profile = db.getProfileForDate(parsed.startedAt);
+          const workoutInput = buildWorkoutFromParsedFit(parsed, profile, {
+            sourceFilename: filename,
+          });
+          if (act.name && act.name.trim().length > 0) {
+            workoutInput.title = act.name.trim();
+          }
+
+          const saved = db.insertWorkout(workoutInput, parsed.streams, parsed.laps);
+          if (rawFitsDir) {
+            writeFileSync(join(rawFitsDir, `${parsed.fileHash}.fit`), fitBuffer);
+          }
+          existingByTime.push({
+            id: saved.id,
+            startMs: new Date(saved.startedAt).getTime(),
+            durationSec: saved.durationSec,
+          });
+          importedCount++;
+          importedTitles.push(saved.title);
+        } catch (err) {
+          errorCount++;
+          errors.push(
+            `${act.name || act.id}: ${err instanceof Error ? err.message : 'Failed to import'}`
+          );
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      db.setSetting('intervals_activities_last_synced_at', nowIso);
+
+      return {
+        checkedCount: activities.length,
+        importedCount,
+        skippedCount,
+        errorCount,
+        importedTitles,
+        errors: errors.slice(0, 5),
+        wellnessSyncedCount,
+        lastSyncedAt: nowIso,
+      };
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Failed to sync activities from Intervals.icu',
+      });
+    }
+  });
+
+  // ── Weight, Fueling & Adaptive Metabolism ─────────────────────────────────
+  const buildWeightFuelPayload = () => {
+    const utcToday = new Date().toISOString().slice(0, 10);
+    const currentProfile = db.getProfileForDate(utcToday);
+    const today = todayInTimezone(currentProfile.timezone);
+    const allWorkouts = db.listWorkouts();
+    const allWellness = db.listDailyWellness();
+
+    const savedGoalWeightRaw = db.getSetting('goal_weight_kg');
+    const targetWeightKg =
+      savedGoalWeightRaw != null && Number.isFinite(Number(savedGoalWeightRaw))
+        ? Number(savedGoalWeightRaw)
+        : 77.1;
+
+    const savedPhaseRaw = db.getSetting('weight_phase');
+    const phase: WeightPhase =
+      savedPhaseRaw === 'maintain' || savedPhaseRaw === 'build' || savedPhaseRaw === 'lose'
+        ? savedPhaseRaw
+        : 'lose';
+
+    const savedCheckpointRaw = db.getSetting('weight_checkpoint_kg');
+    const checkpointWeightKg =
+      savedCheckpointRaw != null && Number.isFinite(Number(savedCheckpointRaw))
+        ? Number(savedCheckpointRaw)
+        : null;
+
+    const savedHeightRaw = db.getSetting('height_cm');
+    const heightCm =
+      savedHeightRaw != null && Number.isFinite(Number(savedHeightRaw))
+        ? Number(savedHeightRaw)
+        : 177.8;
+
+    const goals = computeGoalsSummary({
+      currentProfile,
+      profileSnapshots: db.listProfileSnapshots(),
+      allWorkouts,
+      wellnessEntries: allWellness,
+      targetWeightKg,
+      referenceDate: today,
+    });
+
+    return computeWeightFuelSummary({
+      profile: currentProfile,
+      allWorkouts,
+      wellnessEntries: allWellness,
+      goals,
+      phase,
+      checkpointWeightKg,
+      targetWeightKg,
+      heightCm,
+      referenceDate: today,
+    });
+  };
+
+  app.get('/api/weight-fuel', async () => {
+    return buildWeightFuelPayload();
+  });
+
+  app.post<{
+    Body: {
+      date?: string;
+      weightKg?: number | null;
+      waistCm?: number | null;
+      kcalConsumed?: number | null;
+      proteinG?: number | null;
+      carbsG?: number | null;
+      fatG?: number | null;
+      fiberG?: number | null;
+      sodiumMg?: number | null;
+      potassiumMg?: number | null;
+      magnesiumMg?: number | null;
+      calorieStance?: CalorieStance | null;
+      proteinHit?: ProteinHitStatus | null;
+      nutritionNotes?: string | null;
+    };
+  }>('/api/weight-fuel/checkin', async (request, reply) => {
+    const body = request.body ?? {};
+    const utcToday = new Date().toISOString().slice(0, 10);
+    const currentProfile = db.getProfileForDate(utcToday);
+    const date =
+      body.date && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+        ? body.date
+        : todayInTimezone(currentProfile.timezone);
+
+    if (body.weightKg != null) {
+      if (!Number.isFinite(body.weightKg) || body.weightKg < 35 || body.weightKg > 250) {
+        return reply.code(400).send({ error: 'Weight must be between 35 and 250 kg.' });
+      }
+    }
+    if (body.waistCm != null) {
+      if (!Number.isFinite(body.waistCm) || body.waistCm < 50 || body.waistCm > 180) {
+        return reply.code(400).send({ error: 'Waist must be between 50 and 180 cm.' });
+      }
+    }
+    if (body.kcalConsumed != null) {
+      if (!Number.isFinite(body.kcalConsumed) || body.kcalConsumed < 0 || body.kcalConsumed > 12000) {
+        return reply.code(400).send({ error: 'Calories must be between 0 and 12,000 kcal.' });
+      }
+    }
+    if (body.proteinG != null) {
+      if (!Number.isFinite(body.proteinG) || body.proteinG < 0 || body.proteinG > 500) {
+        return reply.code(400).send({ error: 'Protein must be between 0 and 500 g.' });
+      }
+    }
+
+    const roundedWeight =
+      body.weightKg != null ? Math.round(body.weightKg * 10) / 10 : undefined;
+
+    const wellness = db.upsertDailyNutrition({
+      date,
+      weightKg: roundedWeight,
+      waistCm: body.waistCm !== undefined ? (body.waistCm != null ? Math.round(body.waistCm * 10) / 10 : null) : undefined,
+      kcalConsumed: body.kcalConsumed !== undefined ? (body.kcalConsumed != null ? Math.round(body.kcalConsumed) : null) : undefined,
+      proteinG: body.proteinG !== undefined ? (body.proteinG != null ? Math.round(body.proteinG) : null) : undefined,
+      carbsG: body.carbsG !== undefined ? (body.carbsG != null ? Math.round(body.carbsG) : null) : undefined,
+      fatG: body.fatG !== undefined ? (body.fatG != null ? Math.round(body.fatG) : null) : undefined,
+      fiberG: body.fiberG !== undefined ? (body.fiberG != null ? Math.round(body.fiberG) : null) : undefined,
+      sodiumMg: body.sodiumMg !== undefined ? (body.sodiumMg != null ? Math.round(body.sodiumMg) : null) : undefined,
+      potassiumMg: body.potassiumMg !== undefined ? (body.potassiumMg != null ? Math.round(body.potassiumMg) : null) : undefined,
+      magnesiumMg: body.magnesiumMg !== undefined ? (body.magnesiumMg != null ? Math.round(body.magnesiumMg) : null) : undefined,
+      calorieStance: body.calorieStance,
+      proteinHit: body.proteinHit,
+      nutritionNotes: body.nutritionNotes,
+      nutritionSource: 'manual',
+    });
+
+    if (roundedWeight != null && Math.abs(currentProfile.weightKg - roundedWeight) >= 0.05) {
+      db.createProfileSnapshot({
+        ...currentProfile,
+        weightKg: roundedWeight,
+      });
+    }
+
+    return {
+      date,
+      wellness,
+      summary: buildWeightFuelPayload(),
+    };
+  });
+
+  app.post<{
+    Body: {
+      phase?: WeightPhase;
+      checkpointWeightKg?: number | null;
+      targetWeightKg?: number | null;
+      heightCm?: number | null;
+    };
+  }>('/api/weight-fuel/settings', async (request, reply) => {
+    const body = request.body ?? {};
+    if (body.phase !== undefined) {
+      if (body.phase !== 'lose' && body.phase !== 'maintain' && body.phase !== 'build') {
+        return reply.code(400).send({ error: "phase must be 'lose', 'maintain', or 'build'." });
+      }
+      db.setSetting('weight_phase', body.phase);
+    }
+    if (body.checkpointWeightKg !== undefined) {
+      if (body.checkpointWeightKg === null) {
+        db.deleteSetting('weight_checkpoint_kg');
+      } else if (
+        !Number.isFinite(body.checkpointWeightKg) ||
+        body.checkpointWeightKg < 35 ||
+        body.checkpointWeightKg > 250
+      ) {
+        return reply.code(400).send({ error: 'Checkpoint weight must be between 35 and 250 kg.' });
+      } else {
+        db.setSetting(
+          'weight_checkpoint_kg',
+          String(Math.round(body.checkpointWeightKg * 10) / 10)
+        );
+      }
+    }
+    if (body.targetWeightKg != null) {
+      if (!Number.isFinite(body.targetWeightKg) || body.targetWeightKg < 35 || body.targetWeightKg > 250) {
+        return reply.code(400).send({ error: 'Target weight must be between 35 and 250 kg.' });
+      }
+      db.setSetting('goal_weight_kg', String(Math.round(body.targetWeightKg * 10) / 10));
+    }
+    if (body.heightCm != null) {
+      if (!Number.isFinite(body.heightCm) || body.heightCm < 120 || body.heightCm > 230) {
+        return reply.code(400).send({ error: 'Height must be between 120 and 230 cm.' });
+      }
+      db.setSetting('height_cm', String(Math.round(body.heightCm * 10) / 10));
+    }
+
+    return {
+      summary: buildWeightFuelPayload(),
+    };
+  });
+
+  app.post<{
+    Body: { csvText?: string };
+  }>('/api/weight-fuel/import-csv', async (request, reply) => {
+    const csvText = request.body?.csvText;
+    if (!csvText || typeof csvText !== 'string' || csvText.trim().length === 0) {
+      return reply.code(400).send({ error: 'Please provide a Cronometer or MacroFactor CSV file.' });
+    }
+    const parsed = parseNutritionCsv(csvText);
+    if (parsed.rows.length === 0) {
+      return reply.code(400).send({
+        error:
+          'No daily nutrition rows found. Make sure this is a Cronometer Daily Summary CSV or MacroFactor Nutrition CSV with Date and Energy/Calories columns.',
+      });
+    }
+
+    for (const row of parsed.rows) {
+      db.upsertDailyNutrition({
+        date: row.date,
+        kcalConsumed: row.kcalConsumed,
+        proteinG: row.proteinG,
+        carbsG: row.carbsG,
+        fatG: row.fatG,
+        fiberG: row.fiberG,
+        sodiumMg: row.sodiumMg,
+        potassiumMg: row.potassiumMg,
+        magnesiumMg: row.magnesiumMg,
+        weightKg: row.weightKg ?? undefined,
+        nutritionSource: row.source,
+      });
+    }
+
+    return {
+      source: parsed.source,
+      importedCount: parsed.rows.length,
+      summary: buildWeightFuelPayload(),
+    };
+  });
+
   app.get<{
     Querystring: { startDate?: string; endDate?: string };
   }>('/api/wellness', async (request) => {
@@ -1323,6 +1708,7 @@ export async function buildServer(
   // ── Global Quick-Find (⌘K) Search & Local Query Log ───────────────────────
   const QUICK_FIND_SETTINGS: QuickFindItem[] = [
     { id: 'nav_today', category: 'setting', title: 'Today (Dashboard)', subtitle: "Morning Resources, Today's plan, and daily evidence", path: '/' },
+    { id: 'nav_weight', category: 'setting', title: 'Weight & Fuel (Adaptive Metabolism)', subtitle: 'Anti-yo-yo trend, MacroFactor-style burn rate, protein floor, Cronometer CSV', path: '/weight' },
     { id: 'nav_chart', category: 'setting', title: 'Custom Metric Chart', subtitle: 'Plot any metrics together with anchor-change overlays', path: '/chart' },
     { id: 'nav_strength', category: 'setting', title: 'Strength & Cross-Training', subtitle: 'Logged gym sessions, top-set progression, hikes', path: '/cross-training' },
     { id: 'nav_compare', category: 'setting', title: 'Compare Lab', subtitle: 'Compare two date ranges side by side', path: '/compare' },

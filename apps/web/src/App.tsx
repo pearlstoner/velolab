@@ -10,6 +10,7 @@ import { CustomChartPage } from './pages/CustomChartPage';
 import { HelpPage } from './pages/HelpPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { TodayPage } from './pages/TodayPage';
+import { WeightPage } from './pages/WeightPage';
 import { WorkoutPreviewPage } from './pages/WorkoutPreviewPage';
 import { WorldMapPage } from './pages/WorldMapPage';
 
@@ -27,6 +28,7 @@ export const App: React.FC = () => {
             <Route path="/cross-training" element={<CrossTrainingPage />} />
             <Route path="/chart" element={<CustomChartPage />} />
             <Route path="/compare" element={<CompareLabPage />} />
+            <Route path="/weight" element={<WeightPage />} />
             <Route path="/profile" element={<ProfilePage />} />
             <Route path="/help" element={<HelpPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />

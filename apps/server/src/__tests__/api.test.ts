@@ -727,4 +727,64 @@ describe('VeloLab HTTP API', () => {
     expect(feelRes.json().feel).toBe('leaden');
     expect(feelRes.json().overallFeel).toBe('rough');
   });
+
+  it('supports Weight & Fuel endpoints: settings, 5-second check-in, and Cronometer CSV import', async () => {
+    const initRes = await app.inject({ method: 'GET', url: '/api/weight-fuel' });
+    expect(initRes.statusCode).toBe(200);
+    const initBody = initRes.json();
+    expect(initBody.phase).toBe('lose');
+    expect(initBody.metabolism.dailyProteinTargetG).toBeGreaterThan(100);
+
+    // Update phase & checkpoint
+    const setRes = await app.inject({
+      method: 'POST',
+      url: '/api/weight-fuel/settings',
+      payload: {
+        phase: 'maintain',
+        checkpointWeightKg: 81.6,
+        targetWeightKg: 77.1,
+        heightCm: 177.8,
+      },
+    });
+    expect(setRes.statusCode).toBe(200);
+    expect(setRes.json().summary.phase).toBe('maintain');
+    expect(setRes.json().summary.checkpointWeightKg).toBe(81.6);
+
+    // Save 5-second check-in
+    const checkinRes = await app.inject({
+      method: 'POST',
+      url: '/api/weight-fuel/checkin',
+      payload: {
+        date: '2026-12-24',
+        weightKg: 84.5,
+        waistCm: 88.0,
+        kcalConsumed: 2050,
+        proteinG: 125,
+        calorieStance: 'deficit',
+        proteinHit: 'hit',
+      },
+    });
+    expect(checkinRes.statusCode).toBe(200);
+    const ci = checkinRes.json();
+    expect(ci.wellness.kcalConsumed).toBe(2050);
+    expect(ci.wellness.proteinG).toBe(125);
+    expect(ci.wellness.waistCm).toBe(88);
+
+    // Import Cronometer CSV
+    const csvText = [
+      'Date,Energy (kcal),Protein (g),Carbs (g),Fat (g),Fiber (g),Sodium (mg),Potassium (mg),Magnesium (mg),Completed',
+      '2026-12-22,1980,124,200,65,30,2200,3700,400,true',
+      '2026-12-23,2110,130,215,68,32,2400,3900,410,true',
+    ].join('\n');
+    const csvRes = await app.inject({
+      method: 'POST',
+      url: '/api/weight-fuel/import-csv',
+      payload: { csvText },
+    });
+    expect(csvRes.statusCode).toBe(200);
+    const csvBody = csvRes.json();
+    expect(csvBody.source).toBe('cronometer');
+    expect(csvBody.importedCount).toBe(2);
+    expect(csvBody.summary.metabolism.loggedIntakeDays21d).toBeGreaterThanOrEqual(2);
+  });
 });
