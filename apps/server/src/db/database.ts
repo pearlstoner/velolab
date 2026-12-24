@@ -504,6 +504,11 @@ export class VeloDatabase {
         carbs_g REAL NOT NULL DEFAULT 0,
         fat_g REAL NOT NULL DEFAULT 0,
         fiber_g REAL NOT NULL DEFAULT 0,
+        saturated_fat_g REAL NOT NULL DEFAULT 0,
+        monounsaturated_fat_g REAL NOT NULL DEFAULT 0,
+        polyunsaturated_fat_g REAL NOT NULL DEFAULT 0,
+        trans_fat_g REAL NOT NULL DEFAULT 0,
+        cholesterol_mg REAL NOT NULL DEFAULT 0,
         sodium_mg REAL NOT NULL DEFAULT 0,
         potassium_mg REAL NOT NULL DEFAULT 0,
         magnesium_mg REAL NOT NULL DEFAULT 0,
@@ -660,8 +665,56 @@ export class VeloDatabase {
     if (!wellnessCols.has('fiber_g')) {
       this.db.exec('ALTER TABLE daily_wellness ADD COLUMN fiber_g REAL');
     }
+    if (!wellnessCols.has('saturated_fat_g')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN saturated_fat_g REAL');
+    }
+    if (!wellnessCols.has('monounsaturated_fat_g')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN monounsaturated_fat_g REAL');
+    }
+    if (!wellnessCols.has('polyunsaturated_fat_g')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN polyunsaturated_fat_g REAL');
+    }
+    if (!wellnessCols.has('trans_fat_g')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN trans_fat_g REAL');
+    }
+    if (!wellnessCols.has('cholesterol_mg')) {
+      this.db.exec('ALTER TABLE daily_wellness ADD COLUMN cholesterol_mg REAL');
+    }
     if (!wellnessCols.has('sodium_mg')) {
       this.db.exec('ALTER TABLE daily_wellness ADD COLUMN sodium_mg REAL');
+    }
+
+    const hcRecCols = new Set(
+      (
+        this.db.prepare('PRAGMA table_info(health_connect_nutrition_records)').all() as Array<{
+          name: string;
+        }>
+      ).map((c) => c.name)
+    );
+    if (!hcRecCols.has('saturated_fat_g')) {
+      this.db.exec(
+        'ALTER TABLE health_connect_nutrition_records ADD COLUMN saturated_fat_g REAL NOT NULL DEFAULT 0'
+      );
+    }
+    if (!hcRecCols.has('monounsaturated_fat_g')) {
+      this.db.exec(
+        'ALTER TABLE health_connect_nutrition_records ADD COLUMN monounsaturated_fat_g REAL NOT NULL DEFAULT 0'
+      );
+    }
+    if (!hcRecCols.has('polyunsaturated_fat_g')) {
+      this.db.exec(
+        'ALTER TABLE health_connect_nutrition_records ADD COLUMN polyunsaturated_fat_g REAL NOT NULL DEFAULT 0'
+      );
+    }
+    if (!hcRecCols.has('trans_fat_g')) {
+      this.db.exec(
+        'ALTER TABLE health_connect_nutrition_records ADD COLUMN trans_fat_g REAL NOT NULL DEFAULT 0'
+      );
+    }
+    if (!hcRecCols.has('cholesterol_mg')) {
+      this.db.exec(
+        'ALTER TABLE health_connect_nutrition_records ADD COLUMN cholesterol_mg REAL NOT NULL DEFAULT 0'
+      );
     }
     if (!wellnessCols.has('potassium_mg')) {
       this.db.exec('ALTER TABLE daily_wellness ADD COLUMN potassium_mg REAL');
@@ -1276,6 +1329,11 @@ export class VeloDatabase {
       carbs_g: number | null;
       fat_g: number | null;
       fiber_g: number | null;
+      saturated_fat_g: number | null;
+      monounsaturated_fat_g: number | null;
+      polyunsaturated_fat_g: number | null;
+      trans_fat_g: number | null;
+      cholesterol_mg: number | null;
       sodium_mg: number | null;
       potassium_mg: number | null;
       magnesium_mg: number | null;
@@ -1324,6 +1382,11 @@ export class VeloDatabase {
       carbsG: r.carbs_g ?? null,
       fatG: r.fat_g ?? null,
       fiberG: r.fiber_g ?? null,
+      saturatedFatG: r.saturated_fat_g ?? null,
+      monounsaturatedFatG: r.monounsaturated_fat_g ?? null,
+      polyunsaturatedFatG: r.polyunsaturated_fat_g ?? null,
+      transFatG: r.trans_fat_g ?? null,
+      cholesterolMg: r.cholesterol_mg ?? null,
       sodiumMg: r.sodium_mg ?? null,
       potassiumMg: r.potassium_mg ?? null,
       magnesiumMg: r.magnesium_mg ?? null,
@@ -1483,6 +1546,11 @@ export class VeloDatabase {
     carbsG?: number | null;
     fatG?: number | null;
     fiberG?: number | null;
+    saturatedFatG?: number | null;
+    monounsaturatedFatG?: number | null;
+    polyunsaturatedFatG?: number | null;
+    transFatG?: number | null;
+    cholesterolMg?: number | null;
     sodiumMg?: number | null;
     potassiumMg?: number | null;
     magnesiumMg?: number | null;
@@ -1498,9 +1566,10 @@ export class VeloDatabase {
       .prepare(
         `INSERT INTO daily_wellness (
            date, weight_kg, waist_cm, kcal_consumed, protein_g, carbs_g, fat_g, fiber_g,
+           saturated_fat_g, monounsaturated_fat_g, polyunsaturated_fat_g, trans_fat_g, cholesterol_mg,
            sodium_mg, potassium_mg, magnesium_mg, calorie_stance, protein_hit,
            nutrition_notes, nutrition_source, source, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', datetime('now'))
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', datetime('now'))
          ON CONFLICT(date) DO UPDATE SET
            weight_kg = excluded.weight_kg,
            waist_cm = excluded.waist_cm,
@@ -1509,6 +1578,11 @@ export class VeloDatabase {
            carbs_g = excluded.carbs_g,
            fat_g = excluded.fat_g,
            fiber_g = excluded.fiber_g,
+           saturated_fat_g = excluded.saturated_fat_g,
+           monounsaturated_fat_g = excluded.monounsaturated_fat_g,
+           polyunsaturated_fat_g = excluded.polyunsaturated_fat_g,
+           trans_fat_g = excluded.trans_fat_g,
+           cholesterol_mg = excluded.cholesterol_mg,
            sodium_mg = excluded.sodium_mg,
            potassium_mg = excluded.potassium_mg,
            magnesium_mg = excluded.magnesium_mg,
@@ -1527,6 +1601,11 @@ export class VeloDatabase {
         pick(input.carbsG, existing?.carbsG),
         pick(input.fatG, existing?.fatG),
         pick(input.fiberG, existing?.fiberG),
+        pick(input.saturatedFatG, existing?.saturatedFatG),
+        pick(input.monounsaturatedFatG, existing?.monounsaturatedFatG),
+        pick(input.polyunsaturatedFatG, existing?.polyunsaturatedFatG),
+        pick(input.transFatG, existing?.transFatG),
+        pick(input.cholesterolMg, existing?.cholesterolMg),
         pick(input.sodiumMg, existing?.sodiumMg),
         pick(input.potassiumMg, existing?.potassiumMg),
         pick(input.magnesiumMg, existing?.magnesiumMg),
@@ -1554,6 +1633,11 @@ export class VeloDatabase {
       carbsG: number;
       fatG: number;
       fiberG: number;
+      saturatedFatG: number;
+      monounsaturatedFatG: number;
+      polyunsaturatedFatG: number;
+      transFatG: number;
+      cholesterolMg: number;
       sodiumMg: number;
       potassiumMg: number;
       magnesiumMg: number;
@@ -1565,8 +1649,9 @@ export class VeloDatabase {
       INSERT INTO health_connect_nutrition_records (
         record_id, local_date, data_origin, meal_name,
         kcal, protein_g, carbs_g, fat_g, fiber_g,
+        saturated_fat_g, monounsaturated_fat_g, polyunsaturated_fat_g, trans_fat_g, cholesterol_mg,
         sodium_mg, potassium_mg, magnesium_mg, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
       ON CONFLICT(record_id) DO UPDATE SET
         local_date = excluded.local_date,
         data_origin = excluded.data_origin,
@@ -1576,6 +1661,11 @@ export class VeloDatabase {
         carbs_g = excluded.carbs_g,
         fat_g = excluded.fat_g,
         fiber_g = excluded.fiber_g,
+        saturated_fat_g = excluded.saturated_fat_g,
+        monounsaturated_fat_g = excluded.monounsaturated_fat_g,
+        polyunsaturated_fat_g = excluded.polyunsaturated_fat_g,
+        trans_fat_g = excluded.trans_fat_g,
+        cholesterol_mg = excluded.cholesterol_mg,
         sodium_mg = excluded.sodium_mg,
         potassium_mg = excluded.potassium_mg,
         magnesium_mg = excluded.magnesium_mg,
@@ -1589,6 +1679,11 @@ export class VeloDatabase {
         SUM(carbs_g) as carbs_g,
         SUM(fat_g) as fat_g,
         SUM(fiber_g) as fiber_g,
+        SUM(saturated_fat_g) as saturated_fat_g,
+        SUM(monounsaturated_fat_g) as monounsaturated_fat_g,
+        SUM(polyunsaturated_fat_g) as polyunsaturated_fat_g,
+        SUM(trans_fat_g) as trans_fat_g,
+        SUM(cholesterol_mg) as cholesterol_mg,
         SUM(sodium_mg) as sodium_mg,
         SUM(potassium_mg) as potassium_mg,
         SUM(magnesium_mg) as magnesium_mg
@@ -1610,6 +1705,11 @@ export class VeloDatabase {
           r.carbsG,
           r.fatG,
           r.fiberG,
+          r.saturatedFatG,
+          r.monounsaturatedFatG,
+          r.polyunsaturatedFatG,
+          r.transFatG,
+          r.cholesterolMg,
           r.sodiumMg,
           r.potassiumMg,
           r.magnesiumMg
@@ -1625,19 +1725,33 @@ export class VeloDatabase {
               carbs_g: number | null;
               fat_g: number | null;
               fiber_g: number | null;
+              saturated_fat_g: number | null;
+              monounsaturated_fat_g: number | null;
+              polyunsaturated_fat_g: number | null;
+              trans_fat_g: number | null;
+              cholesterol_mg: number | null;
               sodium_mg: number | null;
               potassium_mg: number | null;
               magnesium_mg: number | null;
             }
           | undefined;
         if (totals) {
+          const r1 = (v: number | null) => (v != null ? Math.round(v * 10) / 10 : null);
           this.upsertDailyNutrition({
             date,
             kcalConsumed: totals.kcal != null ? Math.round(totals.kcal) : null,
-            proteinG: totals.protein_g != null ? Math.round(totals.protein_g * 10) / 10 : null,
-            carbsG: totals.carbs_g != null ? Math.round(totals.carbs_g * 10) / 10 : null,
-            fatG: totals.fat_g != null ? Math.round(totals.fat_g * 10) / 10 : null,
-            fiberG: totals.fiber_g != null ? Math.round(totals.fiber_g * 10) / 10 : null,
+            proteinG: r1(totals.protein_g),
+            carbsG: r1(totals.carbs_g),
+            fatG: r1(totals.fat_g),
+            fiberG: r1(totals.fiber_g),
+            saturatedFatG: r1(totals.saturated_fat_g),
+            monounsaturatedFatG: r1(totals.monounsaturated_fat_g),
+            polyunsaturatedFatG: r1(totals.polyunsaturated_fat_g),
+            transFatG: r1(totals.trans_fat_g),
+            cholesterolMg:
+              totals.cholesterol_mg != null && totals.cholesterol_mg > 0
+                ? Math.round(totals.cholesterol_mg)
+                : null,
             sodiumMg: totals.sodium_mg != null && totals.sodium_mg > 0 ? Math.round(totals.sodium_mg) : null,
             potassiumMg:
               totals.potassium_mg != null && totals.potassium_mg > 0

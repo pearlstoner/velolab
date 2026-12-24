@@ -11,6 +11,11 @@ export interface ParsedHcNutritionRecord {
   carbsG: number;
   fatG: number;
   fiberG: number;
+  saturatedFatG: number;
+  monounsaturatedFatG: number;
+  polyunsaturatedFatG: number;
+  transFatG: number;
+  cholesterolMg: number;
   sodiumMg: number;
   potassiumMg: number;
   magnesiumMg: number;
@@ -193,6 +198,42 @@ export function parseHealthConnectWebhookPayload(
         'fiber',
       ]) ?? 0
     );
+    const saturatedFatG = Math.max(
+      0,
+      readFirstNum(rec, [
+        'saturated_fat_g',
+        'saturated_fat',
+        'saturatedFatGrams',
+        'saturatedFat',
+      ]) ?? 0
+    );
+    const monounsaturatedFatG = Math.max(
+      0,
+      readFirstNum(rec, [
+        'monounsaturated_fat_g',
+        'monounsaturated_fat',
+        'monounsaturatedFatGrams',
+        'monounsaturatedFat',
+      ]) ?? 0
+    );
+    const polyunsaturatedFatG = Math.max(
+      0,
+      readFirstNum(rec, [
+        'polyunsaturated_fat_g',
+        'polyunsaturated_fat',
+        'polyunsaturatedFatGrams',
+        'polyunsaturatedFat',
+      ]) ?? 0
+    );
+    const transFatG = Math.max(
+      0,
+      readFirstNum(rec, ['trans_fat_g', 'trans_fat', 'transFatGrams', 'transFat']) ?? 0
+    );
+    const cholesterolMg = readMineralMg(
+      rec,
+      ['cholesterol_mg', 'cholesterolMg'],
+      ['cholesterol_g', 'cholesterolGrams', 'cholesterol']
+    );
 
     const sodiumMg = readMineralMg(
       rec,
@@ -247,6 +288,11 @@ export function parseHealthConnectWebhookPayload(
       carbsG: Math.round(carbsG * 10) / 10,
       fatG: Math.round(fatG * 10) / 10,
       fiberG: Math.round(fiberG * 10) / 10,
+      saturatedFatG: Math.round(saturatedFatG * 10) / 10,
+      monounsaturatedFatG: Math.round(monounsaturatedFatG * 10) / 10,
+      polyunsaturatedFatG: Math.round(polyunsaturatedFatG * 10) / 10,
+      transFatG: Math.round(transFatG * 10) / 10,
+      cholesterolMg: Math.round(cholesterolMg),
       sodiumMg: Math.round(sodiumMg),
       potassiumMg: Math.round(potassiumMg),
       magnesiumMg: Math.round(magnesiumMg),

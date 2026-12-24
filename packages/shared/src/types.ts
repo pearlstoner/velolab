@@ -162,6 +162,15 @@ export interface WeightFuelSummary {
     proteinG: number | null;
     carbsG: number | null;
     fatG: number | null;
+    fiberG: number | null;
+    saturatedFatG: number | null;
+    monounsaturatedFatG: number | null;
+    polyunsaturatedFatG: number | null;
+    transFatG: number | null;
+    cholesterolMg: number | null;
+    sodiumMg: number | null;
+    potassiumMg: number | null;
+    magnesiumMg: number | null;
     calorieStance: CalorieStance | null;
     proteinHit: ProteinHitStatus | null;
     nutritionNotes: string | null;
@@ -968,6 +977,11 @@ export interface DailyWellness {
   carbsG?: number | null;
   fatG?: number | null;
   fiberG?: number | null;
+  saturatedFatG?: number | null;
+  monounsaturatedFatG?: number | null;
+  polyunsaturatedFatG?: number | null;
+  transFatG?: number | null;
+  cholesterolMg?: number | null;
   sodiumMg?: number | null;
   potassiumMg?: number | null;
   magnesiumMg?: number | null;

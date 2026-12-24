@@ -892,6 +892,11 @@ describe('VeloLab HTTP API', () => {
             total_carbohydrate: { in_grams: 55 },
             total_fat: { in_grams: 18 },
             dietary_fiber: { in_grams: 9 },
+            saturated_fat: { in_grams: 2.5 },
+            monounsaturated_fat: { in_grams: 9.0 },
+            polyunsaturated_fat: { in_grams: 5.5 },
+            trans_fat: { in_grams: 0 },
+            cholesterol: { in_grams: 0.045 },
             sodium: { in_grams: 0.72 },
             name: 'Dinner',
           },
@@ -906,6 +911,10 @@ describe('VeloLab HTTP API', () => {
     });
     expect(dec23Res.json().entries[0].kcalConsumed).toBe(610);
     expect(dec23Res.json().entries[0].proteinG).toBe(44.5);
+    expect(dec23Res.json().entries[0].saturatedFatG).toBe(2.5);
+    expect(dec23Res.json().entries[0].monounsaturatedFatG).toBe(9);
+    expect(dec23Res.json().entries[0].polyunsaturatedFatG).toBe(5.5);
+    expect(dec23Res.json().entries[0].cholesterolMg).toBe(45);
     expect(dec23Res.json().entries[0].sodiumMg).toBe(720);
   });
 });

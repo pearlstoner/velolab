@@ -435,6 +435,15 @@ export function computeWeightFuelSummary(params: {
       proteinG: todayWell?.proteinG ?? null,
       carbsG: todayWell?.carbsG ?? null,
       fatG: todayWell?.fatG ?? null,
+      fiberG: todayWell?.fiberG ?? null,
+      saturatedFatG: todayWell?.saturatedFatG ?? null,
+      monounsaturatedFatG: todayWell?.monounsaturatedFatG ?? null,
+      polyunsaturatedFatG: todayWell?.polyunsaturatedFatG ?? null,
+      transFatG: todayWell?.transFatG ?? null,
+      cholesterolMg: todayWell?.cholesterolMg ?? null,
+      sodiumMg: todayWell?.sodiumMg ?? null,
+      potassiumMg: todayWell?.potassiumMg ?? null,
+      magnesiumMg: todayWell?.magnesiumMg ?? null,
       calorieStance: todayWell?.calorieStance ?? null,
       proteinHit: todayWell?.proteinHit ?? null,
       nutritionNotes: todayWell?.nutritionNotes ?? null,
@@ -451,6 +460,11 @@ export interface ParsedNutritionCsvRow {
   carbsG: number | null;
   fatG: number | null;
   fiberG: number | null;
+  saturatedFatG: number | null;
+  monounsaturatedFatG: number | null;
+  polyunsaturatedFatG: number | null;
+  transFatG: number | null;
+  cholesterolMg: number | null;
   sodiumMg: number | null;
   potassiumMg: number | null;
   magnesiumMg: number | null;
@@ -526,6 +540,11 @@ export function parseNutritionCsv(csvText: string): {
   const carbIdx = findCol([/^carbs\s*\(g\)/, /^carbohydrates\s*\(g\)/, /^carbs$/]);
   const fatIdx = findCol([/^fat\s*\(g\)/, /^fat$/]);
   const fiberIdx = findCol([/^fiber\s*\(g\)/, /^fiber$/]);
+  const satFatIdx = findCol([/^saturated\s*\(g\)/, /^saturated fat\s*\(g\)/]);
+  const monoFatIdx = findCol([/^monounsaturated\s*\(g\)/, /^monounsaturated fat\s*\(g\)/]);
+  const polyFatIdx = findCol([/^polyunsaturated\s*\(g\)/, /^polyunsaturated fat\s*\(g\)/]);
+  const transFatIdx = findCol([/^trans[-\s]*fats?\s*\(g\)/]);
+  const cholIdx = findCol([/^cholesterol\s*\(mg\)/]);
   const sodiumIdx = findCol([/^sodium\s*\(mg\)/]);
   const potassiumIdx = findCol([/^potassium\s*\(mg\)/]);
   const magnesiumIdx = findCol([/^magnesium\s*\(mg\)/]);
@@ -550,6 +569,11 @@ export function parseNutritionCsv(csvText: string): {
     const carbs = carbIdx >= 0 ? numOrNull(cols[carbIdx]) : null;
     const fat = fatIdx >= 0 ? numOrNull(cols[fatIdx]) : null;
     const fiber = fiberIdx >= 0 ? numOrNull(cols[fiberIdx]) : null;
+    const satFat = satFatIdx >= 0 ? numOrNull(cols[satFatIdx]) : null;
+    const monoFat = monoFatIdx >= 0 ? numOrNull(cols[monoFatIdx]) : null;
+    const polyFat = polyFatIdx >= 0 ? numOrNull(cols[polyFatIdx]) : null;
+    const transFat = transFatIdx >= 0 ? numOrNull(cols[transFatIdx]) : null;
+    const chol = cholIdx >= 0 ? numOrNull(cols[cholIdx]) : null;
     const sodium = sodiumIdx >= 0 ? numOrNull(cols[sodiumIdx]) : null;
     const potassium = potassiumIdx >= 0 ? numOrNull(cols[potassiumIdx]) : null;
     const magnesium = magnesiumIdx >= 0 ? numOrNull(cols[magnesiumIdx]) : null;
@@ -573,6 +597,11 @@ export function parseNutritionCsv(csvText: string): {
       carbsG: carbs != null && carbs >= 0 ? round(carbs, 1) : null,
       fatG: fat != null && fat >= 0 ? round(fat, 1) : null,
       fiberG: fiber != null && fiber >= 0 ? round(fiber, 1) : null,
+      saturatedFatG: satFat != null && satFat >= 0 ? round(satFat, 1) : null,
+      monounsaturatedFatG: monoFat != null && monoFat >= 0 ? round(monoFat, 1) : null,
+      polyunsaturatedFatG: polyFat != null && polyFat >= 0 ? round(polyFat, 1) : null,
+      transFatG: transFat != null && transFat >= 0 ? round(transFat, 1) : null,
+      cholesterolMg: chol != null && chol >= 0 ? Math.round(chol) : null,
       sodiumMg: sodium != null && sodium >= 0 ? Math.round(sodium) : null,
       potassiumMg: potassium != null && potassium >= 0 ? Math.round(potassium) : null,
       magnesiumMg: magnesium != null && magnesium >= 0 ? Math.round(magnesium) : null,

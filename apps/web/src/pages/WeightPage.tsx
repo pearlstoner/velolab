@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Copy,
   Flame,
+  HeartPulse,
   Loader2,
   RefreshCw,
   Scale,
@@ -761,6 +762,273 @@ export const WeightPage: React.FC = () => {
           </div>
         </form>
       </div>
+
+      {/* Block 1B: Today's Macros, Fat Quality & Heart-Health Breakdown */}
+      {(() => {
+        const t = data.todayEntry;
+        const hasAnyNutrition =
+          t.kcalConsumed != null ||
+          t.proteinG != null ||
+          t.carbsG != null ||
+          t.fatG != null ||
+          t.fiberG != null ||
+          t.saturatedFatG != null;
+
+        const protKcal = (t.proteinG ?? 0) * 4;
+        const carbKcal = (t.carbsG ?? 0) * 4;
+        const fatKcal = (t.fatG ?? 0) * 9;
+        const macroKcalSum = protKcal + carbKcal + fatKcal;
+        const denomKcal = macroKcalSum > 0 ? macroKcalSum : t.kcalConsumed ?? 0;
+
+        const protPct = denomKcal > 0 ? Math.round((protKcal / denomKcal) * 100) : 0;
+        const carbPct = denomKcal > 0 ? Math.round((carbKcal / denomKcal) * 100) : 0;
+        const fatPct = denomKcal > 0 ? Math.max(0, 100 - protPct - carbPct) : 0;
+
+        const satKcal = (t.saturatedFatG ?? 0) * 9;
+        const satPct = denomKcal > 0 && t.saturatedFatG != null ? (satKcal / denomKcal) * 100 : null;
+        const unsatG = (t.monounsaturatedFatG ?? 0) + (t.polyunsaturatedFatG ?? 0);
+        const unsatToSat =
+          t.saturatedFatG != null && t.saturatedFatG > 0 && unsatG > 0
+            ? unsatG / t.saturatedFatG
+            : null;
+        const fiberPct = t.fiberG != null ? Math.min(100, Math.round((t.fiberG / 35) * 100)) : 0;
+
+        return (
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <HeartPulse className="h-4 w-4 text-rose-500" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Today&apos;s Macros, Fat Quality &amp; Electrolytes
+                </h2>
+              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t.nutritionSource === 'health_connect'
+                  ? 'Synced from Cronometer via Health Connect'
+                  : t.nutritionSource
+                    ? `Source: ${t.nutritionSource}`
+                    : 'Awaiting today’s nutrition sync'}
+              </span>
+            </div>
+
+            {!hasAnyNutrition ? (
+              <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+                Once Cronometer syncs today&apos;s meals via Health Connect, your calorie split (carbs / protein / fat), saturated vs. mono &amp; poly fats, fiber, and electrolytes will appear here automatically.
+              </p>
+            ) : (
+              <div className="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-3">
+                {/* Col 1: Calorie Split (Carbs / Protein / Fat) + Fiber */}
+                <div className="rounded-xl bg-slate-50 p-4 dark:bg-slate-950/60">
+                  <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <span>Calories by Macro</span>
+                    <span className="font-bold text-slate-700 dark:text-slate-200">
+                      {t.kcalConsumed != null ? `${Math.round(t.kcalConsumed).toLocaleString()} kcal` : '—'}
+                    </span>
+                  </div>
+
+                  {/* Stacked bar */}
+                  <div className="mt-2.5 flex h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                    {carbPct > 0 && (
+                      <div
+                        style={{ width: `${carbPct}%` }}
+                        className="bg-sky-500"
+                        title={`Carbs: ${carbPct}%`}
+                      />
+                    )}
+                    {protPct > 0 && (
+                      <div
+                        style={{ width: `${protPct}%` }}
+                        className="bg-emerald-500"
+                        title={`Protein: ${protPct}%`}
+                      />
+                    )}
+                    {fatPct > 0 && (
+                      <div
+                        style={{ width: `${fatPct}%` }}
+                        className="bg-amber-500"
+                        title={`Fat: ${fatPct}%`}
+                      />
+                    )}
+                  </div>
+
+                  <div className="mt-3 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                        <span className="h-2 w-2 rounded-full bg-sky-500" />
+                        Carbs
+                      </span>
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {t.carbsG != null ? `${t.carbsG.toFixed(0)}g` : '—'}{' '}
+                        <span className="font-normal text-slate-500">
+                          · {Math.round(carbKcal)} kcal ({carbPct}%)
+                        </span>
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                        <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                        Protein
+                      </span>
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {t.proteinG != null ? `${t.proteinG.toFixed(0)}g` : '—'}{' '}
+                        <span className="font-normal text-slate-500">
+                          · {Math.round(protKcal)} kcal ({protPct}%)
+                        </span>
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                        <span className="h-2 w-2 rounded-full bg-amber-500" />
+                        Fat
+                      </span>
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {t.fatG != null ? `${t.fatG.toFixed(0)}g` : '—'}{' '}
+                        <span className="font-normal text-slate-500">
+                          · {Math.round(fatKcal)} kcal ({fatPct}%)
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Fiber */}
+                  <div className="mt-3.5 border-t border-slate-200/70 pt-3 dark:border-slate-800">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        Dietary Fiber
+                      </span>
+                      <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                        {t.fiberG != null ? `${t.fiberG.toFixed(1)} g` : '—'}{' '}
+                        <span className="font-normal text-slate-500">/ 35 g target</span>
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                      <div
+                        style={{ width: `${fiberPct}%` }}
+                        className="h-full rounded-full bg-emerald-500 transition-all"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Col 2: Fat Quality & Lipids (Heart Health) */}
+                <div className="rounded-xl bg-slate-50 p-4 dark:bg-slate-950/60">
+                  <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <span>Fat Quality &amp; Lipids</span>
+                    {satPct != null && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          satPct < 6
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : satPct <= 10
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                              : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        }`}
+                      >
+                        Sat Fat {satPct.toFixed(1)}% kcal
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-3 space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-600 dark:text-slate-300">
+                        Saturated Fat <span className="text-[11px] text-slate-400">(goal &lt;6% kcal)</span>
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {t.saturatedFatG != null ? `${t.saturatedFatG.toFixed(1)} g` : '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-600 dark:text-slate-300">Monounsaturated (MUFA)</span>
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        {t.monounsaturatedFatG != null ? `${t.monounsaturatedFatG.toFixed(1)} g` : '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-600 dark:text-slate-300">Polyunsaturated (PUFA)</span>
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        {t.polyunsaturatedFatG != null ? `${t.polyunsaturatedFatG.toFixed(1)} g` : '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-600 dark:text-slate-300">Trans Fat</span>
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {t.transFatG != null ? `${t.transFatG.toFixed(1)} g` : '0.0 g'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-600 dark:text-slate-300">Dietary Cholesterol</span>
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {t.cholesterolMg != null ? `${Math.round(t.cholesterolMg)} mg` : '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {unsatToSat != null && (
+                    <div className="mt-3 border-t border-slate-200/70 pt-2.5 text-[11px] text-slate-600 dark:border-slate-800 dark:text-slate-400">
+                      Unsaturated : Saturated ratio:{' '}
+                      <strong
+                        className={
+                          unsatToSat >= 2
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }
+                      >
+                        {unsatToSat.toFixed(1)} : 1
+                      </strong>{' '}
+                      <span className="text-slate-400">(target ≥ 2:1)</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Col 3: Electrolytes (BP & Cycling HR) */}
+                <div className="rounded-xl bg-slate-50 p-4 dark:bg-slate-950/60">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Electrolytes (BP &amp; Ride HR)
+                  </div>
+
+                  <div className="mt-3 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-600 dark:text-slate-300">Sodium</span>
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {t.sodiumMg != null ? `${Math.round(t.sodiumMg).toLocaleString()} mg` : '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-600 dark:text-slate-300">Potassium</span>
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {t.potassiumMg != null ? `${Math.round(t.potassiumMg).toLocaleString()} mg` : '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-600 dark:text-slate-300">Magnesium</span>
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {t.magnesiumMg != null ? `${Math.round(t.magnesiumMg).toLocaleString()} mg` : '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {t.sodiumMg != null && t.sodiumMg > 0 && t.potassiumMg != null && t.potassiumMg > 0 && (
+                    <div className="mt-3.5 border-t border-slate-200/70 pt-2.5 text-[11px] text-slate-600 dark:border-slate-800 dark:text-slate-400">
+                      Potassium : Sodium ratio:{' '}
+                      <strong
+                        className={
+                          t.potassiumMg / t.sodiumMg >= 1.5
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }
+                      >
+                        {(t.potassiumMg / t.sodiumMg).toFixed(1)} : 1
+                      </strong>{' '}
+                      <span className="text-slate-400">(higher K:Na supports BP)</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Block 2: Anti-Yo-Yo Weight Trend Chart */}
       <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
