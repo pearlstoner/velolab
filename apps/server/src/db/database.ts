@@ -1749,9 +1749,36 @@ export class VeloDatabase {
       'SELECT local_date FROM health_connect_nutrition_records WHERE record_id = ?'
     );
 
+    // Group incoming record IDs by (localDate, dataOrigin) so multi-item window syncs
+    // (e.g. HC Webhook "Past 1 Day") automatically prune items deleted or replaced in Cronometer.
+    const incomingByDateOrigin = new Map<string, { localDate: string; dataOrigin: string; ids: string[] }>();
+    for (const r of records) {
+      const key = `${r.localDate}|${r.dataOrigin}`;
+      const bucket = incomingByDateOrigin.get(key) ?? {
+        localDate: r.localDate,
+        dataOrigin: r.dataOrigin,
+        ids: [],
+      };
+      bucket.ids.push(r.recordId);
+      incomingByDateOrigin.set(key, bucket);
+    }
+
     const affectedDates = new Set<string>();
     this.db.exec('BEGIN');
     try {
+      for (const bucket of incomingByDateOrigin.values()) {
+        if (bucket.ids.length >= 2) {
+          const placeholders = bucket.ids.map(() => '?').join(',');
+          this.db
+            .prepare(
+              `DELETE FROM health_connect_nutrition_records
+               WHERE local_date = ? AND data_origin = ? AND record_id NOT IN (${placeholders})`
+            )
+            .run(bucket.localDate, bucket.dataOrigin, ...bucket.ids);
+          affectedDates.add(bucket.localDate);
+        }
+      }
+
       for (const r of records) {
         const prev = prevDateStmt.get(r.recordId) as { local_date: string } | undefined;
         if (prev?.local_date && prev.local_date !== r.localDate) {

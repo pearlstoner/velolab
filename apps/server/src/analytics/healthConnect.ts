@@ -314,6 +314,8 @@ export function parseHealthConnectWebhookPayload(
       typeof rec.name === 'string' && rec.name.trim().length > 0 ? rec.name.trim() : null;
 
     const rawId =
+      (typeof meta?.client_record_id === 'string' && meta.client_record_id.trim()) ||
+      (typeof meta?.clientRecordId === 'string' && meta.clientRecordId.trim()) ||
       (typeof meta?.id === 'string' && meta.id.trim()) ||
       (typeof rec.id === 'string' && rec.id.trim()) ||
       (typeof rec.record_id === 'string' && rec.record_id.trim()) ||
