@@ -916,5 +916,25 @@ describe('VeloLab HTTP API', () => {
     expect(dec23Res.json().entries[0].polyunsaturatedFatG).toBe(5.5);
     expect(dec23Res.json().entries[0].cholesterolMg).toBe(45);
     expect(dec23Res.json().entries[0].sodiumMg).toBe(720);
+
+    // Cronometer untimed entries use exact UTC midnight (T00:00:00Z) -> must stay on 2026-12-24, NOT shift to Dec 23
+    const midnightRes = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/health-connect',
+      headers: { 'x-webhook-token': token },
+      payload: {
+        nutrition: [
+          {
+            id: 'hc-crono-midnight-1',
+            start_time: '2026-12-24T00:00:00Z',
+            energy_kcal: 310,
+            protein_g: 22,
+            name: 'Oatmeal',
+          },
+        ],
+      },
+    });
+    expect(midnightRes.statusCode).toBe(200);
+    expect(midnightRes.json().datesUpdated).toEqual(['2026-12-24']);
   });
 });

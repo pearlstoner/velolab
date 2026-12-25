@@ -1625,9 +1625,13 @@ export async function buildServer(
     }
 
     const nowIso = new Date().toISOString();
+    const datesLabel =
+      nutritionRes.datesUpdated.length === 1
+        ? `on ${nutritionRes.datesUpdated[0]}`
+        : `across ${nutritionRes.datesUpdated.length} days (${nutritionRes.datesUpdated.join(', ')})`;
     const summaryText =
       nutritionRes.processed > 0 || weightDatesUpdated.length > 0
-        ? `${nutritionRes.processed} meal item${nutritionRes.processed === 1 ? '' : 's'} across ${nutritionRes.datesUpdated.length} day${nutritionRes.datesUpdated.length === 1 ? '' : 's'}${
+        ? `${nutritionRes.processed} meal item${nutritionRes.processed === 1 ? '' : 's'} ${datesLabel}${
             weightDatesUpdated.length > 0 ? ` + ${weightDatesUpdated.length} weigh-in` : ''
           }`
         : 'Ping received (no new nutrition records in payload)';

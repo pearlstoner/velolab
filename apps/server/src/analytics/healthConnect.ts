@@ -130,6 +130,12 @@ function extractIsoTimestamp(obj: Record<string, unknown>): string | null {
 
 function toSafeLocalDate(ts: string, timezone: string): string {
   if (/^\d{4}-\d{2}-\d{2}$/.test(ts)) return ts;
+  // Cronometer writes untimed food logs to Health Connect as exact UTC midnight
+  // (e.g. "2026-12-24T00:00:00Z" or "2026-12-24T00:00:00.000Z"). Treat exact UTC
+  // midnight as a calendar-date sentinel so US timezones don't shift it to yesterday.
+  if (/^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z$/i.test(ts)) {
+    return ts.slice(0, 10);
+  }
   const parsed = new Date(ts);
   if (Number.isNaN(parsed.getTime())) return toLocalIsoDate(new Date().toISOString(), timezone);
   return toLocalIsoDate(parsed.toISOString(), timezone);

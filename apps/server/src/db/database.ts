@@ -1691,10 +1691,18 @@ export class VeloDatabase {
       WHERE local_date = ?
     `);
 
+    const prevDateStmt = this.db.prepare(
+      'SELECT local_date FROM health_connect_nutrition_records WHERE record_id = ?'
+    );
+
     const affectedDates = new Set<string>();
     this.db.exec('BEGIN');
     try {
       for (const r of records) {
+        const prev = prevDateStmt.get(r.recordId) as { local_date: string } | undefined;
+        if (prev?.local_date && prev.local_date !== r.localDate) {
+          affectedDates.add(prev.local_date);
+        }
         upsertStmt.run(
           r.recordId,
           r.localDate,
