@@ -1328,6 +1328,12 @@ export async function buildServer(
         ? savedPhaseRaw
         : 'lose';
 
+    const savedRateRaw = db.getSetting('weight_target_rate_kg_per_week');
+    const targetRateKgPerWeek =
+      savedRateRaw != null && Number.isFinite(Number(savedRateRaw))
+        ? Number(savedRateRaw)
+        : null;
+
     const savedCheckpointRaw = db.getSetting('weight_checkpoint_kg');
     const checkpointWeightKg =
       savedCheckpointRaw != null && Number.isFinite(Number(savedCheckpointRaw))
@@ -1355,6 +1361,7 @@ export async function buildServer(
       wellnessEntries: allWellness,
       goals,
       phase,
+      targetRateKgPerWeek,
       checkpointWeightKg,
       targetWeightKg,
       heightCm,
@@ -1451,17 +1458,35 @@ export async function buildServer(
   app.post<{
     Body: {
       phase?: WeightPhase;
+      targetRateKgPerWeek?: number;
       checkpointWeightKg?: number | null;
       targetWeightKg?: number | null;
       heightCm?: number | null;
     };
   }>('/api/weight-fuel/settings', async (request, reply) => {
     const body = request.body ?? {};
-    if (body.phase !== undefined) {
+    if (body.targetRateKgPerWeek !== undefined) {
+      if (
+        !Number.isFinite(body.targetRateKgPerWeek) ||
+        body.targetRateKgPerWeek < -0.95 ||
+        body.targetRateKgPerWeek > 0.5
+      ) {
+        return reply
+          .code(400)
+          .send({ error: 'Target weekly pace must be between -2.0 lb/wk and +1.0 lb/wk.' });
+      }
+      const clampedRate = Math.round(body.targetRateKgPerWeek * 1000) / 1000;
+      db.setSetting('weight_target_rate_kg_per_week', String(clampedRate));
+      const derivedPhase: WeightPhase =
+        clampedRate < -0.02 ? 'lose' : clampedRate > 0.02 ? 'build' : 'maintain';
+      db.setSetting('weight_phase', derivedPhase);
+    } else if (body.phase !== undefined) {
       if (body.phase !== 'lose' && body.phase !== 'maintain' && body.phase !== 'build') {
         return reply.code(400).send({ error: "phase must be 'lose', 'maintain', or 'build'." });
       }
       db.setSetting('weight_phase', body.phase);
+      const snapRate = body.phase === 'lose' ? -0.227 : body.phase === 'build' ? 0.113 : 0;
+      db.setSetting('weight_target_rate_kg_per_week', String(snapRate));
     }
     if (body.checkpointWeightKg !== undefined) {
       if (body.checkpointWeightKg === null) {

@@ -71,6 +71,7 @@ export function computeWeightFuelSummary(params: {
   wellnessEntries: DailyWellness[];
   goals?: GoalsSummary | null;
   phase?: WeightPhase;
+  targetRateKgPerWeek?: number | null;
   checkpointWeightKg?: number | null;
   targetWeightKg?: number | null;
   heightCm?: number | null;
@@ -248,10 +249,22 @@ export function computeWeightFuelSummary(params: {
   const todayWorkoutKcal = todayPoint?.workoutKcal ?? 0;
   const todayEstimatedBurnKcal = nonExerciseBaselineKcal + todayWorkoutKcal;
 
-  const phaseDelta = phase === 'lose' ? -275 : phase === 'build' ? 150 : 0;
+  const defaultRateForPhase =
+    phase === 'lose' ? -0.227 : phase === 'build' ? 0.113 : 0; // -0.5 lb/wk, +0.25 lb/wk, 0
+  const targetRateKgPerWeek = round(
+    clamp(
+      params.targetRateKgPerWeek != null && Number.isFinite(params.targetRateKgPerWeek)
+        ? params.targetRateKgPerWeek
+        : defaultRateForPhase,
+      -0.91, // ~ -2.0 lb/wk max
+      0.45 // ~ +1.0 lb/wk max
+    ),
+    3
+  );
+  const dailyCalorieDeltaKcal = Math.round((targetRateKgPerWeek * KCAL_PER_KG_BODYWEIGHT) / 7);
   const todayCalorieTargetKcal = Math.max(
-    Math.round(bmr * 0.95),
-    Math.round(todayEstimatedBurnKcal + phaseDelta)
+    Math.round(bmr * 0.9),
+    Math.round(todayEstimatedBurnKcal + dailyCalorieDeltaKcal)
   );
   const maintenanceCalorieTargetKcal = todayEstimatedBurnKcal;
 
@@ -385,6 +398,8 @@ export function computeWeightFuelSummary(params: {
   return {
     asOfDate,
     phase,
+    targetRateKgPerWeek,
+    dailyCalorieDeltaKcal,
     heightCm,
     currentWeightKg,
     trendWeightKg,

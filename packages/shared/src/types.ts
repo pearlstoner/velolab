@@ -107,6 +107,10 @@ export interface WeightFuelPoint {
 export interface WeightFuelSummary {
   asOfDate: string;
   phase: WeightPhase;
+  /** Target weekly weight change in kg/week (negative = losing, 0 = maintain, positive = build) */
+  targetRateKgPerWeek: number;
+  /** Daily calorie adjustment implied by targetRateKgPerWeek (e.g. -250 for -0.5 lb/wk) */
+  dailyCalorieDeltaKcal: number;
   heightCm: number;
   currentWeightKg: number;
   trendWeightKg: number;

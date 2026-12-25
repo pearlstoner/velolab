@@ -570,6 +570,7 @@ export const api = {
 
   saveWeightFuelSettings: (payload: {
     phase?: WeightPhase;
+    targetRateKgPerWeek?: number;
     checkpointWeightKg?: number | null;
     targetWeightKg?: number | null;
     heightCm?: number | null;

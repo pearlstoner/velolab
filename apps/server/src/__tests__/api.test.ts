@@ -750,6 +750,16 @@ describe('VeloLab HTTP API', () => {
     expect(setRes.json().summary.phase).toBe('maintain');
     expect(setRes.json().summary.checkpointWeightKg).toBe(81.6);
 
+    // Update target weekly pace slider (-1.0 lb/wk = -0.454 kg/wk -> -500 kcal/day)
+    const paceRes = await app.inject({
+      method: 'POST',
+      url: '/api/weight-fuel/settings',
+      payload: { targetRateKgPerWeek: -0.4536 },
+    });
+    expect(paceRes.statusCode).toBe(200);
+    expect(paceRes.json().summary.phase).toBe('lose');
+    expect(paceRes.json().summary.dailyCalorieDeltaKcal).toBe(-500);
+
     // Save 5-second check-in
     const checkinRes = await app.inject({
       method: 'POST',

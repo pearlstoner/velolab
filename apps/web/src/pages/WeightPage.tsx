@@ -71,6 +71,10 @@ export const WeightPage: React.FC = () => {
   const [heightInput, setHeightInput] = useState('');
   const [savingTargets, setSavingTargets] = useState(false);
 
+  // Live Weekly Pace Slider (in display units: lb/wk or kg/wk)
+  const [draftRateDisp, setDraftRateDisp] = useState<number | null>(null);
+  const [savingRate, setSavingRate] = useState(false);
+
   // CSV Import state
   const [importingCsv, setImportingCsv] = useState(false);
   const [csvMsg, setCsvMsg] = useState<string | null>(null);
@@ -131,6 +135,11 @@ export const WeightPage: React.FC = () => {
         ? (summary.heightCm / CM_PER_INCH).toFixed(1)
         : summary.heightCm.toFixed(1)
     );
+    const rateDisp =
+      units === 'imperial'
+        ? Math.round(kgToLb(summary.targetRateKgPerWeek) * 20) / 20
+        : Math.round(summary.targetRateKgPerWeek * 20) / 20;
+    setDraftRateDisp(rateDisp);
   };
 
   useEffect(() => {
@@ -168,8 +177,25 @@ export const WeightPage: React.FC = () => {
     try {
       const res = await api.saveWeightFuelSettings({ phase });
       setData(res.summary);
+      hydrateForm(res.summary);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update phase');
+    }
+  };
+
+  const commitRateDisp = async (nextDisp: number) => {
+    setDraftRateDisp(nextDisp);
+    setSavingRate(true);
+    setError(null);
+    try {
+      const rateKgPerWeek = units === 'imperial' ? lbToKg(nextDisp) : nextDisp;
+      const res = await api.saveWeightFuelSettings({ targetRateKgPerWeek: rateKgPerWeek });
+      setData(res.summary);
+      hydrateForm(res.summary);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update weekly pace');
+    } finally {
+      setSavingRate(false);
     }
   };
 
@@ -428,6 +454,43 @@ export const WeightPage: React.FC = () => {
   }
 
   const m = data.metabolism;
+  const activeRateDisp =
+    draftRateDisp ??
+    (units === 'imperial'
+      ? Math.round(kgToLb(data.targetRateKgPerWeek) * 20) / 20
+      : Math.round(data.targetRateKgPerWeek * 20) / 20);
+  const activeRateKg = units === 'imperial' ? lbToKg(activeRateDisp) : activeRateDisp;
+  const liveDailyDeltaKcal = Math.round((activeRateKg * 7716) / 7);
+  const liveCalorieTargetKcal = Math.max(
+    1300,
+    Math.round(m.maintenanceCalorieTargetKcal + liveDailyDeltaKcal)
+  );
+  const rateUnit = units === 'imperial' ? 'lb/wk' : 'kg/wk';
+  const rateSliderMin = units === 'imperial' ? -1.5 : -0.7;
+  const rateSliderMax = units === 'imperial' ? 0.5 : 0.25;
+  const rateSliderStep = units === 'imperial' ? 0.25 : 0.05;
+  const ratePresets =
+    units === 'imperial'
+      ? [
+          { val: -1.0, label: '-1.0 lb/wk' },
+          { val: -0.5, label: '-0.5 lb/wk' },
+          { val: 0, label: '0 Maintain' },
+          { val: 0.25, label: '+0.25 lb/wk' },
+        ]
+      : [
+          { val: -0.5, label: '-0.5 kg/wk' },
+          { val: -0.25, label: '-0.25 kg/wk' },
+          { val: 0, label: '0 Maintain' },
+          { val: 0.15, label: '+0.15 kg/wk' },
+        ];
+  const activePaceLabel =
+    Math.abs(activeRateDisp) < 0.02
+      ? `Maintain (0 ${rateUnit})`
+      : activeRateDisp < 0
+        ? `Lose ${Math.abs(activeRateDisp).toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')} ${rateUnit}`
+        : `Gain +${activeRateDisp.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')} ${rateUnit}`;
+  const isSteepCut = activeRateKg < -0.46; // steeper than ~1.0 lb/wk
+
   const weeklyRateDisp =
     data.weeklyRateKg != null
       ? units === 'imperial'
@@ -526,16 +589,31 @@ export const WeightPage: React.FC = () => {
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="rounded-xl bg-slate-50 p-4 dark:bg-slate-950/60">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Daily Calorie Target ({data.phase})
+                Daily Calorie Target ({activePaceLabel})
               </div>
               <div className="mt-1 flex items-baseline gap-2">
                 <span className="text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                  {m.todayCalorieTargetKcal.toLocaleString()}
+                  {liveCalorieTargetKcal.toLocaleString()}
                 </span>
                 <span className="text-xs font-semibold text-slate-500">kcal</span>
+                {liveDailyDeltaKcal !== 0 && (
+                  <span
+                    className={`text-xs font-bold ${
+                      liveDailyDeltaKcal < 0
+                        ? 'text-orange-600 dark:text-orange-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    ({liveDailyDeltaKcal > 0 ? '+' : ''}
+                    {liveDailyDeltaKcal}/day)
+                  </span>
+                )}
               </div>
               <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                Maintenance today: <span className="font-semibold text-slate-700 dark:text-slate-300">{m.maintenanceCalorieTargetKcal.toLocaleString()} kcal</span>
+                Maintenance today:{' '}
+                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                  {m.maintenanceCalorieTargetKcal.toLocaleString()} kcal
+                </span>
               </div>
             </div>
 
@@ -552,6 +630,58 @@ export const WeightPage: React.FC = () => {
               <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                 Anchored to target weight ({fmtWeight(data.targetWeightKg, units, 0)}) · protects muscle while cutting
               </div>
+            </div>
+          </div>
+
+          {/* Interactive Weekly Pace Slider */}
+          <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-950/40">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-slate-800 dark:text-slate-200">
+                Target Weekly Pace
+              </span>
+              <span className="font-bold text-orange-600 dark:text-orange-400">
+                {activePaceLabel}
+                {savingRate ? ' · saving…' : ''}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={rateSliderMin}
+              max={rateSliderMax}
+              step={rateSliderStep}
+              value={activeRateDisp}
+              onChange={(e) => setDraftRateDisp(Number(e.target.value))}
+              onMouseUp={(e) => void commitRateDisp(Number((e.target as HTMLInputElement).value))}
+              onTouchEnd={(e) => void commitRateDisp(Number((e.target as HTMLInputElement).value))}
+              onKeyUp={(e) => void commitRateDisp(Number((e.target as HTMLInputElement).value))}
+              aria-label="Target weekly weight pace"
+              className="mt-2 h-2 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 accent-orange-500 dark:bg-slate-800"
+            />
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {ratePresets.map((p) => {
+                  const active = Math.abs(activeRateDisp - p.val) < 0.03;
+                  return (
+                    <button
+                      key={p.val}
+                      type="button"
+                      onClick={() => void commitRateDisp(p.val)}
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold transition ${
+                        active
+                          ? 'border-orange-500 bg-orange-500/15 text-orange-600 dark:text-orange-400'
+                          : 'border-slate-200 text-slate-600 hover:border-orange-400 hover:text-orange-600 dark:border-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {isSteepCut && (
+                <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                  Steeper than 1 lb/wk — keep protein high &amp; watch lifts
+                </span>
+              )}
             </div>
           </div>
 
