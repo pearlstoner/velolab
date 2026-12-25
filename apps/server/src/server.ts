@@ -1557,6 +1557,7 @@ export async function buildServer(
       path: '/api/webhooks/health-connect',
       lastReceivedAt: db.getSetting('hc_webhook_last_received_at'),
       lastSummary: db.getSetting('hc_webhook_last_summary'),
+      lastSample: db.getSetting('hc_webhook_last_sample'),
       totalRecords: db.countHealthConnectNutritionRecords(),
     };
   });
@@ -1637,6 +1638,22 @@ export async function buildServer(
         : 'Ping received (no new nutrition records in payload)';
     db.setSetting('hc_webhook_last_received_at', nowIso);
     db.setSetting('hc_webhook_last_summary', summaryText);
+    try {
+      const bodyObj =
+        request.body && typeof request.body === 'object'
+          ? (request.body as Record<string, unknown>)
+          : null;
+      const samplePayload =
+        bodyObj && Array.isArray(bodyObj.nutrition) && bodyObj.nutrition.length > 0
+          ? { topKeys: Object.keys(bodyObj), firstNutritionRecord: bodyObj.nutrition[0] }
+          : bodyObj;
+      db.setSetting(
+        'hc_webhook_last_sample',
+        JSON.stringify(samplePayload ?? request.body, null, 2).slice(0, 2000)
+      );
+    } catch {
+      // ignore sample serialization errors
+    }
 
     return {
       ok: true,

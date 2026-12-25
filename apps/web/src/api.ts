@@ -597,6 +597,7 @@ export const api = {
       path: string;
       lastReceivedAt: string | null;
       lastSummary: string | null;
+      lastSample: string | null;
       totalRecords: number;
     }>('/api/webhooks/health-connect/config'),
 };

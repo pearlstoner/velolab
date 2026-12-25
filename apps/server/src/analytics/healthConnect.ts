@@ -169,54 +169,88 @@ export function parseHealthConnectWebhookPayload(
     if (!ts) continue;
     const localDate = toSafeLocalDate(ts, timezone);
 
+    // Flatten optional nested `macros` or `nutrients` sub-objects if a webhook groups them
+    const flatRec: Record<string, unknown> = {
+      ...(asObj(rec.nutrients) ?? {}),
+      ...(asObj(rec.macros) ?? {}),
+      ...rec,
+    };
+
     const kcal = Math.max(
       0,
-      readFirstNum(rec, ['energy_kcal', 'energyKcal', 'calories', 'kcal', 'energy']) ?? 0
+      readFirstNum(flatRec, [
+        'energy_kcal',
+        'energyKcal',
+        'calories_kcal',
+        'calories',
+        'kcal',
+        'energy',
+      ]) ?? 0
     );
     const proteinG = Math.max(
       0,
-      readFirstNum(rec, ['protein_g', 'proteinGrams', 'protein']) ?? 0
+      readFirstNum(flatRec, ['protein_g', 'protein_grams', 'proteinGrams', 'protein']) ?? 0
     );
     const carbsG = Math.max(
       0,
-      readFirstNum(rec, [
+      readFirstNum(flatRec, [
         'total_carbohydrate_g',
+        'total_carbohydrate_grams',
         'total_carbohydrate',
+        'total_carbs_g',
+        'total_carbs',
         'totalCarbohydrateGrams',
         'totalCarbohydrate',
         'carbs_g',
+        'carbs_grams',
         'carbohydrates_g',
+        'carbohydrates_grams',
+        'carbohydrates',
         'carbs',
       ]) ?? 0
     );
     const fatG = Math.max(
       0,
-      readFirstNum(rec, ['total_fat_g', 'total_fat', 'totalFatGrams', 'totalFat', 'fat_g', 'fat']) ?? 0
+      readFirstNum(flatRec, [
+        'total_fat_g',
+        'total_fat_grams',
+        'total_fat',
+        'totalFatGrams',
+        'totalFat',
+        'fat_g',
+        'fat_grams',
+        'fat',
+      ]) ?? 0
     );
     const fiberG = Math.max(
       0,
-      readFirstNum(rec, [
+      readFirstNum(flatRec, [
         'dietary_fiber_g',
+        'dietary_fiber_grams',
         'dietary_fiber',
         'dietaryFiberGrams',
         'dietaryFiber',
         'fiber_g',
+        'fiber_grams',
         'fiber',
       ]) ?? 0
     );
     const saturatedFatG = Math.max(
       0,
-      readFirstNum(rec, [
+      readFirstNum(flatRec, [
         'saturated_fat_g',
+        'saturated_fat_grams',
         'saturated_fat',
         'saturatedFatGrams',
         'saturatedFat',
+        'sat_fat_g',
       ]) ?? 0
     );
     const monounsaturatedFatG = Math.max(
       0,
-      readFirstNum(rec, [
+      readFirstNum(flatRec, [
         'monounsaturated_fat_g',
+        'monounsaturated_fat_grams',
         'monounsaturated_fat',
         'monounsaturatedFatGrams',
         'monounsaturatedFat',
@@ -224,8 +258,9 @@ export function parseHealthConnectWebhookPayload(
     );
     const polyunsaturatedFatG = Math.max(
       0,
-      readFirstNum(rec, [
+      readFirstNum(flatRec, [
         'polyunsaturated_fat_g',
+        'polyunsaturated_fat_grams',
         'polyunsaturated_fat',
         'polyunsaturatedFatGrams',
         'polyunsaturatedFat',
@@ -233,28 +268,34 @@ export function parseHealthConnectWebhookPayload(
     );
     const transFatG = Math.max(
       0,
-      readFirstNum(rec, ['trans_fat_g', 'trans_fat', 'transFatGrams', 'transFat']) ?? 0
+      readFirstNum(flatRec, [
+        'trans_fat_g',
+        'trans_fat_grams',
+        'trans_fat',
+        'transFatGrams',
+        'transFat',
+      ]) ?? 0
     );
     const cholesterolMg = readMineralMg(
-      rec,
-      ['cholesterol_mg', 'cholesterolMg'],
-      ['cholesterol_g', 'cholesterolGrams', 'cholesterol']
+      flatRec,
+      ['cholesterol_mg', 'cholesterol_milligrams', 'cholesterolMg'],
+      ['cholesterol_g', 'cholesterol_grams', 'cholesterolGrams', 'cholesterol']
     );
 
     const sodiumMg = readMineralMg(
-      rec,
-      ['sodium_mg', 'sodiumMg'],
-      ['sodium_g', 'sodiumGrams', 'sodium']
+      flatRec,
+      ['sodium_mg', 'sodium_milligrams', 'sodiumMg'],
+      ['sodium_g', 'sodium_grams', 'sodiumGrams', 'sodium']
     );
     const potassiumMg = readMineralMg(
-      rec,
-      ['potassium_mg', 'potassiumMg'],
-      ['potassium_g', 'potassiumGrams', 'potassium']
+      flatRec,
+      ['potassium_mg', 'potassium_milligrams', 'potassiumMg'],
+      ['potassium_g', 'potassium_grams', 'potassiumGrams', 'potassium']
     );
     const magnesiumMg = readMineralMg(
-      rec,
-      ['magnesium_mg', 'magnesiumMg'],
-      ['magnesium_g', 'magnesiumGrams', 'magnesium']
+      flatRec,
+      ['magnesium_mg', 'magnesium_milligrams', 'magnesiumMg'],
+      ['magnesium_g', 'magnesium_grams', 'magnesiumGrams', 'magnesium']
     );
 
     // Skip completely empty records (e.g. water-only or blank entries)

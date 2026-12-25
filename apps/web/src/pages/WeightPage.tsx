@@ -85,6 +85,7 @@ export const WeightPage: React.FC = () => {
     path: string;
     lastReceivedAt: string | null;
     lastSummary: string | null;
+    lastSample: string | null;
     totalRecords: number;
   } | null>(null);
   const [copiedField, setCopiedField] = useState<'url' | 'token' | null>(null);
@@ -1275,6 +1276,16 @@ export const WeightPage: React.FC = () => {
                   <div className="pt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                     Last sync: <strong>{hcConfig.lastSummary}</strong> ({hcConfig.lastReceivedAt.slice(0, 16).replace('T', ' ')} UTC)
                   </div>
+                )}
+                {hcConfig.lastSample && (
+                  <details className="pt-1">
+                    <summary className="cursor-pointer text-[11px] font-semibold text-slate-500 hover:text-orange-500 dark:text-slate-400">
+                      Inspect last webhook payload
+                    </summary>
+                    <pre className="mt-1.5 max-h-48 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-2 text-[10px] leading-snug text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                      {hcConfig.lastSample}
+                    </pre>
+                  </details>
                 )}
               </div>
             )}
