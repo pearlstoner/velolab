@@ -747,7 +747,51 @@ export class VeloDatabase {
       for (const date of ghostDates) {
         const totals = this.db
           .prepare(
-            `SELECT SUM(kcal) as kcal, SUM(protein_g) as protein_g, SUM(carbs_g) as carbs_g,
+            `SELECT SUM(kcal) as kcal FROM health_connect_nutrition_records WHERE local_date = ?`
+          )
+          .get(date) as { kcal: number | null } | undefined;
+        if (totals && totals.kcal != null) {
+          this.db
+            .prepare(
+              `UPDATE daily_wellness
+               SET kcal_consumed = ?, updated_at = datetime('now')
+               WHERE date = ?`
+            )
+            .run(Math.round(totals.kcal), date);
+        }
+      }
+    }
+
+    // One-time cleanup: remove HC Webhook "Test webhook" dummy rows (Chicken bowl 620 / Oatmeal 350
+    // from com.google.android.apps.fitness) and recompute affected dates in daily_wellness.
+    const testDummyDates = (
+      this.db
+        .prepare(
+          `SELECT DISTINCT local_date
+           FROM health_connect_nutrition_records
+           WHERE data_origin = 'com.google.android.apps.fitness'
+             AND record_id LIKE 'hc_%'
+             AND meal_name IN ('Chicken bowl', 'Oatmeal')
+             AND kcal IN (620, 350)`
+        )
+        .all() as Array<{ local_date: string }>
+    ).map((r) => r.local_date);
+
+    if (testDummyDates.length > 0) {
+      this.db
+        .prepare(
+          `DELETE FROM health_connect_nutrition_records
+           WHERE data_origin = 'com.google.android.apps.fitness'
+             AND record_id LIKE 'hc_%'
+             AND meal_name IN ('Chicken bowl', 'Oatmeal')
+             AND kcal IN (620, 350)`
+        )
+        .run();
+      for (const date of testDummyDates) {
+        const totals = this.db
+          .prepare(
+            `SELECT COUNT(*) as cnt,
+                    SUM(kcal) as kcal, SUM(protein_g) as protein_g, SUM(carbs_g) as carbs_g,
                     SUM(fat_g) as fat_g, SUM(fiber_g) as fiber_g,
                     SUM(saturated_fat_g) as saturated_fat_g,
                     SUM(monounsaturated_fat_g) as monounsaturated_fat_g,
@@ -759,14 +803,51 @@ export class VeloDatabase {
              FROM health_connect_nutrition_records WHERE local_date = ?`
           )
           .get(date) as Record<string, number | null> | undefined;
-        if (totals && totals.kcal != null) {
+        if (!totals || !totals.cnt) {
           this.db
             .prepare(
               `UPDATE daily_wellness
-               SET kcal_consumed = ?, updated_at = datetime('now')
+               SET kcal_consumed = NULL, protein_g = NULL, carbs_g = NULL, fat_g = NULL,
+                   fiber_g = NULL, saturated_fat_g = NULL, monounsaturated_fat_g = NULL,
+                   polyunsaturated_fat_g = NULL, trans_fat_g = NULL, cholesterol_mg = NULL,
+                   sodium_mg = NULL, potassium_mg = NULL, magnesium_mg = NULL,
+                   nutrition_source = NULL, updated_at = datetime('now')
+               WHERE date = ? AND nutrition_source = 'health_connect'`
+            )
+            .run(date);
+        } else {
+          const r1 = (v: number | null) => (v != null ? Math.round(v * 10) / 10 : null);
+          this.db
+            .prepare(
+              `UPDATE daily_wellness
+               SET kcal_consumed = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?,
+                   saturated_fat_g = ?, monounsaturated_fat_g = ?, polyunsaturated_fat_g = ?,
+                   trans_fat_g = ?, cholesterol_mg = ?, sodium_mg = ?, potassium_mg = ?,
+                   magnesium_mg = ?, updated_at = datetime('now')
                WHERE date = ?`
             )
-            .run(Math.round(totals.kcal), date);
+            .run(
+              totals.kcal != null ? Math.round(totals.kcal) : null,
+              r1(totals.protein_g),
+              r1(totals.carbs_g),
+              r1(totals.fat_g),
+              r1(totals.fiber_g),
+              r1(totals.saturated_fat_g),
+              r1(totals.monounsaturated_fat_g),
+              r1(totals.polyunsaturated_fat_g),
+              r1(totals.trans_fat_g),
+              totals.cholesterol_mg != null && totals.cholesterol_mg > 0
+                ? Math.round(totals.cholesterol_mg)
+                : null,
+              totals.sodium_mg != null && totals.sodium_mg > 0 ? Math.round(totals.sodium_mg) : null,
+              totals.potassium_mg != null && totals.potassium_mg > 0
+                ? Math.round(totals.potassium_mg)
+                : null,
+              totals.magnesium_mg != null && totals.magnesium_mg > 0
+                ? Math.round(totals.magnesium_mg)
+                : null,
+              date
+            );
         }
       }
     }

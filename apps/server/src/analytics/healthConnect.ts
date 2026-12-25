@@ -142,6 +142,37 @@ function toSafeLocalDate(ts: string, timezone: string): string {
 }
 
 /**
+ * Detects HC Webhook's built-in "Test webhook" dummy payload (e.g. `test: true` or the
+ * hardcoded `Chicken bowl` 620 kcal + `Oatmeal` 350 kcal sample from `com.google.android.apps.fitness`)
+ * so clicking "Test webhook" never pollutes real nutrition totals.
+ */
+export function isHealthConnectTestPayload(payload: unknown): boolean {
+  const root = asObj(payload);
+  if (!root) return false;
+  if (root.test === true || root.is_test === true) return true;
+  const dataContainer = asObj(root.data) ?? root;
+  const rawNutrition = Array.isArray(dataContainer.nutrition) ? dataContainer.nutrition : [];
+  if (rawNutrition.length === 2) {
+    const names = rawNutrition
+      .map((item) => {
+        const rec = asObj(item);
+        const meta = asObj(rec?.metadata);
+        const origin = meta?.data_origin ?? meta?.dataOrigin ?? rec?.data_origin;
+        const name = typeof rec?.name === 'string' ? rec.name.trim().toLowerCase() : '';
+        return `${origin}|${name}`;
+      })
+      .sort();
+    if (
+      names[0] === 'com.google.android.apps.fitness|chicken bowl' &&
+      names[1] === 'com.google.android.apps.fitness|oatmeal'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Parses payloads from `mcnaveen/health-connect-webhook` (HC Webhook for Android)
  * as well as compatible Health Connect JSON webhook forwarders.
  */
@@ -150,7 +181,7 @@ export function parseHealthConnectWebhookPayload(
   timezone = 'America/New_York'
 ): ParsedHcWebhookPayload {
   const root = asObj(payload);
-  if (!root) return { nutrition: [], weights: [] };
+  if (!root || isHealthConnectTestPayload(root)) return { nutrition: [], weights: [] };
 
   // Support both top-level `{ nutrition: [...] }` and nested `{ data: { nutrition: [...] } }`
   const dataContainer = asObj(root.data) ?? root;
