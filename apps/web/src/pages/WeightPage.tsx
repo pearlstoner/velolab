@@ -1157,6 +1157,73 @@ export const WeightPage: React.FC = () => {
                 </div>
               </div>
             )}
+
+            {/* Supportive Solutions Strip (actionable, pescatarian / heart-healthy swaps whenever a ratio is off) */}
+            {hasAnyNutrition &&
+              (() => {
+                const loggedEnoughForDay = (t.kcalConsumed ?? 0) >= 900;
+                const tips: Array<{ label: string; suggestion: string }> = [];
+
+                if ((satPct != null && satPct >= 6) || (unsatToSat != null && unsatToSat < 2)) {
+                  tips.push({
+                    label: 'Fat balance',
+                    suggestion:
+                      'Shift tomorrow toward unsaturated fats: trade cheese/processed snacks for extra-virgin olive oil, walnuts, avocado, ground flax/chia, or fatty fish (sardines, salmon, mackerel) to bring saturated fat under 6% and lift your Unsat:Sat ratio above 2:1.',
+                  });
+                }
+
+                const kNaRatio =
+                  t.sodiumMg != null && t.sodiumMg > 0 && t.potassiumMg != null && t.potassiumMg > 0
+                    ? t.potassiumMg / t.sodiumMg
+                    : null;
+                if ((kNaRatio != null && kNaRatio < 1.5) || (t.sodiumMg != null && t.sodiumMg > 2500)) {
+                  tips.push({
+                    label: 'Potassium : Sodium',
+                    suggestion:
+                      'Counterbalance today’s sodium with potassium-rich foods — avocado, spinach, lentils/beans, sweet potato, banana, or low-sodium tomato juice — plus extra water so blood pressure and tomorrow’s ride HR stay steady.',
+                  });
+                }
+
+                if (loggedEnoughForDay && t.magnesiumMg != null && t.magnesiumMg < 320) {
+                  tips.push({
+                    label: 'Magnesium',
+                    suggestion:
+                      `Currently ${Math.round(t.magnesiumMg)} mg (target ~400 mg). An ounce of pumpkin seeds (~150 mg), a handful of almonds, black beans, edamame, or a magnesium glycinate cap before bed supports overnight HRV and muscle recovery.`,
+                  });
+                }
+
+                if (loggedEnoughForDay && t.fiberG != null && t.fiberG < 28) {
+                  tips.push({
+                    label: 'Soluble fiber',
+                    suggestion:
+                      `At ${t.fiberG.toFixed(0)} g so far (goal 35 g). Oats, lentils, chia/flax, or an apple with skin add soluble fiber that binds bile acids and helps keep LDL-C low.`,
+                  });
+                }
+
+                if (tips.length === 0) {
+                  return (
+                    <div className="mt-4 rounded-xl border border-emerald-200/70 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
+                      <strong>Heart-healthy balance looks great today</strong> — saturated fat, fiber, and electrolyte ratios are right where they support low LDL-C and steady ride HR.
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50/80 px-4 py-3 dark:border-slate-800 dark:bg-slate-950/50">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                      How to bring today&apos;s ratios into balance
+                    </div>
+                    <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                      {tips.map((tip) => (
+                        <li key={tip.label}>
+                          <strong className="text-slate-900 dark:text-white">{tip.label}:</strong>{' '}
+                          {tip.suggestion}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })()}
           </div>
         );
       })()}
