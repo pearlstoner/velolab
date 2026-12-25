@@ -316,12 +316,15 @@ export function parseHealthConnectWebhookPayload(
     const rawId =
       (typeof meta?.id === 'string' && meta.id.trim()) ||
       (typeof rec.id === 'string' && rec.id.trim()) ||
+      (typeof rec.record_id === 'string' && rec.record_id.trim()) ||
+      (typeof rec.recordId === 'string' && rec.recordId.trim()) ||
+      (typeof rec.uuid === 'string' && rec.uuid.trim()) ||
       null;
 
     const recordId =
       rawId ||
       `hc_${createHash('sha256')
-        .update(`${ts}|${dataOrigin}|${mealName ?? ''}|${kcal}|${proteinG}|${carbsG}|${fatG}`)
+        .update(`${ts}|${dataOrigin}|${mealName ?? ''}|${kcal}`)
         .digest('hex')
         .slice(0, 24)}`;
 

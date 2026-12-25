@@ -716,6 +716,60 @@ export class VeloDatabase {
         'ALTER TABLE health_connect_nutrition_records ADD COLUMN cholesterol_mg REAL NOT NULL DEFAULT 0'
       );
     }
+
+    // One-time cleanup: remove legacy pre-alias zero-macro ghost rows (`hc_%` where kcal > 0
+    // but protein=carbs=fat=0) on any date that already has real macro-parsed records, and recompute.
+    const ghostDates = (
+      this.db
+        .prepare(
+          `SELECT DISTINCT g.local_date
+           FROM health_connect_nutrition_records g
+           WHERE g.record_id LIKE 'hc_%'
+             AND g.kcal > 0 AND g.protein_g = 0 AND g.carbs_g = 0 AND g.fat_g = 0
+             AND EXISTS (
+               SELECT 1 FROM health_connect_nutrition_records r
+               WHERE r.local_date = g.local_date
+                 AND (r.protein_g > 0 OR r.carbs_g > 0 OR r.fat_g > 0)
+             )`
+        )
+        .all() as Array<{ local_date: string }>
+    ).map((r) => r.local_date);
+
+    if (ghostDates.length > 0) {
+      this.db
+        .prepare(
+          `DELETE FROM health_connect_nutrition_records
+           WHERE record_id LIKE 'hc_%'
+             AND kcal > 0 AND protein_g = 0 AND carbs_g = 0 AND fat_g = 0
+             AND local_date IN (${ghostDates.map(() => '?').join(',')})`
+        )
+        .run(...ghostDates);
+      for (const date of ghostDates) {
+        const totals = this.db
+          .prepare(
+            `SELECT SUM(kcal) as kcal, SUM(protein_g) as protein_g, SUM(carbs_g) as carbs_g,
+                    SUM(fat_g) as fat_g, SUM(fiber_g) as fiber_g,
+                    SUM(saturated_fat_g) as saturated_fat_g,
+                    SUM(monounsaturated_fat_g) as monounsaturated_fat_g,
+                    SUM(polyunsaturated_fat_g) as polyunsaturated_fat_g,
+                    SUM(trans_fat_g) as trans_fat_g,
+                    SUM(cholesterol_mg) as cholesterol_mg,
+                    SUM(sodium_mg) as sodium_mg, SUM(potassium_mg) as potassium_mg,
+                    SUM(magnesium_mg) as magnesium_mg
+             FROM health_connect_nutrition_records WHERE local_date = ?`
+          )
+          .get(date) as Record<string, number | null> | undefined;
+        if (totals && totals.kcal != null) {
+          this.db
+            .prepare(
+              `UPDATE daily_wellness
+               SET kcal_consumed = ?, updated_at = datetime('now')
+               WHERE date = ?`
+            )
+            .run(Math.round(totals.kcal), date);
+        }
+      }
+    }
     if (!wellnessCols.has('potassium_mg')) {
       this.db.exec('ALTER TABLE daily_wellness ADD COLUMN potassium_mg REAL');
     }
